@@ -331,8 +331,10 @@ streams follow-ups mid-turn through a shared queue (delivered before the next to
 rendered Codex-style above the composer with actual message previews and `Shift+←`/`Alt+↑`
 recall/edit; steers use a separate queue whose pending flag interrupts in-flight provider/tool
 calls via a linked cancel token (SSE lines are read on a worker thread so the agent checks
-cancellation every 50 ms); leftover messages start the next turn after `Done` restores the
-handle. Periodic polling refreshes peers/sessions;
+cancellation every 50 ms); a mid-turn `Steer`/`Queued` event finalizes the active `TurnView`
+(finished, `show_worked_header`, collapsed unless failed), pushes the visible `Item::User`, and
+starts a fresh running `TurnView` below it (an empty running turn is dropped instead of leaving an
+empty Worked block); leftover messages start the next turn after `Done` restores the handle. Periodic polling refreshes peers/sessions;
 models are loaded from magpie at startup/F5/`/model refresh` (failure is non-fatal and shown).
 Layout bands: a 2-line plain header (`>_ dot-code (v…)`, full cwd followed by
 `permissions: unrestricted`), transcript, a one-row gap, a background-free thinking status row while a turn runs, a background-free
@@ -351,7 +353,8 @@ transcript, while expanded mode renders it below the work trace; clicking any ro
 `live_expanded` and shows the detailed work trace directly, which ends in a clickable `− collapse`
 row), completed turns
 auto-collapse work to `▸ Worked for … · calls · N files changed +A -R · HH:MM` with final Markdown below
-(failures/conflicts stay expanded; `ToggleTurn` click or `Ctrl+O`). `TurnView` holds `WorkItem`s:
+(failures/conflicts stay expanded; `ToggleTurn` click or `Ctrl+O`; steered prefixes set
+`show_worked_header` so even a zero-call prefix keeps the Worked header). `TurnView` holds `WorkItem`s:
 dim `Narration` (assistant text streamed before a tool), `Reasoning` (two-line wrapped summary +
 `+N lines`/`− collapse` row; clicking any line toggles the block, `Ctrl+R` toggles all), and
 `Activity` blocks grouped by semantic

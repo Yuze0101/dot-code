@@ -165,14 +165,7 @@ pub struct ActivityView {
 #[derive(Clone, Debug)]
 pub enum WorkItem {
     Narration(String),
-    Reasoning {
-        text: String,
-        expanded: bool,
-    },
-    Steer {
-        text: String,
-        images: Vec<ImageSummary>,
-    },
+    Reasoning { text: String, expanded: bool },
     Activity(ActivityView),
 }
 
@@ -194,6 +187,9 @@ pub struct TurnView {
     /// flips this to show the detailed work items.
     pub live_expanded: bool,
     pub running: bool,
+    /// Prefix blocks finalized by a mid-turn steer/queued message keep a
+    /// "Worked for" header even when no tool call ran in that prefix.
+    pub show_worked_header: bool,
 }
 
 pub fn activity_kind(cell: &CellView) -> ActivityKind {
@@ -243,6 +239,7 @@ impl TurnView {
             collapsed: false,
             live_expanded: false,
             running: true,
+            show_worked_header: false,
         }
     }
 

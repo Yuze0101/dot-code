@@ -58,6 +58,46 @@ pub fn ensure_turn_mut(items: &mut ItemList, expand_reasoning: bool) -> &mut Tur
     active_turn_mut(items).expect("active turn exists")
 }
 
+fn turn_is_empty(turn: &TurnView) -> bool {
+    turn.work.is_empty()
+        && turn.pending_text.trim().is_empty()
+        && turn.final_text.trim().is_empty()
+        && turn.calls == 0
+        && turn.files.is_empty()
+        && turn.failures == 0
+}
+
+/// A mid-turn user message (steer or queued follow-up) closes the current work
+/// block as a finished "Worked for" turn and starts a fresh live block below
+/// the visible user message.
+fn split_turn_for_user_message<S: EventSink + ?Sized>(
+    sink: &mut S,
+    text: String,
+    images: Vec<crate::core::images::ImageSummary>,
+) {
+    let expanded = sink.expand_all_reasoning();
+    let now = crate::peering::now_ms() as i64;
+    let items = sink.items();
+    let Some(index) = active_turn_index(items) else {
+        items.push(Item::User { text, images });
+        return;
+    };
+    let empty = matches!(items.get(index), Some(Item::Turn(turn)) if turn_is_empty(turn));
+    if empty {
+        items.remove(index);
+    } else if let Some(Item::Turn(turn)) = items.get_mut(index) {
+        let elapsed = if turn.started_at_ms > 0 {
+            now.saturating_sub(turn.started_at_ms) as u64
+        } else {
+            0
+        };
+        turn.finish("completed", elapsed);
+        turn.show_worked_header = true;
+    }
+    items.push(Item::User { text, images });
+    items.push(Item::Turn(TurnView::new(now, expanded)));
+}
+
 pub fn apply_event<S: EventSink + ?Sized>(sink: &mut S, event: AgentEvent) {
     match event {
         AgentEvent::TurnStarted { started_at_ms } => {
@@ -71,23 +111,11 @@ pub fn apply_event<S: EventSink + ?Sized>(sink: &mut S, event: AgentEvent) {
         }
         AgentEvent::UserMessage { .. } => {}
         AgentEvent::Steer { text, images } => {
-            let items = sink.items();
-            if let Some(turn) = active_turn_mut(items) {
-                turn.flush_narration();
-                turn.work.push(WorkItem::Steer { text, images });
-            } else {
-                items.push(Item::User { text, images });
-            }
+            split_turn_for_user_message(sink, text, images);
         }
         AgentEvent::Queued { id, text, images } => {
             sink.on_queued(id);
-            let items = sink.items();
-            if let Some(turn) = active_turn_mut(items) {
-                turn.flush_narration();
-                turn.work.push(WorkItem::Steer { text, images });
-            } else {
-                items.push(Item::User { text, images });
-            }
+            split_turn_for_user_message(sink, text, images);
         }
         AgentEvent::TextDelta { delta } => {
             sink.token_rate().add_delta(&delta, Instant::now());

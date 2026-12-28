@@ -1007,7 +1007,7 @@ impl SessionTab {
 
     pub fn finish_active_turn(&mut self, status: &str) {
         self.esc_cancel_at = None;
-        let duration_ms = self
+        let fallback_ms = self
             .running
             .as_ref()
             .map(|running| running.started.elapsed().as_millis() as u64)
@@ -1019,6 +1019,12 @@ impl SessionTab {
         if let Some(index) = active
             && let Some(Item::Turn(turn)) = self.items.get_mut(index)
         {
+            // A steered turn starts a fresh live block with its own start time.
+            let duration_ms = if turn.started_at_ms > 0 {
+                (crate::peering::now_ms() as u64).saturating_sub(turn.started_at_ms as u64)
+            } else {
+                fallback_ms
+            };
             turn.finish(status, duration_ms);
         }
     }
@@ -2872,7 +2878,7 @@ last edit: {}",
                         WorkItem::Activity(activity) => {
                             activity.expanded || activity.cells.iter().any(|cell| cell.expanded)
                         }
-                        WorkItem::Narration(_) | WorkItem::Steer { .. } => false,
+                        WorkItem::Narration(_) => false,
                     })
             }
             _ => false,
@@ -2897,7 +2903,7 @@ last edit: {}",
                                     cell.expanded = target;
                                 }
                             }
-                            WorkItem::Narration(_) | WorkItem::Steer { .. } => {}
+                            WorkItem::Narration(_) => {}
                         }
                     }
                 }
@@ -3960,13 +3966,120 @@ mod slash_tests {
             images: Vec::new(),
         });
         assert!(app.followups.is_empty());
-        let Some(Item::Turn(turn)) = app.items.last() else {
-            panic!("expected turn item");
+        assert_eq!(app.items.len(), 2, "queued message + fresh live turn");
+        assert!(matches!(
+            &app.items[0],
+            Item::User { text, .. } if text == "queued"
+        ));
+        assert!(matches!(&app.items[1], Item::Turn(turn) if turn.running));
+    }
+
+    #[test]
+    fn steer_finalizes_block_shows_message_and_starts_new_live_turn() {
+        let mut app = app();
+        app.apply_event(AgentEvent::TurnStarted { started_at_ms: 0 });
+        app.apply_event(AgentEvent::ToolStarted {
+            call_id: "c1".into(),
+            tool: "bash".into(),
+            action: "eval".into(),
+            description: "first step".into(),
+            code: "echo one".into(),
+            editing: Vec::new(),
+        });
+        app.apply_event(AgentEvent::ToolFinished {
+            call_id: "c1".into(),
+            tool: "bash".into(),
+            action: "eval".into(),
+            status: 0,
+            duration_ms: 5,
+            output_path: String::new(),
+            output_preview: "one".into(),
+            bindings: Vec::new(),
+            table: None,
+            conflict: false,
+            edits: Vec::new(),
+        });
+        app.apply_event(AgentEvent::TextDelta {
+            delta: "partial answer".into(),
+        });
+        app.apply_event(AgentEvent::Steer {
+            text: "actually do B".into(),
+            images: Vec::new(),
+        });
+        assert_eq!(
+            app.items.len(),
+            3,
+            "worked prefix + user steer + new live block"
+        );
+        let Some(Item::Turn(old)) = app.items.get(0) else {
+            panic!("expected worked prefix");
         };
-        assert!(turn.work.iter().any(|item| matches!(
-            item,
-            WorkItem::Steer { text, .. } if text == "queued"
-        )));
+        assert!(!old.running);
+        assert!(old.show_worked_header);
+        assert!(
+            old.collapsed,
+            "finished prefix collapses like a normal Worked block"
+        );
+        assert_eq!(old.calls, 1);
+        assert_eq!(old.final_text, "partial answer");
+        assert!(matches!(
+            app.items.get(1),
+            Some(Item::User { text, .. }) if text == "actually do B"
+        ));
+        let Some(Item::Turn(live)) = app.items.get(2) else {
+            panic!("expected fresh live turn");
+        };
+        assert!(live.running && live.work.is_empty() && live.pending_text.is_empty());
+
+        app.toggle_turn(0);
+        let Some(Item::Turn(old)) = app.items.get(0) else {
+            panic!("expected worked prefix");
+        };
+        assert!(!old.collapsed, "clicking worked prefix expands it");
+        app.toggle_turn(2);
+        let Some(Item::Turn(live)) = app.items.get(2) else {
+            panic!("expected fresh live turn");
+        };
+        assert!(
+            live.live_expanded,
+            "clicking the new block expands live details"
+        );
+
+        app.apply_event(AgentEvent::TextDelta {
+            delta: "next".into(),
+        });
+        app.apply_event(AgentEvent::TurnFinished {
+            status: "completed".into(),
+        });
+        let Some(Item::Turn(live)) = app.items.get(2) else {
+            panic!("expected fresh live turn");
+        };
+        assert!(!live.running);
+        assert_eq!(live.final_text, "next");
+        assert!(live.pending_text.is_empty());
+        let Some(Item::Turn(old)) = app.items.get(0) else {
+            panic!("expected worked prefix");
+        };
+        assert_eq!(old.calls, 1);
+        assert_eq!(old.final_text, "partial answer");
+    }
+
+    #[test]
+    fn consecutive_steers_do_not_leave_empty_worked_blocks() {
+        let mut app = app();
+        app.apply_event(AgentEvent::TurnStarted { started_at_ms: 0 });
+        app.apply_event(AgentEvent::Steer {
+            text: "first".into(),
+            images: Vec::new(),
+        });
+        app.apply_event(AgentEvent::Steer {
+            text: "second".into(),
+            images: Vec::new(),
+        });
+        assert_eq!(app.items.len(), 3);
+        assert!(matches!(&app.items[0], Item::User { text, .. } if text == "first"));
+        assert!(matches!(&app.items[1], Item::User { text, .. } if text == "second"));
+        assert!(matches!(&app.items[2], Item::Turn(turn) if turn.running));
     }
 
     #[test]

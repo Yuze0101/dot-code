@@ -143,7 +143,11 @@ supported): with queued follow-ups it sends the next one immediately, and with d
 the draft. If a terminal maps Ctrl+Enter to plain Enter, pressing Enter on an empty composer with
 queued messages also steers the next one. Steers interrupt the in-flight model response or tool call at
 once, append the message to `transcript.json` as a user message, and continue the turn (or start
-the next turn if the current one already ended). `↑/↓` on an empty composer recalls input
+the next turn if the current one already ended). Mid-turn user messages (steers and queued
+follow-ups delivered before the next step) finalize the unfinished live block as a collapsed
+`▸ Worked for …` block, show the user message in the transcript, and start a fresh compact
+`● Working for …` block below it; both blocks keep the usual click/`Ctrl+O` expand-collapse
+behavior. `↑/↓` on an empty composer recalls input
 history. Attached images render as a wrapping thumbnail strip above the composer input box (no
 inline `[ImageN]` tokens); sent messages show thumbnails without `[1]` captions.
 

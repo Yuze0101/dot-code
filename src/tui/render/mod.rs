@@ -2476,6 +2476,48 @@ mod tests {
     }
 
     #[test]
+    fn steered_prefix_renders_worked_user_and_new_working_block() {
+        let mut app = test_app();
+        app.status = "thinking".into();
+        app.running = Some(crate::tui::state::RunningState {
+            cancel: crate::core::cancel::CancelToken::new(),
+            steer: None,
+            queue: None,
+            started: std::time::Instant::now(),
+            _join: std::thread::spawn(|| {}),
+        });
+        let mut old = TurnView::new(0, false);
+        old.running = false;
+        old.show_worked_header = true;
+        old.collapsed = true;
+        old.duration_ms = 1200;
+        old.final_text = "partial answer".into();
+        app.items.push(Item::Turn(old));
+        app.items.push(Item::User {
+            text: "actually do B".into(),
+            images: Vec::new(),
+        });
+        let mut live = TurnView::new(0, false);
+        live.recompute_stats();
+        app.items.push(Item::Turn(live));
+        let rows = render_rows(&mut app, 100, 24);
+        let screen = rows
+            .iter()
+            .map(|(row, _)| row.clone())
+            .collect::<Vec<_>>()
+            .join("\n");
+        let worked = screen.find("▸ Worked for 1.2s").expect("worked header");
+        let user = screen
+            .find("actually do B")
+            .expect("steer user message visible");
+        let working = screen.find("● Working for").expect("new live block");
+        assert!(
+            worked < user && user < working,
+            "worked prefix, steer message and new working block stay ordered: {screen}"
+        );
+    }
+
+    #[test]
     fn collapsed_thinking_preview_sits_below_working_and_status_row_has_no_content() {
         let mut app = test_app();
         app.status = "thinking".into();

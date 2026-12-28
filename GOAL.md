@@ -672,6 +672,14 @@ clipboard path parsing, attachment limits/clearing, and chip rendering.
   JavaScript. Added `tests/bash_protocol.rs`, a fake-provider e2e round trip, prompt/jobs text,
   plugin manifest metadata and docs.
 
+- 2026-12-28: TUI steer split: mid-turn `AgentEvent::Steer` and `AgentEvent::Queued` now close the
+  active `TurnView` as a finished Worked block (`show_worked_header`, duration from its own start,
+  normal collapse rules), push a visible `Item::User` message for the steer/queued input, and start
+  a fresh compact running `TurnView` below it; consecutive unheard steers reuse/drop an empty live
+  block instead of leaving empty Worked headers. Removed the hidden `WorkItem::Steer` variant,
+  made final turn duration use the active block's `started_at_ms` (so steered continuations time
+  independently), and added state/render tests (260 lib tests green).
+
 ## Next
 
 - Keep GOAL.md scope locked. If continuing after v1: only polish items inside the locked stack
