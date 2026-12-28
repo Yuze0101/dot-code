@@ -5,12 +5,16 @@
 //! stdio, etc.) can dispatch without touching `Handle` directly.
 use crate::app::bus::SessionEventBus;
 use crate::app::controller::SessionController;
+use crate::app::models;
 use crate::app::protocol::{
     AttachRequest, AttachResponse, EventEnvelope, SessionEvent, SessionSnapshot, WireImage,
     WireJob, WireSteer, event_from_worker,
 };
 use crate::app::session::{self, SessionSpec};
+use crate::app::stats::{self, StatsQuery};
 use crate::core::images::PreparedImage;
+use crate::core::metrics::{StatsSummary, TurnMetrics};
+use crate::core::provider::ModelInfo;
 use crate::core::steer::SteerMessage;
 use crate::host::{Config, Home, SessionMeta};
 use crate::runtime::{Handle, WorkerEvent};
@@ -57,6 +61,15 @@ pub enum HostRequest {
     Snapshot {
         session_id: String,
     },
+    /// Harness usage statistics (optionally scoped to one session or cwd).
+    Stats {
+        #[serde(default)]
+        session: Option<String>,
+        #[serde(default)]
+        cwd: Option<String>,
+    },
+    /// Model catalog discovered from the configured gateway.
+    ListModels,
     /// Ask the daemon loop to shut down after replying.
     Shutdown,
     SetModel {
@@ -128,12 +141,29 @@ pub enum HostRequest {
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum HostResponse {
-    Sessions { sessions: Vec<SessionMeta> },
-    Snapshot { snapshot: SessionSnapshot },
-    Attached { attach: AttachResponse },
+    Sessions {
+        sessions: Vec<SessionMeta>,
+    },
+    Snapshot {
+        snapshot: SessionSnapshot,
+    },
+    Attached {
+        attach: AttachResponse,
+    },
     Done,
-    Bool { value: bool },
-    Event { envelope: EventEnvelope },
+    Bool {
+        value: bool,
+    },
+    Event {
+        envelope: EventEnvelope,
+    },
+    Stats {
+        summary: StatsSummary,
+        records: Vec<TurnMetrics>,
+    },
+    Models {
+        models: Vec<ModelInfo>,
+    },
 }
 
 /// Session id for requests that mutate a session (used for writer-lease checks).
@@ -225,6 +255,11 @@ impl SessionHost {
 
     pub fn hosted_session_ids(&self) -> Vec<String> {
         self.controllers.keys().cloned().collect()
+    }
+
+    /// True when any hosted session has a turn or user cell in flight.
+    pub fn any_session_running(&self) -> bool {
+        self.controllers.values().any(SessionController::is_running)
     }
 
     pub fn controller(&self, id: &str) -> Option<&SessionController> {
@@ -638,6 +673,10 @@ impl SessionHost {
                 WorkerEvent::Done { handle, .. } | WorkerEvent::UserCell { handle, .. } => {
                     let id = handle.session.meta.id.clone();
                     if let Some(controller) = self.controllers.get_mut(&id) {
+                        // The turn thread is finished: release the turn task so
+                        // `is_running`/snapshots return to idle and a new turn
+                        // can start.
+                        let _ = controller.take_turn();
                         controller.install_handle(*handle, &self.home, false);
                     } else {
                         let mut controller = SessionController::new();
@@ -722,6 +761,22 @@ impl SessionHost {
                 }
                 HostResponse::Done
             }
+            HostRequest::Stats { session, cwd } => {
+                let result = stats::query(
+                    &self.home,
+                    &StatsQuery {
+                        session,
+                        cwd: cwd.map(PathBuf::from),
+                    },
+                )?;
+                HostResponse::Stats {
+                    summary: result.summary,
+                    records: result.records,
+                }
+            }
+            HostRequest::ListModels => HostResponse::Models {
+                models: models::list_models(&self.config)?,
+            },
             HostRequest::Shutdown => {
                 self.shutdown_requested = true;
                 HostResponse::Done

@@ -68,6 +68,14 @@ still in-process frontends and can migrate to the client incrementally.
   `dot-code daemon` detached, waits for readiness), typed `request`, `attach`, buffered
   `next_event`/`take_events`, and `shutdown`.
 - `dot-code daemon` CLI subcommand starts the daemon.
+- `HostRequest::Stats` and `HostRequest::ListModels` expose usage stats and the model catalog
+  over the same transport; `HostRequest::Attach` also accepts a `writer` lease request and
+  `HostResponse::Event` publishes application events. `SessionHost::drain_worker_events` clears
+  the finished turn task so snapshots return to idle after `TurnFinished`.
+- Daemon idle policy: exits when no client is connected and no hosted session has a running
+  turn for `DOT_CODE_DAEMON_IDLE_SECS` (default 300; 0 disables). Crash recovery remains
+  file-based (sessions and `transcript.json` are the truth; restarting the daemon reopens them
+  on demand).
 - Tests: `tests/daemon.rs` covers socket create/attach/event forwarding/cursor replay, writer
   lease enforcement + detach release, stale-socket cleanup + duplicate instance rejection, and
   real auto-spawn against the built `dot-code` binary. `src/server/rpc.rs` and `src/app/host.rs`
@@ -82,8 +90,8 @@ No extra dependencies were added (standard library Unix sockets + `fs2` + `serde
 
 - [ ] Migrate TUI/ACP/CLI from in-process handling to `server::client::Client` (they already
       call the same `app` layer, so this is incremental and can start with ACP/CLI).
-- [ ] Decide and implement daemon idle policy / crash recovery and expose `stats`/`models`
-      queries as host requests (only session commands are exposed today).
+      Integration tests exercise two clients sharing one live turn through the daemon
+      (`tests/daemon.rs::two_clients_share_one_live_turn_and_stats_models_over_daemon`).
 - [ ] Consider a Cargo feature gate for server-only code and a Windows named-pipe transport;
       the daemon is Unix-only for now (`server::client`/`server::daemon` compile as stubs
       elsewhere).

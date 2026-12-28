@@ -698,6 +698,14 @@ clipboard path parsing, attachment limits/clearing, and chip rendering.
   `tests/daemon.rs` covers socket attach/event forwarding/cursor replay, lease enforcement and
   detach release, stale socket + duplicate instance, and real auto-spawn (5 tests green).
 
+- 2026-12-28: Daemon follow-through: `HostRequest::Stats` / `ListModels` expose usage stats
+  and the model catalog over the transport; `SessionHost::drain_worker_events` releases the
+  turn task on `Done` so hosted snapshots return to idle; daemon idle exit
+  (`DOT_CODE_DAEMON_IDLE_SECS`, default 300, 0 disables); `tests/daemon.rs` now also runs a
+  real fake-provider turn through two clients attached to the same live session and verifies
+  both receive the ordered event stream + `TurnFinished`, the transcript/workspace output, and
+  stats over the daemon (6 daemon tests green, workspace tests green).
+
 ## Next
 
 - Keep GOAL.md scope locked. If continuing after v1: only polish items inside the locked stack

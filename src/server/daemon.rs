@@ -15,6 +15,21 @@ use std::time::{Duration, Instant};
 
 const TICK_INTERVAL: Duration = Duration::from_millis(200);
 const LOOP_POLL: Duration = Duration::from_millis(25);
+/// Default idle shutdown: exit when no client is connected and no session has
+/// a running turn. Override with `DOT_CODE_DAEMON_IDLE_SECS`; 0 disables.
+const DEFAULT_IDLE_SHUTDOWN_SECS: u64 = 300;
+
+fn idle_shutdown_timeout() -> Option<Duration> {
+    let secs = std::env::var("DOT_CODE_DAEMON_IDLE_SECS")
+        .ok()
+        .and_then(|value| value.trim().parse::<u64>().ok())
+        .unwrap_or(DEFAULT_IDLE_SHUTDOWN_SECS);
+    if secs == 0 {
+        None
+    } else {
+        Some(Duration::from_secs(secs))
+    }
+}
 
 pub fn run_dir(home: &Home) -> PathBuf {
     home.root().join("run")
@@ -78,11 +93,14 @@ pub fn serve(home: Home, config: Config, extra_dirs: Vec<PathBuf>) -> Result<(),
     let mut connections: Vec<Connection> = Vec::new();
     let mut next_conn = 1u64;
     let mut last_tick = Instant::now();
+    let mut last_activity = Instant::now();
+    let idle_timeout = idle_shutdown_timeout();
 
     let result = loop {
         // Accept new connections (non-blocking listener).
         match listener.accept() {
             Ok((stream, _)) => {
+                last_activity = Instant::now();
                 let id = format!("c{next_conn}");
                 next_conn += 1;
                 let Ok(reader_stream) = stream.try_clone() else {
@@ -180,6 +198,13 @@ pub fn serve(home: Home, config: Config, extra_dirs: Vec<PathBuf>) -> Result<(),
         }
 
         if host.take_shutdown() {
+            break Ok(());
+        }
+        if let Some(timeout) = idle_timeout
+            && connections.is_empty()
+            && !host.any_session_running()
+            && last_activity.elapsed() >= timeout
+        {
             break Ok(());
         }
 
