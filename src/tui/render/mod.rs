@@ -22,11 +22,13 @@ use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
 
 mod cache;
 mod composer;
+mod jobs;
 mod overlays;
 mod transcript;
 
 use self::cache::*;
 use self::composer::*;
+use self::jobs::*;
 use self::overlays::*;
 use self::transcript::*;
 
@@ -264,10 +266,6 @@ const DIFF_ADD_BG: Color = Color::Rgb(20, 40, 29);
 
 const DIFF_DEL_BG: Color = Color::Rgb(45, 23, 26);
 
-fn image_badge(index: usize) -> String {
-    format!("[{}]", index + 1)
-}
-
 fn format_size(bytes: usize) -> String {
     if bytes < 1024 {
         format!("{bytes}B")
@@ -283,11 +281,34 @@ pub fn draw(frame: &mut Frame, app: &mut App) {
     app.view.click_regions.clear();
     let pending_height = pending_input_height(app, area.width);
     let composer_height = composer_height_for(app, area.width, area.height);
+    let jobs_max = max_strip_lines(area.height);
+    let jobs_lines = strip_lines(app, area.width, jobs_max);
+    let thinking_height = u16::from(app.running.is_some());
+    let attachments_height = composer_images_height(app, area.width);
+    // Always keep one blank row between the transcript and the status bands
+    // (the thinking row gets its distance from the chat body here too).
+    let gap_height = 1u16;
+    let jobs_height = if jobs_lines.is_empty() {
+        0
+    } else {
+        let fixed = 2u16
+            .saturating_add(gap_height)
+            .saturating_add(thinking_height)
+            .saturating_add(attachments_height)
+            .saturating_add(pending_height)
+            .saturating_add(composer_height)
+            .saturating_add(2);
+        let available = area.height.saturating_sub(fixed.saturating_add(3));
+        (jobs_lines.len() as u16).min(available.max(1))
+    };
     let chunks = Layout::vertical([
         Constraint::Length(2),
         Constraint::Min(3),
-        Constraint::Length(1),
+        Constraint::Length(gap_height),
+        Constraint::Length(thinking_height),
+        Constraint::Length(jobs_height),
         Constraint::Length(pending_height),
+        Constraint::Length(attachments_height),
         Constraint::Length(composer_height),
         Constraint::Length(1),
         Constraint::Length(1),
@@ -296,18 +317,27 @@ pub fn draw(frame: &mut Frame, app: &mut App) {
     draw_header(frame, chunks[0], app);
     draw_transcript(frame, chunks[1], app);
     draw_transcript_overlays(frame, chunks[1], app);
-    // One blank row keeps the running/thinking overlay off the composer slab.
-    draw_pending_input(frame, chunks[3], app);
-    draw_composer(frame, chunks[4], app);
-    draw_info_line(frame, chunks[5], app);
-    draw_hints_line(frame, chunks[6], app);
+    // Thinking status band (no background), then the jobs strip between it
+    // and the composer (also no background).
+    if thinking_height > 0 {
+        draw_thinking_line(frame, chunks[3], app);
+    }
+    if !jobs_lines.is_empty() {
+        let shown: Vec<StripLine> = jobs_lines.into_iter().take(jobs_height as usize).collect();
+        draw_jobs_strip(frame, chunks[4], app, shown);
+    }
+    draw_pending_input(frame, chunks[5], app);
+    draw_composer_images(frame, chunks[6], app);
+    draw_composer(frame, chunks[7], app);
+    draw_info_line(frame, chunks[8], app);
+    draw_hints_line(frame, chunks[9], app);
     if app.picker.is_some() {
         draw_picker(frame, area, app);
     } else if app.active_overlay().is_some() {
         draw_list_overlay(frame, area, app);
     } else if let Some(matches) = app.slash_palette() {
         if !matches.is_empty() {
-            draw_slash_palette(frame, chunks[4], area, app, &matches);
+            draw_slash_palette(frame, chunks[7], area, app, &matches);
         }
     }
     apply_hover_highlight(frame, app);
@@ -553,6 +583,7 @@ mod tests {
     fn reasoning_caps_at_two_wrapped_lines_with_clickable_more_row() {
         let long = format!("{} tail\nsecond line\nthird line", "word ".repeat(24));
         let mut turn = TurnView::new(0, false);
+        turn.live_expanded = true;
         turn.work.push(WorkItem::Reasoning {
             text: long.clone(),
             expanded: false,
@@ -567,7 +598,11 @@ mod tests {
             &mut lines,
             &mut headers,
         );
-        assert_eq!(lines.len(), 3, "two content lines + one more row");
+        assert_eq!(
+            lines.len(),
+            4,
+            "two content lines + one more row + collapse row"
+        );
         for line in &lines {
             let width: usize = line
                 .spans
@@ -581,17 +616,19 @@ mod tests {
         assert!(texts[2].contains("+"));
         assert!(texts[2].contains("line"));
         assert!(!texts[2].contains('▸'), "more row has no trailing arrow");
-        assert_eq!(headers.len(), 3, "every thinking line toggles the block");
+        assert!(texts[3].contains("− collapse"));
         assert_eq!(
-            headers.iter().map(|(_, local)| *local).collect::<Vec<_>>(),
-            vec![0, 1, 2]
+            headers,
+            vec![
+                (ClickAction::ToggleReasoning { turn: 4, work: 0 }, 0),
+                (ClickAction::ToggleReasoning { turn: 4, work: 0 }, 1),
+                (ClickAction::ToggleReasoning { turn: 4, work: 0 }, 2),
+                (ClickAction::ToggleTurn(4), 3),
+            ]
         );
-        assert!(headers.iter().all(|(action, _)| matches!(
-            action,
-            ClickAction::ToggleReasoning { turn: 4, work: 0 }
-        )));
 
         let mut turn = TurnView::new(0, false);
+        turn.live_expanded = true;
         turn.work.push(WorkItem::Reasoning {
             text: long,
             expanded: true,
@@ -610,8 +647,13 @@ mod tests {
         let last = line_text(expanded.last().unwrap());
         assert!(last.contains("collapse"));
         assert_eq!(expanded_headers.len(), expanded.len());
+        let (collapse_action, collapse_local) = expanded_headers.last().unwrap();
+        assert_eq!(
+            (collapse_action, *collapse_local),
+            (&ClickAction::ToggleTurn(4), expanded.len() - 1)
+        );
         assert!(
-            expanded_headers
+            expanded_headers[..expanded_headers.len() - 1]
                 .iter()
                 .enumerate()
                 .all(|(local, (action, line))| *line == local
@@ -726,6 +768,368 @@ mod tests {
     }
 
     #[test]
+    fn running_turn_defaults_to_working_header_and_single_instruction_preview() {
+        let mut turn = TurnView::new(0, false);
+        turn.work.push(WorkItem::Reasoning {
+            text: "secret thought".into(),
+            expanded: false,
+        });
+        let mut edit_cell = sample_cell("c0", "eval", vec![sample_edit()]);
+        edit_cell.editing = vec!["src/a.rs".into()];
+        turn.work.push(WorkItem::Activity(ActivityView {
+            id: "edit".into(),
+            kind: ActivityKind::Edits,
+            cells: vec![edit_cell],
+            expanded: true,
+        }));
+        let mut running = sample_cell("c1", "eval", Vec::new());
+        running.running = true;
+        running.description = "run the test suite".into();
+        turn.work.push(WorkItem::Activity(ActivityView {
+            id: "c1".into(),
+            kind: ActivityKind::Commands,
+            cells: vec![running],
+            expanded: true,
+        }));
+
+        let mut lines = Vec::new();
+        let mut headers = Vec::new();
+        render_item_at(
+            &Item::Turn(turn.clone()),
+            Some(7),
+            120,
+            "⠋",
+            &mut lines,
+            &mut headers,
+        );
+        assert_eq!(
+            lines.len(),
+            3,
+            "header + one wrapped instruction + two-line thinking tail"
+        );
+        let text = lines.iter().map(line_text).collect::<Vec<_>>().join("\n");
+        assert!(text.contains("● Working for 0ms"), "{text}");
+        assert!(text.contains("run the test suite"), "{text}");
+        assert!(text.contains("editing 1 file +3 -1"), "{text}");
+        assert!(text.contains("running 1 shell command"), "{text}");
+        assert!(text.contains("└ $ echo hi"), "{text}");
+        assert!(
+            text.contains("∴ secret thought"),
+            "collapsed running view shows the thinking tail below Working: {text}"
+        );
+        assert_eq!(
+            headers,
+            vec![
+                (ClickAction::ToggleTurn(7), 0),
+                (ClickAction::ToggleTurn(7), 1),
+                (ClickAction::ToggleTurn(7), 2)
+            ]
+        );
+
+        let plus = lines[0]
+            .spans
+            .iter()
+            .find(|span| span.content.contains("+3"))
+            .expect("+3 span");
+        let minus = lines[0]
+            .spans
+            .iter()
+            .find(|span| span.content.contains("-1"))
+            .expect("-1 span");
+        assert_eq!(plus.style.fg, Some(Color::Green));
+        assert_eq!(minus.style.fg, Some(Color::Red));
+
+        let command = &lines[1];
+        assert!(
+            command.spans.iter().all(|span| {
+                span.content.trim().is_empty() || span.style.add_modifier.contains(Modifier::DIM)
+            }),
+            "instruction preview is dim: {command:?}"
+        );
+
+        let lamp_style = |spinner: &str| {
+            let mut rendered = Vec::new();
+            let mut ignored = Vec::new();
+            render_item_at(
+                &Item::Turn(turn.clone()),
+                None,
+                120,
+                spinner,
+                &mut rendered,
+                &mut ignored,
+            );
+            rendered[0]
+                .spans
+                .iter()
+                .find(|span| span.content.contains('●'))
+                .expect("lamp span")
+                .style
+        };
+        assert_ne!(
+            lamp_style("⠋"),
+            lamp_style("⠹"),
+            "breathing lamp color follows the spinner phase"
+        );
+
+        let mut expanded_turn = turn.clone();
+        expanded_turn.live_expanded = true;
+        let mut expanded = Vec::new();
+        let mut expanded_headers = Vec::new();
+        render_item_at(
+            &Item::Turn(expanded_turn),
+            Some(7),
+            120,
+            "⠋",
+            &mut expanded,
+            &mut expanded_headers,
+        );
+        let expanded_text = expanded
+            .iter()
+            .map(line_text)
+            .collect::<Vec<_>>()
+            .join("\n");
+        assert!(expanded_text.contains("secret thought"), "{expanded_text}");
+        assert!(expanded_text.contains("Ran 1 command"), "{expanded_text}");
+        let collapse_line = expanded
+            .iter()
+            .position(|line| line_text(line).contains("− collapse"))
+            .expect("expanded running view has a collapse row");
+        assert!(
+            expanded_headers.contains(&(ClickAction::ToggleTurn(7), collapse_line)),
+            "collapse row toggles the running turn: {expanded_headers:?}"
+        );
+    }
+
+    #[test]
+    fn compact_running_header_omits_final_body_and_limits_one_instruction() {
+        let mut turn = TurnView::new(0, false);
+        turn.pending_text = "first line\nanalysing parser".into();
+        let mut lines = Vec::new();
+        let mut headers = Vec::new();
+        render_item_at(
+            &Item::Turn(turn.clone()),
+            Some(1),
+            90,
+            "⠋",
+            &mut lines,
+            &mut headers,
+        );
+        let text = lines.iter().map(line_text).collect::<Vec<_>>().join("\n");
+        assert!(lines[0].to_string().contains("● Working for 0ms"), "{text}");
+        assert!(
+            !lines[0]
+                .iter()
+                .any(|span| span.content.contains("analysing parser")),
+            "final body must not be mixed into the Working for line: {text}"
+        );
+        assert!(
+            !text.contains("analysing parser"),
+            "collapsed running body is shown in the thinking row, not the transcript: {text}"
+        );
+        assert_eq!(
+            headers,
+            vec![(ClickAction::ToggleTurn(1), 0)],
+            "only the compact header row is clickable when no instruction/thinking exists"
+        );
+
+        turn.pending_text.clear();
+        let mut long = sample_cell("c1", "eval", Vec::new());
+        long.running = true;
+        long.description = "run something long".into();
+        long.code = "echo this-is-a-long-command-".repeat(24);
+        turn.work.push(WorkItem::Activity(ActivityView {
+            id: "c1".into(),
+            kind: ActivityKind::Commands,
+            cells: vec![long],
+            expanded: true,
+        }));
+        let mut wrapped = Vec::new();
+        let mut headers = Vec::new();
+        render_item_at(
+            &Item::Turn(turn),
+            Some(1),
+            40,
+            "⠋",
+            &mut wrapped,
+            &mut headers,
+        );
+        assert_eq!(wrapped.len(), 6, "header + at most five wrapped rows");
+        assert_eq!(headers.len(), 6);
+    }
+
+    #[test]
+    fn collapsed_views_hide_all_zero_edit_rows() {
+        let mut turn = TurnView::new(0, false);
+        let mut cell = sample_cell("c1", "eval", Vec::new());
+        cell.running = true;
+        cell.description = "edit parser".into();
+        cell.editing = vec!["src/a.rs".into()];
+        cell.code = "apply patch".into();
+        turn.work.push(WorkItem::Activity(ActivityView {
+            id: "c1".into(),
+            kind: ActivityKind::Edits,
+            cells: vec![cell],
+            expanded: true,
+        }));
+        let mut lines = Vec::new();
+        let mut headers = Vec::new();
+        render_item_at(
+            &Item::Turn(turn),
+            Some(0),
+            100,
+            "⠋",
+            &mut lines,
+            &mut headers,
+        );
+        let text = lines.iter().map(line_text).collect::<Vec<_>>().join("\n");
+        assert!(text.contains("editing 1 file"), "{text}");
+        assert!(
+            !text.contains("+0") && !text.contains("-0"),
+            "declared editing without a diff must not show zero stats: {text}"
+        );
+        assert!(text.contains("└ $ apply patch"), "{text}");
+        assert!(!text.contains("└ editing"), "{text}");
+
+        let mut done = TurnView::new(0, false);
+        let mut edited = sample_cell(
+            "c2",
+            "eval",
+            vec![FileEdit {
+                path: "src/a.rs".into(),
+                status: "modified".into(),
+                added: 0,
+                removed: 0,
+                diff: "@@ -1 +1 @@\n same".into(),
+            }],
+        );
+        edited.editing = vec!["src/a.rs".into()];
+        done.work.push(WorkItem::Activity(ActivityView {
+            id: "c2".into(),
+            kind: ActivityKind::Edits,
+            cells: vec![edited],
+            expanded: true,
+        }));
+        done.running = false;
+        done.collapsed = true;
+        done.recompute_stats();
+        let mut worked = Vec::new();
+        let mut ignored = Vec::new();
+        render_item_at(
+            &Item::Turn(done),
+            Some(0),
+            100,
+            "⠋",
+            &mut worked,
+            &mut ignored,
+        );
+        let header = line_text(&worked[0]);
+        assert!(header.contains("1 file changed"), "{header}");
+        assert!(
+            !header.contains("+0") && !header.contains("-0"),
+            "Worked header omits zero diff stats: {header}"
+        );
+    }
+
+    #[test]
+    fn compact_running_edit_preview_keeps_diff_colors() {
+        let mut turn = TurnView::new(0, false);
+        let mut edit_cell = sample_cell("c0", "eval", vec![sample_edit()]);
+        edit_cell.editing = vec!["src/a.rs".into()];
+        edit_cell.description = "edit parser".into();
+        turn.work.push(WorkItem::Activity(ActivityView {
+            id: "edit".into(),
+            kind: ActivityKind::Edits,
+            cells: vec![edit_cell],
+            expanded: true,
+        }));
+        let mut lines = Vec::new();
+        let mut headers = Vec::new();
+        render_item_at(
+            &Item::Turn(turn),
+            Some(2),
+            90,
+            "⠋",
+            &mut lines,
+            &mut headers,
+        );
+        assert!(lines.len() > 1, "edit preview rows exist");
+        assert!(lines.len() <= 6, "header + up to five edit preview rows");
+        let text = lines.iter().map(line_text).collect::<Vec<_>>().join("\n");
+        assert!(text.contains("src/a.rs"), "{text}");
+        assert!(text.contains("+3") && text.contains("-1"), "{text}");
+        assert!(
+            lines[1..]
+                .iter()
+                .flat_map(|line| line.spans.iter())
+                .any(|span| { span.style.bg.is_some() || span.style.fg == Some(Color::Green) }),
+            "edit preview keeps diff styling: {lines:?}"
+        );
+    }
+
+    #[test]
+    fn compact_running_turn_keeps_the_thinking_band() {
+        let mut app = test_app();
+        app.status = "thinking".into();
+        app.running = Some(crate::tui::state::RunningState {
+            cancel: crate::core::cancel::CancelToken::new(),
+            steer: None,
+            queue: None,
+            started: std::time::Instant::now(),
+            _join: std::thread::spawn(|| {}),
+        });
+        let mut turn = TurnView::new(0, false);
+        let mut running = sample_cell("c1", "eval", Vec::new());
+        running.running = true;
+        running.description = "build the parser".into();
+        turn.work.push(WorkItem::Activity(ActivityView {
+            id: "c1".into(),
+            kind: ActivityKind::Commands,
+            cells: vec![running],
+            expanded: true,
+        }));
+        turn.recompute_stats();
+        app.items.push(Item::Turn(turn));
+
+        let rows = render_rows(&mut app, 90, 24);
+        let screen = rows
+            .iter()
+            .map(|(row, _)| row.as_str())
+            .collect::<Vec<_>>()
+            .join("\n");
+        assert!(screen.contains("● Working for 0ms"), "{screen}");
+        assert!(screen.contains("build the parser"), "{screen}");
+        assert!(
+            screen.contains("Thinking…"),
+            "the input thinking row stays visible above the composer: {screen}"
+        );
+        assert!(
+            app.view
+                .click_regions
+                .iter()
+                .filter(|region| matches!(region.action, ClickAction::ToggleTurn(0)))
+                .count()
+                >= 2,
+            "the compact rows are clickable"
+        );
+
+        app.items.iter_mut().for_each(|item| {
+            if let Item::Turn(turn) = item {
+                turn.live_expanded = true;
+            }
+        });
+        let rows = render_rows(&mut app, 90, 24);
+        let screen = rows
+            .iter()
+            .map(|(row, _)| row.as_str())
+            .collect::<Vec<_>>()
+            .join("\n");
+        assert!(
+            screen.contains("Thinking…"),
+            "expanded view keeps the band: {screen}"
+        );
+    }
+
+    #[test]
     fn turn_header_collapses_and_expanded_activity_shows_background_diff() {
         let mut turn = TurnView::new(1_700_000_000_000, false);
         turn.work.push(WorkItem::Narration("plan the edit".into()));
@@ -755,7 +1159,7 @@ mod tests {
         assert!(header.starts_with("  ▸ Worked"), "{header:?}");
         assert!(header.contains("Worked for 1.2s"), "{header}");
         assert!(header.contains("1 call"));
-        assert!(header.contains("1 file"));
+        assert!(header.contains("1 file changed"), "{header}");
         assert!(header.contains("+3"));
         assert!(header.contains("-1"));
         let plus = lines[0]
@@ -1415,6 +1819,7 @@ mod tests {
 
         let mut app = test_app();
         let mut turn = TurnView::new(0, false);
+        turn.live_expanded = true;
         turn.work.push(WorkItem::Reasoning {
             text: "one\ntwo\nthree\nfour\nfive".into(),
             expanded: false,
@@ -1504,7 +1909,7 @@ mod tests {
     }
 
     #[test]
-    fn composer_inline_image_tokens_render_and_delete_as_blocks() {
+    fn composer_images_render_in_a_wrapping_strip_above_the_input() {
         use base64::Engine as _;
 
         let mut app = test_app();
@@ -1516,36 +1921,54 @@ mod tests {
         app.attach_image("two.png".into(), &png).unwrap();
         assert_eq!(app.composer_text().trim(), "look");
         assert_eq!(app.composer.attachments.len(), 2);
-        let rows = render_rows(&mut app, 80, 24);
-        let composer_row = rows
-            .iter()
-            .map(|(row, _)| row)
-            .find(|row| row.contains("[Image1]"))
-            .expect("image tokens in composer");
+        let slots = composer_image_slots(&app.composer.attachments, 80);
+        assert_eq!(slots.len(), 2);
+        assert_eq!(slots[0].y, slots[1].y, "two images sit side by side");
+        assert!(slots[1].x > slots[0].x, "second image is to the right");
         assert!(
-            composer_row.contains("[Image1]") && composer_row.contains("[Image2]"),
-            "{composer_row:?}"
+            composer_images_height(&app, 80) >= COMPOSER_IMAGE_ROWS + 1,
+            "the strip is reserved above the composer"
+        );
+
+        let rows = render_rows(&mut app, 80, 24);
+        assert!(
+            rows.iter().any(|(row, _)| row.contains("❯ look")),
+            "text stays in the input box"
+        );
+        assert!(
+            rows.iter().all(|(row, _)| !row.contains("[Image")),
+            "image tokens are no longer inline in the composer"
         );
         assert!(
             rows.iter().all(|(row, _)| !row.contains("shot.png")),
-            "composer tokens do not show filenames"
+            "composer thumbnails do not show filenames"
         );
+        assert_eq!(
+            app.transcript_images.len(),
+            2,
+            "composer thumbnails are decoded for drawing"
+        );
+
+        // Narrow width wraps the strip onto multiple rows.
+        let slots = composer_image_slots(&app.composer.attachments, 12);
+        assert!(slots.len() == 2);
         assert!(
-            rows.iter()
-                .all(|(row, _)| !row.contains("Backspace removes")),
-            "the old preview sheet is gone"
+            slots[1].y > slots[0].y || slots[1].x <= slots[0].x,
+            "narrow composer wraps images: {slots:?}"
         );
+
         app.backspace();
         assert_eq!(
             app.composer.attachments.len(),
             1,
-            "backspace deletes the whole token"
+            "backspace deletes the whole attachment"
         );
         assert_eq!(app.composer_text().trim(), "look");
         app.backspace();
         app.backspace();
         assert!(app.composer.attachments.is_empty());
         assert_eq!(app.composer_text().trim(), "look");
+        assert_eq!(composer_images_height(&app, 80), 0);
     }
 
     #[test]
@@ -1681,8 +2104,8 @@ mod tests {
         let rows = render_rows(&mut app, 80, 30);
         assert!(rows.iter().any(|(row, _)| row.contains("❯ look")));
         assert!(
-            rows.iter().any(|(row, _)| row.contains("[1]")),
-            "transcript shows the image caption: {:?}",
+            rows.iter().all(|(row, _)| !row.contains("[1]")),
+            "sent images have no [1] caption badges: {:?}",
             rows.iter().map(|(row, _)| row.trim()).collect::<Vec<_>>()
         );
         assert!(rows.iter().all(|(row, _)| !row.contains("shot.png")));
@@ -1972,6 +2395,251 @@ mod tests {
     }
 
     #[test]
+    fn collapsed_running_body_sits_before_tokens_in_thinking_row() {
+        let mut app = test_app();
+        app.status = "thinking".into();
+        app.output_tokens = 900;
+        app.running = Some(crate::tui::state::RunningState {
+            cancel: crate::core::cancel::CancelToken::new(),
+            steer: None,
+            queue: None,
+            started: std::time::Instant::now(),
+            _join: std::thread::spawn(|| {}),
+        });
+        let mut turn = TurnView::new(0, false);
+        turn.pending_text = "first line\nwatching PR 73 CI".into();
+        turn.recompute_stats();
+        app.items.push(Item::Turn(turn));
+        let rows = render_rows(&mut app, 140, 24);
+        let screen = rows
+            .iter()
+            .map(|(row, _)| row.clone())
+            .collect::<Vec<_>>()
+            .join("\n");
+        let row = rows
+            .iter()
+            .map(|(row, _)| row.clone())
+            .find(|row| row.contains("Thinking…"))
+            .expect("thinking row visible");
+        let body = row
+            .find("watching PR 73 CI")
+            .unwrap_or_else(|| panic!("body missing from thinking row: {row:?}"));
+        let tokens = row.find("↓ 900 tokens").expect("token count");
+        let rate = row.find("tok/s").expect("token rate");
+        assert!(body < tokens && tokens < rate, "{row}");
+        assert_eq!(
+            screen.matches("watching PR 73 CI").count(),
+            1,
+            "body appears only in the thinking row, not the transcript: {screen}"
+        );
+
+        // After a tool starts, narration carries the latest model body text.
+        if let Some(Item::Turn(turn)) = app.items.last_mut() {
+            turn.pending_text.clear();
+            turn.work
+                .push(WorkItem::Narration("progress narration".into()));
+        }
+        let rows = render_rows(&mut app, 140, 24);
+        let row = rows
+            .iter()
+            .map(|(row, _)| row.clone())
+            .find(|row| row.contains("Thinking…"))
+            .expect("thinking row visible");
+        assert!(row.contains("progress narration"), "{row}");
+        assert!(
+            row.find("progress narration").unwrap() < row.find("↓ 900 tokens").unwrap(),
+            "{row}"
+        );
+
+        // Expanded mode keeps the body in the transcript, not in the status row.
+        if let Some(Item::Turn(turn)) = app.items.last_mut() {
+            turn.live_expanded = true;
+            turn.pending_text = "expanded body".into();
+        }
+        let rows = render_rows(&mut app, 140, 24);
+        let screen = rows
+            .iter()
+            .map(|(row, _)| row.clone())
+            .collect::<Vec<_>>()
+            .join("\n");
+        let row = rows
+            .iter()
+            .map(|(row, _)| row.clone())
+            .find(|row| row.contains("Thinking…"))
+            .expect("thinking row visible");
+        assert!(!row.contains("expanded body"), "{row}");
+        assert_eq!(
+            screen.matches("expanded body").count(),
+            1,
+            "expanded body renders only in the transcript: {screen}"
+        );
+    }
+
+    #[test]
+    fn steered_prefix_renders_worked_user_and_new_working_block() {
+        let mut app = test_app();
+        app.status = "thinking".into();
+        app.running = Some(crate::tui::state::RunningState {
+            cancel: crate::core::cancel::CancelToken::new(),
+            steer: None,
+            queue: None,
+            started: std::time::Instant::now(),
+            _join: std::thread::spawn(|| {}),
+        });
+        let mut old = TurnView::new(0, false);
+        old.running = false;
+        old.show_worked_header = true;
+        old.collapsed = true;
+        old.duration_ms = 1200;
+        old.final_text = "partial answer".into();
+        app.items.push(Item::Turn(old));
+        app.items.push(Item::User {
+            text: "actually do B".into(),
+            images: Vec::new(),
+        });
+        let mut live = TurnView::new(0, false);
+        live.recompute_stats();
+        app.items.push(Item::Turn(live));
+        let rows = render_rows(&mut app, 100, 24);
+        let screen = rows
+            .iter()
+            .map(|(row, _)| row.clone())
+            .collect::<Vec<_>>()
+            .join("\n");
+        let worked = screen.find("▸ Worked for 1.2s").expect("worked header");
+        let user = screen
+            .find("actually do B")
+            .expect("steer user message visible");
+        let working = screen.find("● Working for").expect("new live block");
+        assert!(
+            worked < user && user < working,
+            "worked prefix, steer message and new working block stay ordered: {screen}"
+        );
+    }
+
+    #[test]
+    fn collapsed_thinking_preview_sits_below_working_and_status_row_has_no_content() {
+        let mut app = test_app();
+        app.status = "thinking".into();
+        app.output_tokens = 900;
+        app.running = Some(crate::tui::state::RunningState {
+            cancel: crate::core::cancel::CancelToken::new(),
+            steer: None,
+            queue: None,
+            started: std::time::Instant::now(),
+            _join: std::thread::spawn(|| {}),
+        });
+        let mut turn = TurnView::new(0, false);
+        turn.work.push(WorkItem::Reasoning {
+            text: "older thought\nlatest hidden thought   with spaces".into(),
+            expanded: false,
+        });
+        turn.recompute_stats();
+        app.items.push(Item::Turn(turn));
+
+        let rows = render_rows(&mut app, 100, 24);
+        let row = rows
+            .iter()
+            .map(|(row, _)| row.clone())
+            .find(|row| row.contains("Thinking…"))
+            .expect("thinking row visible");
+        assert!(!row.contains(" · 0s"), "elapsed time is gone: {row}");
+        assert!(row.contains("↓ 900 tokens"), "{row}");
+        assert!(
+            !row.contains("latest hidden thought"),
+            "status row no longer carries thinking content: {row}"
+        );
+        let screen = rows
+            .iter()
+            .map(|(row, _)| row.clone())
+            .collect::<Vec<_>>()
+            .join("\n");
+        let working_pos = screen.find("● Working for").expect("working line");
+        let thinking_pos = screen
+            .find("latest hidden thought")
+            .expect("thinking tail preview visible");
+        let status_pos = screen.find("Thinking…").expect("status row");
+        assert!(
+            working_pos < thinking_pos && thinking_pos < status_pos,
+            "thinking preview sits between Working and the status row: {screen}"
+        );
+
+        if let Some(Item::Turn(turn)) = app.items.last_mut() {
+            turn.live_expanded = true;
+            if let Some(WorkItem::Reasoning { expanded, .. }) = turn.work.first_mut() {
+                *expanded = true;
+            }
+        }
+        let rows = render_rows(&mut app, 100, 24);
+        let row = rows
+            .iter()
+            .map(|(row, _)| row.clone())
+            .find(|row| row.contains("Thinking…"))
+            .expect("thinking row visible");
+        assert!(
+            !row.contains("latest hidden thought"),
+            "expanded thinking is not duplicated in the status row: {row}"
+        );
+        assert!(
+            rows.iter()
+                .any(|(row, _)| row.contains("latest hidden thought")),
+            "expanded reasoning stays in the transcript"
+        );
+    }
+
+    #[test]
+    fn collapsed_thinking_preview_keeps_latest_two_lines_and_updates() {
+        let mut turn = TurnView::new(0, false);
+        turn.work.push(WorkItem::Reasoning {
+            text: "first\nsecond\nthird\nfourth".into(),
+            expanded: false,
+        });
+        let mut lines = Vec::new();
+        let mut headers = Vec::new();
+        render_item_at(
+            &Item::Turn(turn.clone()),
+            Some(0),
+            80,
+            "⠋",
+            &mut lines,
+            &mut headers,
+        );
+        assert_eq!(lines.len(), 3, "working line + two thinking lines");
+        let texts: Vec<String> = lines.iter().map(line_text).collect();
+        assert!(texts[0].contains("● Working for"), "{texts:?}");
+        assert!(texts[1].contains("∴ third"), "{texts:?}");
+        assert!(texts[2].contains("  fourth"), "{texts:?}");
+        assert!(
+            !texts
+                .iter()
+                .any(|text| text.contains("first") || text.contains("second")),
+            "only the latest two lines are shown: {texts:?}"
+        );
+
+        let mut updated = turn.clone();
+        if let Some(WorkItem::Reasoning { text, .. }) = updated.work.first_mut() {
+            text.push_str("\nfifth");
+        }
+        let mut lines = Vec::new();
+        let mut ignored = Vec::new();
+        render_item_at(
+            &Item::Turn(updated),
+            Some(0),
+            80,
+            "⠋",
+            &mut lines,
+            &mut ignored,
+        );
+        let texts: Vec<String> = lines.iter().map(line_text).collect();
+        assert!(texts[1].contains("∴ fourth"), "{texts:?}");
+        assert!(texts[2].contains("  fifth"), "{texts:?}");
+        assert!(
+            !texts.iter().any(|text| text.contains("third")),
+            "the two-line preview keeps advancing with streaming thinking: {texts:?}"
+        );
+    }
+
+    #[test]
     fn running_overlay_keeps_a_blank_row_above_the_composer() {
         use ratatui::Terminal;
         use ratatui::backend::TestBackend;
@@ -2013,14 +2681,79 @@ mod tests {
         let composer_top = composer_top.expect("composer slab is visible");
         assert_eq!(
             composer_top - overlay_row,
-            2,
-            "thinking row must be separated from the composer by one blank row"
+            1,
+            "with no jobs the thinking row sits directly above the composer"
+        );
+        let thinking_bg = buffer[(0, overlay_row)].bg;
+        assert_ne!(thinking_bg, SLAB_BG, "thinking row has no slab background");
+        assert_ne!(
+            thinking_bg, OVERLAY_BG,
+            "thinking row has no overlay background"
+        );
+        let gap_row: String = (0..buffer.area.width)
+            .map(|x| buffer[(x, overlay_row - 1)].symbol())
+            .collect();
+        assert!(
+            gap_row.trim().is_empty(),
+            "a blank row separates the thinking row from the chat body: {gap_row:?}"
         );
         assert_ne!(
-            buffer[(0, overlay_row + 1)].bg,
+            buffer[(0, overlay_row - 1)].bg,
             SLAB_BG,
             "the gap row keeps the default background"
         );
+    }
+
+    #[test]
+    fn thinking_and_jobs_bands_have_no_background_and_jobs_sit_below_thinking() {
+        use crate::core::code_mode::jobs::JobView;
+        use crate::protocol::JobLifetime;
+
+        let mut app = test_app();
+        app.status = "thinking".into();
+        app.running = Some(crate::tui::state::RunningState {
+            cancel: crate::core::cancel::CancelToken::new(),
+            steer: None,
+            queue: None,
+            started: std::time::Instant::now(),
+            _join: std::thread::spawn(|| {}),
+        });
+        app.jobs_running = vec![JobView {
+            id: 4,
+            command: "sleep 30".into(),
+            state: "running",
+            lifetime: JobLifetime::Session,
+            exit_code: None,
+            pid: 104,
+            elapsed_s: 12,
+            finished_at_ms: None,
+            output_path: std::path::PathBuf::from("/tmp/j0004.out"),
+        }];
+        let rows = render_rows(&mut app, 100, 30);
+        let row_of = |needle: &str| {
+            rows.iter()
+                .position(|(row, _)| row.contains(needle))
+                .unwrap_or_else(|| panic!("row containing {needle:?} not found"))
+        };
+        let thinking_row = row_of("Thinking…");
+        let jobs_row = row_of("j0004");
+        let composer_top = rows
+            .iter()
+            .position(|(_, bgs)| bgs[0] == SLAB_BG)
+            .expect("composer slab visible");
+        assert!(
+            thinking_row < jobs_row && jobs_row < composer_top,
+            "order must be thinking -> jobs -> composer: {thinking_row} {jobs_row} {composer_top}"
+        );
+        assert_eq!(
+            jobs_row + 1,
+            composer_top,
+            "jobs strip sits directly above the composer"
+        );
+        assert_ne!(rows[thinking_row].1[0], SLAB_BG);
+        assert_ne!(rows[thinking_row].1[0], OVERLAY_BG);
+        assert_ne!(rows[jobs_row].1[0], SLAB_BG, "jobs strip has no background");
+        assert!(rows[thinking_row - 1].0.trim().is_empty());
     }
 
     #[test]
@@ -2122,6 +2855,7 @@ mod tests {
             std::path::PathBuf::from("/tmp"),
         );
         let mut turn = TurnView::new(0, false);
+        turn.live_expanded = true;
         turn.work.push(WorkItem::Reasoning {
             text: "one\ntwo\nthree\nfour\nfive".into(),
             expanded: false,
@@ -2190,5 +2924,225 @@ mod tests {
         assert_eq!(format_tokens(1500), "1.5k");
         assert_eq!(format_tokens(1_000_000), "1M");
         assert_eq!(format_tokens(1_250_000), "1.2M");
+    }
+
+    #[test]
+    fn jobs_strip_renders_running_rows_and_click_regions() {
+        use crate::core::code_mode::jobs::JobView;
+        use crate::protocol::JobLifetime;
+
+        let view = |id: u64, elapsed_s: u64| JobView {
+            id,
+            command: format!("cmd {id}"),
+            state: "running",
+            lifetime: JobLifetime::Session,
+            exit_code: None,
+            pid: 100 + id as u32,
+            elapsed_s,
+            finished_at_ms: None,
+            output_path: std::path::PathBuf::from(format!("/tmp/j{id:04}.out")),
+        };
+        let mut app = test_app();
+        app.jobs_running = vec![view(4, 32), view(5, 12)];
+        let rows = render_rows(&mut app, 100, 30);
+        let screen = rows
+            .iter()
+            .map(|(row, _)| row.as_str())
+            .collect::<Vec<_>>()
+            .join("\n");
+        assert!(screen.contains("j0004"), "{screen}");
+        assert!(screen.contains("session"), "{screen}");
+        assert!(screen.contains("32s"), "{screen}");
+        assert!(screen.contains("j0005"), "{screen}");
+        assert!(screen.contains("/jobs"), "{screen}");
+        assert!(
+            app.view
+                .click_regions
+                .iter()
+                .any(|region| matches!(region.action, ClickAction::OpenJobsOverlay(Some(4))))
+        );
+        assert!(
+            app.view
+                .click_regions
+                .iter()
+                .any(|region| matches!(region.action, ClickAction::OpenJobsOverlay(Some(5))))
+        );
+    }
+
+    #[test]
+    fn jobs_strip_narrow_short_and_toast_behavior() {
+        use crate::core::code_mode::jobs::JobView;
+        use crate::protocol::JobLifetime;
+        use crate::tui::state::JobToast;
+
+        let running = |id: u64, elapsed_s: u64| JobView {
+            id,
+            command: format!("cmd {id}"),
+            state: "running",
+            lifetime: JobLifetime::Turn,
+            exit_code: None,
+            pid: 100 + id as u32,
+            elapsed_s,
+            finished_at_ms: None,
+            output_path: std::path::PathBuf::from(format!("/tmp/j{id:04}.out")),
+        };
+        // Narrow: one compact summary row.
+        let mut app = test_app();
+        app.jobs_running = vec![running(1, 3), running(2, 4), running(3, 5)];
+        let rows = render_rows(&mut app, 60, 30);
+        let screen = rows
+            .iter()
+            .map(|(row, _)| row.as_str())
+            .collect::<Vec<_>>()
+            .join("\n");
+        assert!(screen.contains("3 running"), "{screen}");
+        assert!(screen.contains("j0001"), "{screen}");
+        assert!(screen.contains("+2"), "{screen}");
+        assert!(screen.contains("/jobs"), "{screen}");
+        assert!(!screen.contains("j0003"), "{screen}");
+
+        // Short terminal: max one strip row, first job inline.
+        let mut app = test_app();
+        app.jobs_running = vec![running(1, 3), running(2, 4)];
+        let rows = render_rows(&mut app, 100, 14);
+        let screen = rows
+            .iter()
+            .map(|(row, _)| row.as_str())
+            .collect::<Vec<_>>()
+            .join("\n");
+        assert!(screen.contains("2 running"), "{screen}");
+        assert!(screen.contains("j0001"), "{screen}");
+        assert!(!screen.contains("j0002"), "{screen}");
+
+        // Toast row appears for a recently finished job.
+        let mut app = test_app();
+        app.jobs_toasts = vec![JobToast {
+            job: JobView {
+                id: 5,
+                command: "echo hi".into(),
+                state: "exited",
+                lifetime: JobLifetime::Session,
+                exit_code: Some(0),
+                pid: 105,
+                elapsed_s: 15,
+                finished_at_ms: None,
+                output_path: std::path::PathBuf::from("/tmp/j0005.out"),
+            },
+            at: std::time::Instant::now(),
+        }];
+        let rows = render_rows(&mut app, 100, 30);
+        let screen = rows
+            .iter()
+            .map(|(row, _)| row.as_str())
+            .collect::<Vec<_>>()
+            .join("\n");
+        assert!(screen.contains("j0005"), "{screen}");
+        assert!(screen.contains("exited(0)"), "{screen}");
+
+        // No jobs: the strip stays empty and adds no click regions.
+        let mut app = test_app();
+        let _ = render_rows(&mut app, 100, 30);
+        assert!(
+            !app.view
+                .click_regions
+                .iter()
+                .any(|region| matches!(region.action, ClickAction::OpenJobsOverlay(_)))
+        );
+    }
+
+    #[test]
+    fn overlay_detail_shows_scrollbar_when_tail_overflows() {
+        use crate::tui::state::{ListOverlay, OverlayItem, OverlayKind};
+
+        let make_overlay = |lines: usize| {
+            let detail = (1..=lines)
+                .map(|line| format!("output line {line}"))
+                .collect::<Vec<_>>()
+                .join("\n");
+            ListOverlay::new(
+                OverlayKind::Jobs,
+                vec![OverlayItem {
+                    section: "Running",
+                    label: "j0001 · cmd".into(),
+                    detail,
+                    badge: "● running".into(),
+                    summary: String::new(),
+                    timestamp_ms: None,
+                    peer_online: None,
+                }],
+            )
+        };
+        // Long tail: scrollbar track/thumb visible.
+        let mut app = test_app();
+        app.jobs_overlay = Some(make_overlay(60));
+        let rows = render_rows(&mut app, 100, 24);
+        let screen = rows
+            .iter()
+            .map(|(row, _)| row.as_str())
+            .collect::<Vec<_>>()
+            .join("\n");
+        assert!(
+            screen.contains('▐') || screen.contains('│'),
+            "long detail should show a scrollbar: {screen}"
+        );
+        // Overshooting the scroll position is clamped in place so scrolling
+        // back up responds immediately.
+        app.jobs_overlay.as_mut().unwrap().detail_scroll = 10_000;
+        let _ = render_rows(&mut app, 100, 24);
+        let clamped = app.jobs_overlay.as_ref().unwrap().detail_scroll;
+        assert!(clamped > 0 && clamped < 10_000, "clamped={clamped}");
+
+        // Short detail: no scrollbar characters.
+        let mut app = test_app();
+        app.jobs_overlay = Some(make_overlay(2));
+        let rows = render_rows(&mut app, 100, 24);
+        let screen = rows
+            .iter()
+            .map(|(row, _)| row.as_str())
+            .collect::<Vec<_>>()
+            .join("\n");
+        assert!(
+            !screen.contains('▐'),
+            "short detail must not show a scrollbar"
+        );
+    }
+
+    #[test]
+    fn jobs_overlay_renders_sections_labels_and_detail() {
+        use crate::tui::state::{ListOverlay, OverlayItem, OverlayKind};
+
+        let items = vec![
+            OverlayItem {
+                section: "Running",
+                label: "j0002 · sleep 30".into(),
+                detail: "command: sleep 30\ntail:\nworking".into(),
+                badge: "● running".into(),
+                summary: "session · running · 3s · pid 42".into(),
+                timestamp_ms: None,
+                peer_online: None,
+            },
+            OverlayItem {
+                section: "Finished",
+                label: "j0001 · echo hi".into(),
+                detail: "tail:\nhi".into(),
+                badge: "✓ exited(0)".into(),
+                summary: String::new(),
+                timestamp_ms: None,
+                peer_online: None,
+            },
+        ];
+        let mut app = test_app();
+        app.jobs_overlay = Some(ListOverlay::new(OverlayKind::Jobs, items));
+        let rows = render_rows(&mut app, 100, 24);
+        let screen = rows
+            .iter()
+            .map(|(row, _)| row.as_str())
+            .collect::<Vec<_>>()
+            .join("\n");
+        assert!(screen.contains("Managed jobs"), "{screen}");
+        assert!(screen.contains("Running"), "{screen}");
+        assert!(screen.contains("Finished"), "{screen}");
+        assert!(screen.contains("j0002"), "{screen}");
+        assert!(screen.contains("working"), "{screen}");
     }
 }

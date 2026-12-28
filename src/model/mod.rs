@@ -2,6 +2,7 @@
 //! Pure data plus small helpers; no terminal/ratatui/crossterm dependencies.
 pub mod event;
 pub mod history;
+pub mod jobs;
 use crate::core::edits::{FileEdit, edit_totals, merge_file_edits};
 use crate::core::images::ImageSummary;
 use crate::core::metrics::StatsSummary;
@@ -38,6 +39,7 @@ pub enum OverlayKind {
     Peers,
     Stats,
     Help,
+    Jobs,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -163,14 +165,7 @@ pub struct ActivityView {
 #[derive(Clone, Debug)]
 pub enum WorkItem {
     Narration(String),
-    Reasoning {
-        text: String,
-        expanded: bool,
-    },
-    Steer {
-        text: String,
-        images: Vec<ImageSummary>,
-    },
+    Reasoning { text: String, expanded: bool },
     Activity(ActivityView),
 }
 
@@ -188,7 +183,13 @@ pub struct TurnView {
     pub pending_text: String,
     pub final_text: String,
     pub collapsed: bool,
+    /// While running, the compact 6-line live view is the default; clicking it
+    /// flips this to show the detailed work items.
+    pub live_expanded: bool,
     pub running: bool,
+    /// Prefix blocks finalized by a mid-turn steer/queued message keep a
+    /// "Worked for" header even when no tool call ran in that prefix.
+    pub show_worked_header: bool,
 }
 
 pub fn activity_kind(cell: &CellView) -> ActivityKind {
@@ -236,7 +237,9 @@ impl TurnView {
             pending_text: String::new(),
             final_text: String::new(),
             collapsed: false,
+            live_expanded: false,
             running: true,
+            show_worked_header: false,
         }
     }
 
@@ -305,6 +308,7 @@ impl TurnView {
         self.running = false;
         let failed = self.failures > 0 || status == "error";
         self.collapsed = !failed && status == "completed";
+        self.live_expanded = false;
     }
 }
 

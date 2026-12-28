@@ -436,7 +436,15 @@ impl<'a> Agent<'a> {
             };
             let instructions = self.instructions(peering_enabled, &operation_cancel)?;
             let context_window = self.context_window(&model);
+            let jobs_digest = self.runtime.jobs_digest();
+            let mut pending_jobs_ack = jobs_digest.ack_seq;
             let mut wire_context = peer_digest;
+            if let Some(jobs) = &jobs_digest.text {
+                if !wire_context.trim().is_empty() {
+                    wire_context.push_str("\n\n");
+                }
+                wire_context.push_str(jobs);
+            }
             if let Some(hint) =
                 context_pressure_hint(context::estimate_tokens(&transcript.items), context_window)
             {
@@ -502,6 +510,9 @@ impl<'a> Agent<'a> {
                             (peers.as_deref_mut(), pending_ack.take())
                         {
                             session.ack_capture(&capture);
+                        }
+                        if let Some(seq) = pending_jobs_ack.take() {
+                            self.runtime.ack_jobs_digest(seq);
                         }
                         if !request_reasoning.trim().is_empty() {
                             thinking.blocks.push(ThinkingBlock {
@@ -1458,6 +1469,19 @@ mod tests {
                         refused: None,
                     })
                 }
+                "expect_jobs_digest" => {
+                    let wire = request.wire_context.unwrap_or("");
+                    assert!(wire.contains("<jobs>"), "wire={wire}");
+                    assert!(wire.contains("j0001"), "wire={wire}");
+                    assert!(wire.contains("exited(0)"), "wire={wire}");
+                    Ok(ProviderOutput {
+                        items: vec![crate::core::context::assistant_message("jobs seen")],
+                        text: "jobs seen".into(),
+                        usage: Usage::default(),
+                        truncated: None,
+                        refused: None,
+                    })
+                }
                 other => panic!("unknown scripted mode {other}"),
             }
         }
@@ -1705,5 +1729,100 @@ mod tests {
             run_scripted_turn_with_window("expect_context_warning", None, None, Some(1));
         assert_eq!(calls, 1);
         assert_eq!(outcome.final_text, "warning seen");
+    }
+
+    #[test]
+    fn jobs_digest_is_injected_and_acked_after_success() {
+        let temp = tempfile::tempdir().unwrap();
+        let session_dir = temp.path().join("session");
+        let jobs_dir = session_dir.join("jobs");
+        std::fs::create_dir_all(&jobs_dir).unwrap();
+        std::fs::write(
+            jobs_dir.join("j0001.json"),
+            serde_json::json!({
+                "id": 1,
+                "command": "echo hi",
+                "lifetime": "session",
+                "state": "exited",
+                "exit_code": 0,
+                "started_ms": 1,
+                "finished_ms": 2,
+                "timeout_s": 0,
+                "pid": 1,
+                "start_ticks": null,
+                "output": "j0001.out"
+            })
+            .to_string(),
+        )
+        .unwrap();
+        std::fs::write(jobs_dir.join("j0001.out"), "hi\n").unwrap();
+        std::fs::write(
+            jobs_dir.join("events.jsonl"),
+            [
+                serde_json::json!({
+                    "seq": 1, "ts_ms": 1, "id": 1, "event": "started",
+                    "command": "echo hi", "lifetime": "session", "code": null, "elapsed_s": 0
+                }),
+                serde_json::json!({
+                    "seq": 2, "ts_ms": 2, "id": 1, "event": "exited",
+                    "command": "echo hi", "lifetime": "session", "code": 0, "elapsed_s": 0
+                }),
+            ]
+            .iter()
+            .map(ToString::to_string)
+            .collect::<Vec<_>>()
+            .join("\n"),
+        )
+        .unwrap();
+        std::fs::write(jobs_dir.join("seen.json"), r#"{"seq":0}"#).unwrap();
+
+        let mut store = FileTranscriptStore::new(temp.path());
+        let mut runtime =
+            CodeModeRuntime::new(temp.path(), &session_dir, Default::default()).unwrap();
+        let calls = Arc::new(AtomicUsize::new(0));
+        let provider = ScriptedProvider {
+            calls: calls.clone(),
+            steer: None,
+            queue: None,
+            mode: "expect_jobs_digest",
+        };
+        let config = AgentConfig {
+            connection: Connection::new(ProviderKind::Responses, "http://127.0.0.1:1", "mock"),
+            tools: Vec::new(),
+            auto: false,
+            max_steps: 4,
+            context_window_override: None,
+        };
+        let mut agent = Agent {
+            store: &mut store,
+            runtime: &mut runtime,
+            config,
+            provider: Box::new(provider),
+            base_effort: None,
+            applied_effort: None,
+        };
+        let cancel = CancelToken::new();
+        let mut events = Vec::new();
+        let outcome = {
+            let mut emit = |event: AgentEvent| events.push(event);
+            agent
+                .run_turn("start", &[], &cancel, None, None, None, &mut emit)
+                .unwrap()
+        };
+        drop(agent);
+        assert_eq!(calls.load(Ordering::SeqCst), 1);
+        assert_eq!(outcome.final_text, "jobs seen");
+        let seen: serde_json::Value =
+            serde_json::from_str(&std::fs::read_to_string(jobs_dir.join("seen.json")).unwrap())
+                .unwrap();
+        assert_eq!(seen["seq"], 2);
+        // Digest stays wire-only and never enters the editable transcript.
+        let items = store.load().unwrap().items;
+        assert!(
+            !items
+                .iter()
+                .map(crate::core::context::item_text)
+                .any(|text| text.contains("<jobs>"))
+        );
     }
 }

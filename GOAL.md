@@ -72,6 +72,9 @@ code modes and peering, with a Claude-Code-style TUI and no legacy UI stack.
 
 ## Progress
 
+- Multi-session TUI tabs + status: `App` holds `tabs: Vec<SessionTab>` (Deref to active tab) with per-tab Handle/running/runtime/jobs/peer/transcript/composer/usage/overlays; `/sessions`, `/resume`, `/new` open or switch tabs without requiring idle (running turns continue in the background; events and `Done`/`UserCell` handles route by `session_id`); active tab can run a turn while another tab's turn runs; `/sessions` picker annotations (`tab N ● running / ✓ new / open`; switching clears unseen markers); per-tab peer wake/jobs/peer polling; `WorkerEvent::Agent { session_id, event }`; tests for tab state, event routing and switching while running; docs updated.
+- TUI `/jobs` overlay (running/finished sections, filter, tail detail, Delete cancels running; 500ms refresh, selection preserved; `/jobs`/`/refresh`/help wired) and fixed jobs strip between transcript and composer (1–3 rows when jobs exist, summary on narrow/short terminals, click opens `/jobs` preselected, running→terminal toasts 8s + idle footer notice, no layout cost when no jobs; App refresh detects transitions from `$SESSION/jobs/`); model/render/state tests; docs updated.
+- Managed jobs v2 (session-scoped/suspended jobs): `JobManager` replaced by a session-level `JobSupervisor` thread + `JobHandle` (`src/core/code_mode/jobs.rs`); jobs have `lifetime: turn|session` (turn end/cancellation cancels turn jobs only, session jobs stay suspended until cancel/timeout/session close); atomic records `$SESSION/jobs/jNNNN.json`, output `jobs/jNNNN.out`, `events.jsonl`, `seen.json`; restart reconciliation by PID/start time (alive adopted, dead marked lost); protocol adds `JobLifetime`, `Await.timeout_ms`, `List`, `Tail`, `Pending`; JS helpers `spawn(..., lifetime)`, `wait(id, timeout_ms)`, `jobs()`, `tail(id, lines)`; bounded wire-only `<jobs>` digest (1000 chars/8 lines) appended to `wire_context` and acked after successful responses; unit + agent + JS protocol tests; docs updated.
 - 2026-12-24: Goal locked.
 - 2026-12-24: M0–M5 implemented and verified on Linux.
   - Ported Freehands protocol v1 + Bash/JavaScript/SQL workers (Cargo only, V8/oxc 0.163,
@@ -659,7 +662,30 @@ clipboard path parsing, attachment limits/clearing, and chip rendering.
   and `DOT_CODE_UPDATE_URL` for mirrors/tests. Unit tests cover version comparison, fresh/stale
   cache behavior, opt-out, and TUI message handling. `cargo test --lib` green (183 tests).
 
+- 2026-12-28: Bash managed jobs bridge: the Bash worker now declares `managed_jobs` (manifest
+  validation allows managed jobs on non-persistent workers) and exposes an injected `job` shell
+  command (`spawn [--session] [--timeout SECS] [--] PROGRAM [ARGS...]`, `wait ID [TIMEOUT_MS]`,
+  `poll`, `tail ID [LINES]`, `list`, `cancel`). Each execute starts a token-guarded loopback
+  relay; `dot-code-bash --job-client` turns one invocation into a `Worker::Job` request while
+  the host serves `JobResult` frames, so disposable Bash cells use the same session
+  `JobSupervisor`, `$SESSION/jobs/` records, jobs strip, `/jobs` overlay and `<jobs>` digest as
+  JavaScript. Added `tests/bash_protocol.rs`, a fake-provider e2e round trip, prompt/jobs text,
+  plugin manifest metadata and docs.
+
+- 2026-12-28: TUI steer split: mid-turn `AgentEvent::Steer` and `AgentEvent::Queued` now close the
+  active `TurnView` as a finished Worked block (`show_worked_header`, duration from its own start,
+  normal collapse rules), push a visible `Item::User` message for the steer/queued input, and start
+  a fresh compact running `TurnView` below it; consecutive unheard steers reuse/drop an empty live
+  block instead of leaving empty Worked headers. Removed the hidden `WorkItem::Steer` variant,
+  made final turn duration use the active block's `started_at_ms` (so steered continuations time
+  independently), and added state/render tests (260 lib tests green).
+
 ## Next
 
 - Keep GOAL.md scope locked. If continuing after v1: only polish items inside the locked stack
   (e.g. TUI visual polish, docs, more tests), or wait for the user to reopen a non-goal.
+- User vision (post-v1, not locked yet): a desktop client shares live sessions with the TUI —
+  both attach to the same session, render in sync and send messages without fighting over it.
+  That needs a multi-client session owner (local daemon or attach/lease protocol) instead of the
+  exclusive per-session `.lock`; keep files as truth and ACP as the control surface when picking
+  it up. Current step completed: multi-tab TUI session switching + tab status display.

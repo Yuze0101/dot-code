@@ -108,10 +108,12 @@
     count_matches: (text, pattern) => native('count_matches', text, pattern),
     replace_once: (text, pattern, replacement) => native('replace_once', text, pattern, replacement),
     run: (program, args = []) => native('run', program, args),
-    spawn: (program, args = [], timeout = 120) => native('spawn', program, args, timeout),
+    spawn: (program, args = [], timeout = 120, lifetime = 'turn') => native('spawn', program, args, timeout, lifetime),
     poll: id => native('poll', id),
-    wait: id => native('wait', id),
+    wait: (id, timeout_ms) => native('wait', id, timeout_ms),
     cancel: id => native('cancel', id),
+    jobs: () => native('jobs'),
+    tail: (id, lines = 80) => native('tail', id, lines),
     web_fetch: (url, refresh = false) => parseJSON(native('web_fetch', url, refresh ? 1 : 0)),
   })
   Object.assign(globalThis, prelude, { prelude })

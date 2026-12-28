@@ -606,6 +606,339 @@ pub(super) fn render_activity(
     }
 }
 
+const RUNNING_PREVIEW_LINES: usize = 5;
+
+/// Pulsing circular lamp for the compact live view. The shared spinner phase
+/// drives a smooth cyan breath so the block stays animated while work runs.
+fn breathing_lamp_style(spinner: &str) -> Style {
+    let index = SPINNER
+        .iter()
+        .position(|glyph| *glyph == spinner)
+        .unwrap_or(0);
+    let phase = index as f32 / SPINNER.len() as f32 * std::f32::consts::TAU;
+    let pulse = (phase.sin() + 1.0) / 2.0;
+    let blend = |low: f32, high: f32| (low + (high - low) * pulse).round().clamp(0.0, 255.0) as u8;
+    let style = Style::default().fg(Color::Rgb(
+        blend(30.0, 120.0),
+        blend(110.0, 230.0),
+        blend(125.0, 245.0),
+    ));
+    if pulse >= 0.75 {
+        style.add_modifier(Modifier::BOLD)
+    } else {
+        style
+    }
+}
+
+fn plural(count: usize, singular: &str, plural: &str) -> String {
+    format!("{count} {}", if count == 1 { singular } else { plural })
+}
+
+fn cell_description(cell: &CellView) -> Option<String> {
+    let description = cell.description.trim();
+    (!description.is_empty()).then(|| description.to_string())
+}
+
+fn latest_instruction_cell(turn: &TurnView) -> Option<&CellView> {
+    turn.work.iter().rev().find_map(|work| match work {
+        WorkItem::Activity(activity) if activity.kind != ActivityKind::Notebook => {
+            activity.cells.last()
+        }
+        _ => None,
+    })
+}
+
+fn turn_edit_stats(turn: &TurnView) -> (usize, usize, usize) {
+    let mut paths = std::collections::BTreeSet::new();
+    let mut edits = Vec::new();
+    for work in &turn.work {
+        if let WorkItem::Activity(activity) = work {
+            for cell in &activity.cells {
+                paths.extend(cell.editing.iter().cloned());
+                for edit in &cell.edits {
+                    paths.insert(edit.path.clone());
+                    edits.push(edit.clone());
+                }
+            }
+        }
+    }
+    let merged = merge_file_edits(edits.iter());
+    let (added, removed) = edit_totals(&merged);
+    (paths.len(), added, removed)
+}
+
+fn is_search_cell(cell: &CellView) -> bool {
+    let code = cell.code.to_ascii_lowercase();
+    cell.tool == "bash" && (code.contains("rg ") || code.contains("grep "))
+}
+
+fn is_read_cell(cell: &CellView) -> bool {
+    if cell.action == "inspect" {
+        return true;
+    }
+    let code = cell.code.to_ascii_lowercase();
+    cell.tool == "bash"
+        && ["sed -n", "cat ", "head ", "tail ", "ls "]
+            .iter()
+            .any(|needle| code.contains(needle))
+}
+
+/// Background-free work counters retained from the earlier summary line.
+fn running_work_counters(turn: &TurnView) -> Vec<String> {
+    let mut searches = 0usize;
+    let mut reads = 0usize;
+    let mut tools = 0usize;
+    let mut shells = 0usize;
+    for work in &turn.work {
+        let WorkItem::Activity(activity) = work else {
+            continue;
+        };
+        for cell in &activity.cells {
+            if !cell.editing.is_empty() || !cell.edits.is_empty() {
+                continue;
+            }
+            if is_search_cell(cell) {
+                searches += 1;
+            } else if is_read_cell(cell) {
+                reads += 1;
+            } else if cell.tool == "bash" {
+                shells += 1;
+            } else {
+                tools += 1;
+            }
+        }
+    }
+    let mut counters = Vec::new();
+    if searches > 0 {
+        counters.push(format!(
+            "searching for {}",
+            plural(searches, "pattern", "patterns")
+        ));
+    }
+    if reads > 0 {
+        counters.push(format!("reading {}", plural(reads, "file", "files")));
+    }
+    if tools > 0 {
+        counters.push(format!("calling {}", plural(tools, "tool", "tools")));
+    }
+    if shells > 0 {
+        counters.push(format!(
+            "running {}",
+            plural(shells, "shell command", "shell commands")
+        ));
+    }
+    counters
+}
+
+/// Task description for the compact header: the running instruction's
+/// description, otherwise the latest cell description, then narration. The
+/// streaming/final model body is deliberately rendered below the compact block
+/// instead of being mixed into this line.
+fn running_task_description(turn: &TurnView) -> Option<String> {
+    if let Some(cell) = latest_instruction_cell(turn)
+        && cell.running
+        && let Some(description) = cell_description(cell)
+    {
+        return Some(description);
+    }
+    if let Some(cell) = latest_instruction_cell(turn)
+        && let Some(description) = cell_description(cell)
+    {
+        return Some(description);
+    }
+    for work in turn.work.iter().rev() {
+        if let WorkItem::Narration(text) = work
+            && let Some(line) = text.lines().rev().find(|line| !line.trim().is_empty())
+        {
+            return Some(line.trim().to_string());
+        }
+    }
+    None
+}
+
+/// Only the latest execution instruction is previewed below the header:
+/// commands are wrapped to at most five dim rows; edits keep the regular
+/// diff colors. Declared editing paths without any diff yet fall back to the
+/// command/description preview instead of showing an all-zero edit row.
+fn running_instruction_lines(turn: &TurnView, width: usize) -> Vec<Line<'static>> {
+    let Some(cell) = latest_instruction_cell(turn) else {
+        return Vec::new();
+    };
+    let mut raw: Vec<Line<'static>> = Vec::new();
+    if !cell.edits.is_empty() {
+        let merged = merge_file_edits(cell.edits.iter());
+        if let Some(edit) = merged.first() {
+            let mut ignored_headers = Vec::new();
+            render_diff_block(
+                &mut raw,
+                edit,
+                width,
+                false,
+                &cell.call_id,
+                &mut ignored_headers,
+            );
+        } else {
+            let mut paths = std::collections::BTreeSet::new();
+            paths.extend(cell.editing.iter().cloned());
+            let (added, removed) = edit_totals(&cell.edits);
+            if added > 0 || removed > 0 {
+                raw.push(Line::from(vec![
+                    Span::styled("  └ editing ".to_string(), dim_style()),
+                    Span::styled(
+                        format!("{} ", plural(paths.len().max(1), "file", "files")),
+                        dim_style(),
+                    ),
+                    Span::styled(format!("+{added}"), success_style()),
+                    Span::styled(" ".to_string(), Style::default()),
+                    Span::styled(format!("-{removed}"), error_style()),
+                ]));
+            }
+        }
+    }
+    if raw.is_empty() {
+        if !cell.code.trim().is_empty() {
+            let mut first = true;
+            let wrap_width = width.saturating_sub(8).max(8);
+            for source_line in cell.code.trim().lines() {
+                if source_line.trim().is_empty() {
+                    continue;
+                }
+                for piece in wrap_text(source_line, wrap_width) {
+                    let prefix = if first { "  └ $ " } else { "      " };
+                    first = false;
+                    raw.push(Line::from(vec![
+                        Span::styled(prefix.to_string(), dim_style()),
+                        Span::styled(piece, dim_style()),
+                    ]));
+                }
+            }
+        } else if let Some(description) = cell_description(cell) {
+            let mut first = true;
+            for piece in wrap_text(&description, width.saturating_sub(6).max(8)) {
+                let prefix = if first { "  └ " } else { "    " };
+                first = false;
+                raw.push(Line::from(vec![
+                    Span::styled(prefix.to_string(), dim_style()),
+                    Span::styled(piece, dim_style()),
+                ]));
+            }
+        }
+    }
+    raw.into_iter().take(RUNNING_PREVIEW_LINES).collect()
+}
+
+/// Collapsed running preview of the latest thinking text: the last two
+/// wrapped lines, styled exactly like the expanded reasoning block, with no
+/// "+N lines" row so it stays two rows while streaming.
+fn running_thinking_lines(turn: &TurnView, width: usize) -> Vec<Line<'static>> {
+    let Some(text) = turn.work.iter().rev().find_map(|work| match work {
+        WorkItem::Reasoning { text, .. } if !text.trim().is_empty() => Some(text.as_str()),
+        _ => None,
+    }) else {
+        return Vec::new();
+    };
+    let style = thinking_style();
+    let wrapped: Vec<String> = wrap_text(text.trim(), width.saturating_sub(2).max(8))
+        .into_iter()
+        .filter(|line| !line.trim().is_empty())
+        .collect();
+    let start = wrapped.len().saturating_sub(2);
+    wrapped[start..]
+        .iter()
+        .enumerate()
+        .map(|(index, line)| {
+            let prefix = if index == 0 { "∴ " } else { "  " };
+            Line::from(vec![
+                Span::styled(prefix.to_string(), style),
+                Span::styled(line.clone(), style),
+            ])
+        })
+        .collect()
+}
+
+fn render_running_compact(
+    lines: &mut Vec<Line<'static>>,
+    item_index: Option<usize>,
+    turn: &TurnView,
+    width: usize,
+    spinner: &str,
+    cell_headers: &mut Vec<(ClickAction, usize)>,
+) {
+    let start = lines.len();
+    let elapsed_ms = if turn.started_at_ms > 0 {
+        crate::peering::now_ms().saturating_sub(turn.started_at_ms as u64)
+    } else {
+        0
+    };
+    let working = format!("Working for {}", format_duration(elapsed_ms));
+    let (files, added, removed) = turn_edit_stats(turn);
+    let description = running_task_description(turn);
+    let counters = running_work_counters(turn);
+    let prefix = "● ";
+    let separator = " · ";
+    let sep_width = UnicodeWidthStr::width(separator);
+    let changes_label = if files > 0 {
+        format!("editing {}", plural(files, "file", "files"))
+    } else {
+        String::new()
+    };
+    let has_diff_stats = added > 0 || removed > 0;
+    let plus = format!("+{added}");
+    let minus = format!("-{removed}");
+    let changes_width = if files > 0 {
+        sep_width
+            + UnicodeWidthStr::width(changes_label.as_str())
+            + if has_diff_stats {
+                1 + UnicodeWidthStr::width(plus.as_str())
+                    + 1
+                    + UnicodeWidthStr::width(minus.as_str())
+            } else {
+                0
+            }
+    } else {
+        0
+    };
+    let fixed_without_desc =
+        UnicodeWidthStr::width(prefix) + UnicodeWidthStr::width(working.as_str()) + changes_width;
+    let mut spans: Vec<(String, Style)> = vec![
+        (prefix.to_string(), breathing_lamp_style(spinner)),
+        (working, Style::default().add_modifier(Modifier::BOLD)),
+    ];
+    if let Some(description) = description {
+        let available = width.saturating_sub(fixed_without_desc + sep_width);
+        if available >= 6 {
+            spans.push((separator.to_string(), dim_style()));
+            spans.push((truncate_display(&description, available), Style::default()));
+        }
+    }
+    if files > 0 {
+        spans.push((separator.to_string(), dim_style()));
+        spans.push((changes_label, dim_style()));
+        if has_diff_stats {
+            spans.push((" ".to_string(), dim_style()));
+            spans.push((plus, success_style()));
+            spans.push((" ".to_string(), Style::default()));
+            spans.push((minus, error_style()));
+        }
+    }
+    let has_counters = !counters.is_empty();
+    for counter in counters {
+        spans.push((", ".to_string(), dim_style()));
+        spans.push((counter, dim_style()));
+    }
+    if has_counters {
+        spans.push(("…".to_string(), dim_style()));
+    }
+    lines.push(Line::from(fit_spans(spans, width)));
+    lines.extend(running_instruction_lines(turn, width));
+    lines.extend(running_thinking_lines(turn, width));
+    if let Some(index) = item_index {
+        for local in 0..lines.len().saturating_sub(start) {
+            cell_headers.push((ClickAction::ToggleTurn(index), start + local));
+        }
+    }
+}
+
 pub(super) fn render_turn(
     lines: &mut Vec<Line<'static>>,
     item_index: Option<usize>,
@@ -614,7 +947,11 @@ pub(super) fn render_turn(
     spinner: &str,
     cell_headers: &mut Vec<(ClickAction, usize)>,
 ) {
-    let header_shown = turn.calls > 0 && !turn.running;
+    if turn.running && !turn.live_expanded {
+        render_running_compact(lines, item_index, turn, width, spinner, cell_headers);
+        return;
+    }
+    let header_shown = !turn.running && (turn.calls > 0 || turn.show_worked_header);
     if header_shown {
         let dim = dim_style();
         let start = lines.len();
@@ -636,12 +973,18 @@ pub(super) fn render_turn(
         if !turn.files.is_empty() {
             let count = turn.files.len();
             parts.push((
-                format!(" · {count} file{} ", if count == 1 { "" } else { "s" }),
+                format!(
+                    " · {count} file{} changed",
+                    if count == 1 { "" } else { "s" }
+                ),
                 dim,
             ));
-            parts.push((format!("+{}", turn.lines_added), success_style()));
-            parts.push((" ".to_string(), dim));
-            parts.push((format!("-{}", turn.lines_removed), error_style()));
+            if turn.lines_added > 0 || turn.lines_removed > 0 {
+                parts.push((" ".to_string(), dim));
+                parts.push((format!("+{}", turn.lines_added), success_style()));
+                parts.push((" ".to_string(), dim));
+                parts.push((format!("-{}", turn.lines_removed), error_style()));
+            }
         }
         if turn.failures > 0 {
             parts.push((
@@ -672,9 +1015,6 @@ pub(super) fn render_turn(
     for (work_index, work) in turn.work.iter().enumerate() {
         match work {
             WorkItem::Narration(text) => render_work_narration(lines, text, width),
-            WorkItem::Steer { text, images } => {
-                render_user_message(lines, text, images, width);
-            }
             WorkItem::Reasoning { text, expanded } => {
                 let toggle = render_reasoning(lines, text, *expanded, width);
                 if let (Some(turn_index), Some((first, last))) = (item_index, toggle) {
@@ -705,6 +1045,12 @@ pub(super) fn render_turn(
             lines.push(Line::from(""));
         }
         render_turn_final(lines, answer, width);
+    }
+    if turn.running && turn.live_expanded {
+        if let Some(index) = item_index {
+            cell_headers.push((ClickAction::ToggleTurn(index), lines.len()));
+        }
+        lines.push(Line::from(Span::styled("  − collapse", dim_style())));
     }
 }
 
@@ -813,7 +1159,6 @@ pub(super) fn draw_transcript_overlays(frame: &mut Frame, area: Rect, app: &mut 
         return;
     }
     let bottom = Rect::new(area.x, area.y + area.height - 1, area.width, 1);
-    let mut right_used = 0u16;
     if !app.view.auto_scroll {
         let label = " ↓ Back to bottom ";
         let width = UnicodeWidthStr::width(label).min(area.width as usize) as u16;
@@ -835,53 +1180,103 @@ pub(super) fn draw_transcript_overlays(frame: &mut Frame, area: Rect, app: &mut 
             rect,
             action: ClickAction::FollowBottom,
         });
-        right_used = right_used.saturating_add(width + 1);
+    }
+}
+
+fn normalized_last_line(text: &str) -> Option<String> {
+    let line = text.lines().rev().find(|line| !line.trim().is_empty())?;
+    let normalized = line.split_whitespace().collect::<Vec<_>>().join(" ");
+    (!normalized.is_empty()).then_some(normalized)
+}
+
+/// Latest model body text for the collapsed running mode: pending streaming
+/// text first, then the latest narration emitted before the current tool.
+fn collapsed_running_body_line(app: &App) -> Option<String> {
+    let turn = app.items.iter().rev().find_map(|item| match item {
+        Item::Turn(turn) if turn.running && !turn.live_expanded => Some(turn),
+        _ => None,
+    })?;
+    if let Some(line) = normalized_last_line(&turn.pending_text) {
+        return Some(line);
+    }
+    for work in turn.work.iter().rev() {
+        if let WorkItem::Narration(text) = work
+            && let Some(line) = normalized_last_line(text)
+        {
+            return Some(line);
+        }
+    }
+    None
+}
+
+/// Running/thinking status row shown in its own band between the transcript
+/// and the jobs strip (no background, separated from the chat body).
+pub(super) fn draw_thinking_line(frame: &mut Frame, area: Rect, app: &mut App) {
+    if area.height == 0 || area.width == 0 {
+        return;
     }
     let Some(running) = &app.running else {
         return;
     };
-    let elapsed = running.started.elapsed();
-    let secs = elapsed.as_secs();
+    let secs = running.started.elapsed().as_secs();
     let tokens = app.live_output_tokens();
     let token_rate = app.token_rate.tokens_per_sec(Instant::now());
     let verb = running_verb(app, secs);
     let symbol = running_symbol(app.tick / 2);
-    let budget = area.width.saturating_sub(right_used) as usize;
+    let budget = area.width as usize;
     if budget < 8 {
         return;
     }
+    let symbol_text = format!(" {symbol} ");
+    let prefix_width =
+        UnicodeWidthStr::width(symbol_text.as_str()) + UnicodeWidthStr::width(verb.as_str());
+    let body = collapsed_running_body_line(app);
     let long_tail = format!(
-        " · {secs}s · ↓ {} tokens · {:.1} tok/s ",
+        " · ↓ {} tokens · {:.1} tok/s",
         format_tokens(tokens),
         token_rate
     );
-    let short_tail = format!(" · {secs}s · {:.1} tok/s ", token_rate);
-    let verb_width = UnicodeWidthStr::width(verb.as_str()) + 3;
-    let tail = if verb_width + UnicodeWidthStr::width(long_tail.as_str()) <= budget {
+    let short_tail = format!(" · {:.1} tok/s", token_rate);
+    let sep = " · ";
+    let sep_width = UnicodeWidthStr::width(sep);
+    let long_tail_width = UnicodeWidthStr::width(long_tail.as_str());
+    let tail = if body.is_some() {
+        if prefix_width + sep_width + 4 + long_tail_width <= budget {
+            long_tail
+        } else if prefix_width + long_tail_width <= budget {
+            long_tail
+        } else {
+            short_tail
+        }
+    } else if prefix_width + long_tail_width <= budget {
         long_tail
     } else {
         short_tail
     };
-    let plain = format!(" {symbol} {verb}{tail}");
-    let width = UnicodeWidthStr::width(plain.as_str()).min(budget).max(1) as u16;
-    let rect = Rect::new(bottom.x, bottom.y, width, 1);
-    frame.render_widget(Clear, rect);
-    frame
-        .buffer_mut()
-        .set_style(rect, Style::default().bg(OVERLAY_BG));
-    let mut parts: Vec<(String, Style)> = vec![(format!(" {symbol} "), accent_style())];
+    let tail_width = UnicodeWidthStr::width(tail.as_str());
+    let mut used = prefix_width + tail_width;
+    let mut parts: Vec<(String, Style)> = vec![(symbol_text, accent_style())];
     parts.extend(
         shimmer_line(&verb, app.tick)
             .into_iter()
             .map(|span| (span.content.into_owned(), span.style)),
     );
+    if let Some(body) = body {
+        let remaining = budget.saturating_sub(prefix_width + sep_width + tail_width);
+        if remaining >= 4 {
+            let shown = truncate_display(&body, remaining);
+            used += sep_width + UnicodeWidthStr::width(shown.as_str());
+            parts.push((sep.to_string(), dim_style()));
+            parts.push((shown, Style::default()));
+        }
+    }
     parts.push((tail, dim_style()));
+    let width = used.min(budget).max(1) as u16;
     frame.render_widget(
         Paragraph::new(Line::from(fit_spans(parts, width as usize))),
-        rect,
+        Rect::new(area.x, area.y, width, 1),
     );
 }
-
 pub(super) fn item_has_running_work(item: &Item) -> bool {
     match item {
         Item::Cell(cell) => cell.running,
@@ -931,7 +1326,7 @@ pub(super) fn render_transcript_images(
     app: &mut App,
     blocks: &[(usize, Vec<ImageSummary>)],
     visible_start: usize,
-    visible_end: usize,
+    _visible_end: usize,
 ) {
     if area.width < 16 || area.height == 0 {
         return;
@@ -981,17 +1376,6 @@ pub(super) fn render_transcript_images(
             x += width + TRANSCRIPT_IMAGE_GAP;
         }
         layout.push((*block_start, draws));
-    }
-    for (block_start, draws) in &layout {
-        if *block_start >= visible_start && *block_start < visible_end {
-            let y = area.y + (*block_start - visible_start) as u16;
-            for (index, draw) in draws.iter().enumerate() {
-                let label = image_badge(index);
-                frame
-                    .buffer_mut()
-                    .set_string(draw.x, y, &label, accent_style().bg(SLAB_BG));
-            }
-        }
     }
     let pad = image_rows + 2;
     let temp_height = area.height.saturating_add(pad.saturating_mul(2));
@@ -1134,6 +1518,7 @@ pub(super) fn draw_transcript(frame: &mut Frame, area: Rect, app: &mut App) {
     app.view.last_total_lines = content_lines;
 
     let mut jump_to = None;
+    let items_empty = app.items.is_empty();
     if let Some(search) = app.search.as_mut() {
         if search.query.trim().is_empty() {
             search.matches.clear();
@@ -1142,7 +1527,7 @@ pub(super) fn draw_transcript(frame: &mut Frame, area: Rect, app: &mut App) {
             let needle = search.query.to_ascii_lowercase();
             search.matches.clear();
             let mut line_index = 0usize;
-            if app.items.is_empty() {
+            if items_empty {
                 for line in &intro {
                     if line_text(line).to_ascii_lowercase().contains(&needle) {
                         search.matches.push(line_index);

@@ -10,7 +10,7 @@ Everything is one publishable crate, `dot-code-cli` (library `dot_code`):
 
 ```text
 src/protocol               wire types and framing (protocol v1), schemars Action, capabilities
-src/workers/bash           stateless fresh-shell worker with syntax diagnostics and `rg` fallback
+src/workers/bash           stateless fresh-shell worker with syntax diagnostics, `rg` fallback and managed-job bridge
 src/workers/javascript     persistent V8 + oxc notebook (bindings, stack/pop, jobs, diagnostics)
 src/workers/sql            persistent DuckDB notebook (Arrow preview, table cache)
 src/core                   agent loop, transcript type, provider clients, code-mode runtime, metrics
@@ -135,13 +135,28 @@ probes the worker's `Prompt` exchange once and caches instructions (+ jobs text)
   match the manifest. Fatal `Error` frames become cell failures (no replay).
 - `execute` sends `Execute {action, code, description, output, table_path?, env: []}` and drains
   output from the supplied file (bounded read, ANSI-cleaned via `protocol::clean`). While waiting
-  for `Completed`, worker `Job` requests are served by `JobManager` (up to 8 jobs, output file
-  per job, process group kill on cancel/timeout, `Spawned/Finished/Collected/Cancelled/Error`
-  replies).
-- `CodeModeRuntime` owns per-session live workers (persistent modes only) and a `JobManager`.
+  for `Completed`, worker `Job` requests are served by a session-level `JobSupervisor` thread
+  (`src/core/code_mode/jobs.rs`) via `JobHandle` (up to 8 running jobs, output file per job,
+  process group kill on cancel/timeout; `Spawned/Finished/Collected/Pending/Jobs/Tail/Cancelled/Error`
+  replies; `Spawn{.., lifetime}`, `Await{.., timeout_ms?}`, `List`, `Tail`).
+- Managed jobs have a lifetime: `turn` (default, cancelled by `finish_turn`) or `session`
+  (suspended after turn end, owned by the session until cancelled, timed out or session close).
+  Each job writes `$SESSION/jobs/jNNNN.json` (atomic record) and `$SESSION/jobs/jNNNN.out` output
+  plus `$SESSION/jobs/events.jsonl` (started/exited/timed_out/cancelled/lost). On session open
+  running records are reconciled by PID/start-time (alive → adopted as foreign, dead → lost).
+  `seen.json` tracks which events the model has seen; a bounded wire-only `<jobs>` block (running
+  jobs + unacknowledged terminal events, 1000 chars / 8 lines) is appended to `wire_context` and
+  acknowledged only after a successful provider response. JS helpers: `spawn(..., lifetime)`,
+  `wait(id, timeout_ms)`, `jobs()`, `tail(id, lines)`. Bash helpers: `job spawn [--session]
+  [--timeout SECS] [--] PROGRAM [ARGS...]`, `job wait|poll|tail|list|cancel`, exposed by an
+  injected `job` shell function and a `--job-client` subcommand of `dot-code-bash`; the worker
+  runs a per-cell loopback relay (token-guarded) that turns client requests into `Worker::Job`
+  frames while the host serves `JobResult` replies, so disposable non-persistent Bash workers
+  can use managed jobs too.
+- `CodeModeRuntime` owns per-session live workers (persistent modes only) and a `JobHandle`.
   `eval`/`stack`/`pop` reuse the live worker; `inspect` and non-persistent modes always use a
   disposable worker. Worker errors/timeouts remove the live worker for that mode.
-- `outputs/cNNNN-<mode>.txt` holds full cell output; `outputs/jobs/job-N.out` holds job output;
+- `outputs/cNNNN-<mode>.txt` holds full cell output; `jobs/jNNNN.out` holds job output;
   `<table cache>` NDJSON path is passed when the manifest declares `table_cache` and it is a live
   eval.
 
@@ -151,7 +166,10 @@ probes the worker's `Prompt` exchange once and caches instructions (+ jobs text)
   -s` with `LC_ALL=C`; executes `-lc` on Unix / `-c` on Windows with the `rg` fallback prelude
   prepended. Shell order: `DOT_CODE_BASH`, `DOT_CODE_NIU`, bundled `shell/niu(.exe)`, then
   discovered Bash/Git Bash (WSL stubs rejected). Linux worker reaps background children with
-  `waitpid(WNOHANG)` between calls; the host kills the process group on cleanup.
+  `waitpid(WNOHANG)` between calls; the host kills the process group on cleanup. During execute
+  it starts a loopback relay with a random token, exports `DOT_CODE_BASH_JOB_{ADDR,TOKEN,CLIENT}`
+  and prepends `jobs.bash`, which defines `job` as `dot-code-bash --job-client ...` (one request
+  per invocation; default timeout 120s, `--session` opts into a suspended session job).
 - **Images**: `images::prepare` validates PNG/JPEG/GIF/WEBP, resizes/re-encodes to the 4 MB output budget (20 MB input, 40 MP limit); TUI `ComposerImage` attachments (native clipboard via `wl-paste`/`xclip`/`pngpaste`/PowerShell, or pasted image file paths) flow through `Session::run_turn` / `Agent::run_turn` as canonical `input_image` data URLs (`user_message_with_images`), are summarized in `AgentEvent::UserMessage`/`ImageSummary` (width/height/bytes), validated by `context::validate` (8 per message, 64 per transcript), and rendered as chips in the composer and user card; providers transcode to Responses `input_image`, Chat `image_url`, Anthropic base64 image blocks.
 - **JavaScript**: embedded V8 (v8 158.1.0) + `oxc` 0.163 cell parsing and prelude helpers;
   `history` keeps lexical binding layers for stack/pop without replay; failed cells roll back new
@@ -271,7 +289,7 @@ Module map:
 | module | responsibility |
 |---|---|
 | `lib.rs` | `run`, event loop, key/mouse/paste input, turn-worker dispatch (`start_turn`), `TuiOptions` |
-| `commands.rs` | slash-command dispatcher plus one function per command (`/help` … `/refresh`) |
+| `commands.rs` | slash-command dispatcher (canonical names + aliases), per-command handlers, table-generated `/help`, nearest-command suggestions for unknown slash input |
 | `state/mod.rs` | `App` (session/transcript/peering/metrics state, 47 fields) with `Composer`, `ViewState`, `PointerState` sub-structs; item, overlay and picker models; state mutations |
 | `state/adapter.rs` | domain → view-model rows: `history_from_session`, session/context picker rows |
 | `render/mod.rs` | `draw` entry, shared styles and text helpers, header, hover highlight, screen capture for selection copy |
@@ -298,22 +316,45 @@ reading at the `ESC[5n` reply), then `drain_terminal_replies` discards tty bytes
 the following 250 ms — otherwise late replies (e.g. kitty `ESC_Gi=31;OK ESC\\`) stay queued and
 the event loop parses them as typed keys.
 
-Ratatui 0.30 + Crossterm 0.29; `App` owns an idle `Handle { Session, CodeModeRuntime,
-PeerSession }`. On submit the handle moves to a worker thread running `Session::run_turn`; events
+Ratatui 0.30 + Crossterm 0.29; `App` holds `tabs: Vec<SessionTab>` and derefs to the active tab
+(`SessionTab` owns the per-session `Handle { Session, CodeModeRuntime, PeerSession }`, running turn,
+transcript/composer/view/overlays/jobs/peer state). `/sessions` (`/sessions <id|prefix>`, alias
+`/resume`; no arg opens the session manager) and `/new` open or
+switch tabs without `require_idle`; a background tab's turn keeps running, `WorkerEvent::Agent`
+carries its `session_id` so events and `Done`/`UserCell` handles route back to that tab, and the
+active tab can start its own turn concurrently (each tab has its own runtime/workers/jobs/peer
+session). The `/sessions` picker annotates open sessions with live status (`tab N ● running /
+✓ new / open`) and switches to the selected one; switching clears unseen markers and never drops
+a Handle. Peer wake and jobs/peer polling run per tab. On submit the handle moves to a worker thread running `Session::run_turn`; events
 return through an mpsc channel while the UI stays responsive, supports cancel (`CancelToken`), and
 streams follow-ups mid-turn through a shared queue (delivered before the next tool call/step),
 rendered Codex-style above the composer with actual message previews and `Shift+←`/`Alt+↑`
 recall/edit; steers use a separate queue whose pending flag interrupts in-flight provider/tool
 calls via a linked cancel token (SSE lines are read on a worker thread so the agent checks
-cancellation every 50 ms); leftover messages start the next turn after `Done` restores the
-handle. Periodic polling refreshes peers/sessions;
+cancellation every 50 ms); a mid-turn `Steer`/`Queued` event finalizes the active `TurnView`
+(finished, `show_worked_header`, collapsed unless failed), pushes the visible `Item::User`, and
+starts a fresh running `TurnView` below it (an empty running turn is dropped instead of leaving an
+empty Worked block); leftover messages start the next turn after `Done` restores the handle. Periodic polling refreshes peers/sessions;
 models are loaded from magpie at startup/F5/`/model refresh` (failure is non-fatal and shown).
-Layout is five vertical bands: a 2-line plain header (`>_ dot-code (v…)`, full cwd followed by
-`permissions: unrestricted`), transcript, a full-width dark composer slab (`3 + attachment lines`),
+Layout bands: a 2-line plain header (`>_ dot-code (v…)`, full cwd followed by
+`permissions: unrestricted`), transcript, a one-row gap, a background-free thinking status row while a turn runs, a background-free
+jobs strip (1–3 rows between the thinking row and the composer when managed jobs exist — running
+jobs with lifetime/elapsed plus short-lived finished toasts; clickable to open `/jobs`
+preselected),
+pending follow-ups, a full-width dark composer slab (`3 + attachment lines`),
 a one-line info footer and a one-line contextual hint/notice footer. The transcript renders each turn as
-`Item::Turn(TurnView)` after `Item::User`: live turns show work trace directly, completed turns
-auto-collapse work to `▸ Worked for … · calls · files (+A -R) · HH:MM` with final Markdown below
-(failures/conflicts stay expanded; `ToggleTurn` click or `Ctrl+O`). `TurnView` holds `WorkItem`s:
+`Item::Turn(TurnView)` after `Item::User`: running turns default to a compact live block
+(pulsing circle + `Working for <duration> · <task description> · editing N files +A -R` with
+green/red diff stats plus work counters, followed by only the latest instruction wrapped to at most
+five dim rows; edits keep their diff colors; then the latest two wrapped thinking lines in the
+expanded reasoning style, continuously updated; in this collapsed mode the streaming/final model
+body is shown on the bottom thinking status row before `↓ tokens · tok/s` rather than in the
+transcript, while expanded mode renders it below the work trace; clicking any row toggles
+`live_expanded` and shows the detailed work trace directly, which ends in a clickable `− collapse`
+row), completed turns
+auto-collapse work to `▸ Worked for … · calls · N files changed +A -R · HH:MM` with final Markdown below
+(failures/conflicts stay expanded; `ToggleTurn` click or `Ctrl+O`; steered prefixes set
+`show_worked_header` so even a zero-call prefix keeps the Worked header). `TurnView` holds `WorkItem`s:
 dim `Narration` (assistant text streamed before a tool), `Reasoning` (two-line wrapped summary +
 `+N lines`/`− collapse` row; clicking any line toggles the block, `Ctrl+R` toggles all), and
 `Activity` blocks grouped by semantic
@@ -342,9 +383,11 @@ tool · project · branch · session` (branch read from the repo's `.git/HEAD`, 
 worktrees and detached heads) plus context warning at >=70% (a manual `/window` override adds `· manual`
 and warning color), conflict and queued markers; hint footer is
 contextual or shows transient notices. Overlays: `/peers` (sectioned Peers/Events/Messages/Alerts
-with filter/detail), `/stats` (KPI cards + charts + recent turns; `/stats text` plain summary),
-`/queue` (edit/reorder/send-next/delete), session/model/effort/tool/context pickers, slash
-palette, and live `Ctrl+F`/`/find` search; overlays/pickers/palette render as full-width bottom
+with filter/detail), `/jobs` (managed jobs: Running/Finished sections, filter, output tail detail with a
+scrollbar when it overflows (`Ctrl+↑↓` scrolls), `Delete` cancels the selected running job,
+refreshed every 500ms while open), `/stats` (KPI cards + charts + recent turns; `/stats text` plain summary),
+session/model/effort/tool/context pickers, the slash palette (curated order, prefix/alias
+ranking, hidden aliases), and live `Ctrl+F`/`/find` search; overlays/pickers/palette render as full-width bottom
 sheets using the composer slab background. Mouse drag selection copies text (wide-glyph-aware,
 native clipboard or OSC 52); clicks toggle turn/activity/reasoning/cell folds and overlay rows.
 Transcript rendering is cached per item/width (`RenderCache` keyed by full `TurnView` state);
@@ -388,7 +431,8 @@ from any directory.
 - Provider support is magpie-only (no in-app OAuth/key management); Responses is the default
   API shape, Chat and Anthropic clients are ported and available through the same `Connection`.
 - Code-mode v1 is Bash, JavaScript (no TypeScript), SQL; OCaml/Starlark/C++ are intentionally out.
-- TUI client is single active session per process (multi-session concurrency = multiple processes
-  + peering).
+- TUI renders one active session at a time (multiple sessions open as tabs in one process; each
+  tab's Handle/runtime/workers run independently, one writer per session `.lock`). Desktop/remote
+  clients cannot attach to the same live session yet (no shared owner/daemon).
 - ACP has no MCP bridge, image prompts, or historical replay; Windows/macOS CI jobs are defined
   but only Linux has been exercised locally in this environment.

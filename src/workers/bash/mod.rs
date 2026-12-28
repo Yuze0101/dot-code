@@ -1,4 +1,5 @@
 //! One fresh shell per command. Keep protocol pipes private to the worker.
+mod jobs;
 mod launcher;
 use crate::protocol::{self as wire, Action, Capabilities, Host, Worker};
 use anyhow::{Context, Result, bail, ensure};
@@ -125,22 +126,44 @@ fn execute(
     #[cfg(target_os = "linux")]
     // SAFETY: no foreground command is in flight and no status is read.
     while unsafe { libc::waitpid(-1, std::ptr::null_mut(), libc::WNOHANG) } > 0 {}
+    let mut relay = jobs::Relay::start()?;
     let mut cmd = shell()?;
     for (key, value) in env {
         cmd.env(key.as_ref(), value.as_ref());
     }
+    cmd.env("DOT_CODE_BASH_JOB_ADDR", relay.addr().to_string());
+    cmd.env("DOT_CODE_BASH_JOB_TOKEN", relay.token());
+    cmd.env("DOT_CODE_BASH_JOB_CLIENT", client_path()?);
     let init = include_str!("../../protocol/rg.bash");
+    let prelude = include_str!("jobs.bash");
     let status = wire::worker::launch(
         cmd.arg(if cfg!(windows) { "-c" } else { "-lc" })
-            .arg(format!("{init}{code}"))
+            .arg(format!("{init}{prelude}{code}"))
             .stdin(Stdio::null())
             .stdout(file.try_clone()?)
             .stderr(file.try_clone()?),
     )?
     .wait()?;
+    relay.stop();
     Ok(status.code().unwrap_or(-1))
 }
+
+fn client_path() -> Result<String> {
+    let path = std::env::current_exe().context("Cannot locate Bash worker executable")?;
+    let text = path.to_string_lossy().into_owned();
+    #[cfg(windows)]
+    let text = text.replace('\\', "/");
+    Ok(text)
+}
 pub fn main() -> Result<()> {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    if args.first().map(String::as_str) == Some(jobs::CLIENT_ARG) {
+        let code = jobs::client(&args[1..])?;
+        if code != 0 {
+            std::process::exit(code);
+        }
+        return Ok(());
+    }
     let mut buf = Vec::new();
     let mut ready = false;
     let mut checking = false;
@@ -152,7 +175,7 @@ pub fn main() -> Result<()> {
                 protocol: wire::VERSION,
                 name: "bash".into(),
                 instructions: include_str!("prompt.txt").trim().into(),
-                jobs: String::new(),
+                jobs: include_str!("jobs.txt").into(),
             },
             Host::Initialize {
                 protocol: wire::VERSION,
@@ -167,6 +190,7 @@ pub fn main() -> Result<()> {
                     capabilities: Capabilities {
                         inspect: true,
                         diagnostics: true,
+                        managed_jobs: true,
                         ..Default::default()
                     },
                 }

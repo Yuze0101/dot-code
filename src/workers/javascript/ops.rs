@@ -1,6 +1,6 @@
 //! Synchronous host helpers. No JavaScript value is implicitly coerced to a
 //! command or a path. In particular, don't serialize arbitrary objects to JSON.
-use crate::protocol::worker;
+use crate::protocol::{JobLifetime, worker};
 use anyhow::{Context, Result, bail, ensure};
 use std::{
     fs::{self, File},
@@ -74,6 +74,20 @@ fn output<'s>(
         put(name, string(scope, value)?)?;
     }
     Ok(object.into())
+}
+
+fn put_field<'s>(
+    scope: &mut PinScope<'s, '_>,
+    object: v8::Local<'s, v8::Object>,
+    name: &str,
+    value: Local<'s, Value>,
+) -> Result<()> {
+    let key = v8::String::new(scope, name).context("Missing job field")?;
+    ensure!(
+        object.create_data_property(scope, key.into(), value) == Some(true),
+        "Cannot create job field"
+    );
+    Ok(())
 }
 
 fn strings(scope: &mut PinScope, value: Local<Value>, bytes: &mut usize) -> Result<Vec<String>> {
@@ -195,7 +209,16 @@ fn invoke<'s>(
                 return output(scope, code, &[("stdout", &stdout), ("stderr", &stderr)]);
             }
             let timeout_s = integer(args.get(3))?;
-            let id = worker::jobs().spawn(&program, values, timeout_s)?;
+            let lifetime = if args.get(4).is_undefined() {
+                JobLifetime::Turn
+            } else {
+                match text(scope, args.get(4))?.as_str() {
+                    "turn" | "" => JobLifetime::Turn,
+                    "session" => JobLifetime::Session,
+                    other => bail!("Unknown job lifetime {other}; use \"turn\" or \"session\""),
+                }
+            };
+            let id = worker::jobs().spawn_with_lifetime(&program, values, timeout_s, lifetime)?;
             return Ok(v8::Number::new(scope, id as f64).into());
         }
         "poll" => {
@@ -203,10 +226,80 @@ fn invoke<'s>(
             return Ok(v8::Boolean::new(scope, done).into());
         }
         "wait" => {
-            let (code, combined) = worker::jobs().wait(integer(args.get(1))?)?;
-            return output(scope, code, &[("output", &combined)]);
+            let id = integer(args.get(1))?;
+            if args.get(2).is_undefined() {
+                let (code, combined) = worker::jobs().wait(id)?;
+                return output(scope, code, &[("output", &combined)]);
+            }
+            let timeout_ms = integer(args.get(2))?;
+            match worker::jobs().wait_timeout(id, timeout_ms)? {
+                Some((code, combined)) => return output(scope, code, &[("output", &combined)]),
+                None => {
+                    let object = v8::Object::new(scope);
+                    let key = v8::String::new(scope, "pending").context("Missing pending field")?;
+                    ensure!(
+                        object.create_data_property(
+                            scope,
+                            key.into(),
+                            v8::Boolean::new(scope, true).into()
+                        ) == Some(true),
+                        "Cannot create pending field"
+                    );
+                    return Ok(object.into());
+                }
+            }
         }
         "cancel" => worker::jobs().cancel(integer(args.get(1))?)?,
+        "jobs" => {
+            let jobs = worker::jobs().list()?;
+            let mut rows = Vec::new();
+            for info in jobs {
+                let object = v8::Object::new(scope);
+                put_field(
+                    scope,
+                    object,
+                    "id",
+                    v8::Number::new(scope, info.id as f64).into(),
+                )?;
+                put_field(scope, object, "command", string(scope, &info.command)?)?;
+                put_field(scope, object, "state", string(scope, &info.state)?)?;
+                put_field(
+                    scope,
+                    object,
+                    "lifetime",
+                    string(scope, info.lifetime.as_str())?,
+                )?;
+                put_field(
+                    scope,
+                    object,
+                    "elapsed_s",
+                    v8::Number::new(scope, info.elapsed_s as f64).into(),
+                )?;
+                let exit_code = match info.exit_code {
+                    Some(code) => v8::Integer::new(scope, code).into(),
+                    None => v8::null(scope).into(),
+                };
+                put_field(scope, object, "exit_code", exit_code)?;
+                put_field(scope, object, "output", string(scope, &info.output)?)?;
+                rows.push(object.into());
+            }
+            return Ok(v8::Array::new_with_elements(scope, &rows).into());
+        }
+        "tail" => {
+            let id = integer(args.get(1))?;
+            let lines = if args.get(2).is_undefined() {
+                None
+            } else {
+                Some(integer(args.get(2))?)
+            };
+            let (text, truncated) = worker::jobs().tail(id, lines)?;
+            let text = if truncated {
+                format!("{text}\n[truncated; full output is in the job output file]")
+            } else {
+                text
+            };
+            return string(scope, &text);
+        }
         _ => bail!("Unknown helper"),
     }
     Ok(v8::undefined(scope).into())

@@ -5,31 +5,36 @@ use crate::core::cancel::CancelToken;
 use crate::core::code_mode::{CellAction, CellArgs};
 use crate::host::Session;
 use crate::tui::state::{
-    App, CellView, Handle, Item, PickerKind, RunningState, TuiMessage, collect_stats_scopes,
-    stats_scope_detail,
+    App, CellView, Handle, Item, PickerKind, RunningState, SLASH_COMMANDS, SlashCommand,
+    TuiMessage, collect_stats_scopes, find_slash_command, stats_scope_detail,
 };
 use std::time::Instant;
 
 pub fn handle_command(app: &mut App, line: &str) {
-    let body = line.trim_start_matches('/');
+    let body = line.trim_start_matches('/').trim();
     let (command, rest) = match body.split_once(char::is_whitespace) {
         Some((command, rest)) => (command, rest.trim()),
         None => (body, ""),
     };
-    match command {
-        "help" | "?" => cmd_help(app, rest),
-        "quit" | "exit" | "q" => cmd_quit(app, rest),
+    if command.is_empty() {
+        app.notice("Type /help for the command list, or type / to open the palette");
+        return;
+    }
+    let Some(spec) = find_slash_command(command) else {
+        app.notice(unknown_slash_notice(command));
+        return;
+    };
+    match spec.name {
+        "help" => cmd_help(app, rest),
+        "quit" => cmd_quit(app, rest),
         "new" => cmd_new(app, rest),
-        "sessions" | "ls" => cmd_sessions(app, rest),
-        "resume" => cmd_resume(app, rest),
+        "sessions" => cmd_sessions(app, rest),
         "rename" => cmd_rename(app, rest),
-        "rm" | "delete" => cmd_rm(app, rest),
-        "archive" => cmd_archive(app, rest),
-        "unarchive" => cmd_unarchive(app, rest),
+        "rm" => cmd_rm(app, rest),
         "model" => cmd_model(app, rest),
         "effort" => cmd_effort(app, rest),
         "tool" => cmd_tool(app, rest),
-        "window" | "ctx-window" => cmd_window(app, rest),
+        "window" => cmd_window(app, rest),
         "context" => cmd_context(app, rest),
         "drop" => cmd_drop(app, rest),
         "clear" => cmd_clear(app, rest),
@@ -37,12 +42,57 @@ pub fn handle_command(app: &mut App, line: &str) {
         "run" => cmd_run(app, rest),
         "stats" => cmd_stats(app, rest),
         "find" => cmd_find(app, rest),
-        "queue" => cmd_queue(app, rest),
         "swarm" => cmd_swarm(app, rest),
         "peers" => cmd_peers(app, rest),
-        "say" => cmd_say(app, rest),
+        "jobs" => cmd_jobs(app, rest),
         "refresh" => cmd_refresh(app, rest),
-        other => app.notice(format!("Unknown command /{other}; try /help")),
+        other => app.notice(unknown_slash_notice(other)),
+    }
+}
+
+fn edit_distance(a: &str, b: &str) -> usize {
+    let a: Vec<char> = a.chars().collect();
+    let b: Vec<char> = b.chars().collect();
+    let mut previous: Vec<usize> = (0..=b.len()).collect();
+    let mut current = vec![0usize; b.len() + 1];
+    for (i, ca) in a.iter().enumerate() {
+        current[0] = i + 1;
+        for (j, cb) in b.iter().enumerate() {
+            let cost = usize::from(ca != cb);
+            current[j + 1] = (previous[j + 1] + 1)
+                .min(current[j] + 1)
+                .min(previous[j] + cost);
+        }
+        std::mem::swap(&mut previous, &mut current);
+    }
+    previous[b.len()]
+}
+
+fn suggest_command(name: &str) -> Option<&'static str> {
+    let needle = name.to_lowercase();
+    let mut best: Option<(usize, &'static str)> = None;
+    for command in SLASH_COMMANDS {
+        for candidate in command.names() {
+            let lower = candidate.to_lowercase();
+            let mut distance = edit_distance(&needle, &lower);
+            if lower.starts_with(&needle) || needle.starts_with(&lower) {
+                distance = distance.min(1);
+            }
+            if best.map_or(true, |(current, _)| distance < current) {
+                best = Some((distance, candidate));
+            }
+        }
+    }
+    best.filter(|(distance, _)| *distance <= 3)
+        .map(|(_, candidate)| candidate)
+}
+
+fn unknown_slash_notice(command: &str) -> String {
+    match suggest_command(command) {
+        Some(suggestion) => {
+            format!("Unknown command /{command}; did you mean /{suggestion}? Try /help")
+        }
+        None => format!("Unknown command /{command}; try /help"),
     }
 }
 
@@ -53,8 +103,10 @@ fn cmd_help(app: &mut App, _rest: &str) {
 }
 
 fn cmd_quit(app: &mut App, _rest: &str) {
-    if let Some(running) = &app.running {
-        running.cancel.cancel();
+    for tab in &app.tabs {
+        if let Some(running) = &tab.running {
+            running.cancel.cancel();
+        }
     }
     app.should_quit = true;
 }
@@ -95,8 +147,7 @@ fn start_new_session(app: &mut App, title: Option<&str>) -> Result<String, Strin
         .open_peer(&app.home)
         .map_err(|error| format!("cannot join peers: {error}"))?;
     let id = session.meta.id.clone();
-    app.items.clear();
-    app.install_session(
+    app.open_session_tab(
         Handle {
             session,
             runtime,
@@ -108,9 +159,6 @@ fn start_new_session(app: &mut App, title: Option<&str>) -> Result<String, Strin
 }
 
 fn cmd_new(app: &mut App, rest: &str) {
-    if !require_idle(app) {
-        return;
-    }
     let title = (!rest.is_empty()).then_some(rest);
     match start_new_session(app, title) {
         Ok(id) => app.notice(format!("new session {id}")),
@@ -118,21 +166,9 @@ fn cmd_new(app: &mut App, rest: &str) {
     }
 }
 
-fn cmd_sessions(app: &mut App, _rest: &str) {
-    if !require_idle(app) {
-        return;
-    }
-    if let Err(error) = app.open_picker(PickerKind::Sessions) {
-        app.notice(error);
-    }
-}
-
-fn cmd_resume(app: &mut App, rest: &str) {
-    if !require_idle(app) {
-        return;
-    }
+fn cmd_sessions(app: &mut App, rest: &str) {
     if rest.is_empty() {
-        if let Err(error) = app.open_picker(PickerKind::Session) {
+        if let Err(error) = app.open_picker(PickerKind::Sessions) {
             app.notice(error);
         }
         return;
@@ -142,38 +178,9 @@ fn cmd_resume(app: &mut App, rest: &str) {
         app.notice(format!("No unique session matches {rest:?}"));
         return;
     };
-    let session = match Session::open(&app.home, &id) {
-        Ok(session) => session,
-        Err(error) => {
-            app.notice(format!("cannot open session: {error}"));
-            return;
-        }
-    };
-    let runtime = match session.runtime(&app.extra_dirs) {
-        Ok(runtime) => runtime,
-        Err(error) => {
-            app.notice(format!("cannot start runtime: {error}"));
-            return;
-        }
-    };
-    let peer = match session.open_peer(&app.home) {
-        Ok(peer) => peer,
-        Err(error) => {
-            app.notice(format!("cannot join peers: {error}"));
-            return;
-        }
-    };
-    if let Err(error) = app.install_session(
-        Handle {
-            session,
-            runtime,
-            peer,
-        },
-        true,
-    ) {
-        app.notice(error);
-    } else {
-        app.notice(format!("resumed {id}"));
+    match app.open_session_by_id(&id) {
+        Ok(message) => app.notice(message),
+        Err(error) => app.notice(error),
     }
 }
 
@@ -220,55 +227,6 @@ fn cmd_rm(app: &mut App, rest: &str) {
     }
 }
 
-fn cmd_archive(app: &mut App, rest: &str) {
-    if !require_idle(app) {
-        return;
-    }
-    let Some(info) = app.info.clone() else {
-        app.notice("No active session");
-        return;
-    };
-    let id = if rest.is_empty() {
-        info.session_id
-    } else {
-        app.refresh_sessions();
-        match resolve_session_id(app, rest) {
-            Some(id) => id,
-            None => {
-                app.notice(format!("No unique session matches {rest:?}"));
-                return;
-            }
-        }
-    };
-    match app.archive_session(&id, true) {
-        Ok(message) => app.notice(message),
-        Err(error) => app.notice(error),
-    }
-}
-
-fn cmd_unarchive(app: &mut App, rest: &str) {
-    if !require_idle(app) {
-        return;
-    }
-    if rest.is_empty() {
-        if let Err(error) = app.open_picker(PickerKind::Sessions) {
-            app.notice(error);
-        } else {
-            app.notice("Select a session; Ctrl+A toggles archive/unarchive");
-        }
-        return;
-    }
-    app.refresh_sessions();
-    let Some(id) = resolve_session_id(app, rest) else {
-        app.notice(format!("No unique session matches {rest:?}"));
-        return;
-    };
-    match app.archive_session(&id, false) {
-        Ok(message) => app.notice(message),
-        Err(error) => app.notice(error),
-    }
-}
-
 fn cmd_model(app: &mut App, rest: &str) {
     if rest.is_empty() || rest == "list" {
         if let Err(error) = app.open_picker(PickerKind::Model) {
@@ -276,10 +234,12 @@ fn cmd_model(app: &mut App, rest: &str) {
         }
     } else if rest == "refresh" {
         app.refresh_models();
-        match &app.model_error {
-            Some(error) => app.notice(error.clone()),
+        let model_error = app.model_error.clone();
+        match model_error {
+            Some(error) => app.notice(error),
             None => {
-                app.notice(format!("loaded {} models from magpie", app.models.len()));
+                let count = app.models.len();
+                app.notice(format!("loaded {count} models from magpie"));
                 if let Err(error) = app.open_picker(PickerKind::Model) {
                     app.notice(error);
                 }
@@ -431,9 +391,10 @@ fn cmd_drop(app: &mut App, rest: &str) {
     };
     let old_id = info.session_id;
     let old_short: String = old_id.chars().take(8).collect();
+    let tab_index = app.active_tab;
     // Release the session lock and peering lease before deleting the session
     // directory; Session::remove also clears the deleted session's member entry.
-    drop(app.active.take());
+    drop(app.tabs[tab_index].active.take());
     if let Err(error) = Session::remove(&app.home, &old_id) {
         app.notice(format!("drop failed: {error}"));
         if let Ok(session) = Session::open(&app.home, &old_id) {
@@ -452,6 +413,7 @@ fn cmd_drop(app: &mut App, rest: &str) {
         }
         return;
     }
+    app.remove_tab(tab_index);
     let title = (!rest.is_empty()).then_some(rest);
     match start_new_session(app, title) {
         Ok(id) => app.notice(format!("dropped session {old_short}; new session {id}")),
@@ -584,7 +546,9 @@ fn cmd_run(app: &mut App, rest: &str) {
     }));
     app.view.auto_scroll = true;
     app.status = "running".to_string();
-    app.notice(format!("user cell {tool} running… (Esc/Ctrl+C to cancel)"));
+    app.notice(format!(
+        "user cell {tool} running… (Esc twice / Ctrl+C to cancel)"
+    ));
     app.running = Some(RunningState {
         cancel,
         steer: None,
@@ -629,12 +593,6 @@ fn cmd_find(app: &mut App, rest: &str) {
     app.search_open(rest.trim());
 }
 
-fn cmd_queue(app: &mut App, _rest: &str) {
-    if let Err(error) = app.open_picker(PickerKind::Queue) {
-        app.notice(error);
-    }
-}
-
 fn swarm_task_prompt(task: &str) -> String {
     format!(
         "[/swarm] {task}\n\n这是用户交给你的 swarm 任务。先理解任务与仓库现状，评估复杂度：简单任务直接完成；复杂任务按可独立并行的子问题用 \"$DOT_CODE_EXE\" field spawn --name <name> --role <role> \"<明确子任务>\" 拆分子 Worker（遵守 workers 预算），所有 Worker 在同一 worktree 共享同一共享场。用 field append/read/wait 同步目标、claim、约定、发现和结果；不要为了拆而拆，最后汇总并验证。"
@@ -650,9 +608,7 @@ fn cmd_swarm(app: &mut App, rest: &str) {
     let text = swarm_task_prompt(task);
     if app.running.is_some() {
         super::enqueue_followup(app, text, Vec::new());
-        app.notice(
-            "queued swarm task for the next tool call (Ctrl+Enter steers now; /queue manages)",
-        );
+        app.notice("queued swarm task for the next tool call (Ctrl+Enter steers now)");
         return;
     }
     if app.active.is_none() {
@@ -668,28 +624,9 @@ fn cmd_peers(app: &mut App, _rest: &str) {
     }
 }
 
-fn cmd_say(app: &mut App, rest: &str) {
-    let Some(info) = app.info.clone() else {
-        app.notice("No active session");
-        return;
-    };
-    let (to, text) = match rest.split_once(char::is_whitespace) {
-        Some((to, text)) => (to.trim(), text.trim()),
-        None => {
-            app.notice("Usage: /say <session-id or prefix> <text>");
-            return;
-        }
-    };
-    if text.is_empty() {
-        app.notice("Usage: /say <session-id or prefix> <text>");
-        return;
-    }
-    app.refresh_sessions();
-    let target = resolve_session_id(app, to).unwrap_or_else(|| to.to_string());
-    match crate::peering::send_message(app.home.root(), &info.cwd, &info.session_id, &target, text)
-    {
-        Ok(()) => app.notice(format!("message sent to {target}")),
-        Err(error) => app.notice(format!("send failed: {error}")),
+fn cmd_jobs(app: &mut App, _rest: &str) {
+    if let Err(error) = app.open_jobs_overlay() {
+        app.notice(error);
     }
 }
 
@@ -698,62 +635,40 @@ fn cmd_refresh(app: &mut App, _rest: &str) {
     app.refresh_peers();
     app.refresh_sessions();
     app.refresh_context();
+    app.refresh_jobs_panel();
+    app.refresh_jobs_overlay();
     app.notice("refreshed models, peers and sessions");
 }
 
+fn command_help_line(command: &SlashCommand) -> String {
+    let aliases = if command.aliases.is_empty() {
+        String::new()
+    } else {
+        format!(
+            " (alias {})",
+            command
+                .aliases
+                .iter()
+                .map(|alias| format!("/{alias}"))
+                .collect::<Vec<_>>()
+                .join(", ")
+        )
+    };
+    format!("  {}{} · {}", command.usage, aliases, command.description)
+}
+
 fn help_sections() -> Vec<(&'static str, String)> {
-    let commands = [
-        "/help · open this help overlay",
-        "/model · pick a magpie model (also F2)",
-        "/effort · pick reasoning effort (also F3)",
-        "/tool · pick code mode (also F4)",
-        "/window <size|off> · override context window for the meter/UI (e.g. 200k, 1m)",
-        "/run <tool> <code> · run a cell directly in the live notebook",
-        "/context · browse transcript items; Ctrl+D/Delete removes one",
-        "/drop [title] · delete current session and start a new one · /restore · restore last_good.json",
-        "/stats · open harness metrics overlay (/stats text prints summary)",
-        "/find <text> · search transcript (Ctrl+F opens the search bar)",
-        "/queue · manage queued follow-up messages (Enter edit, Ctrl+Enter steer now, Alt+↑↓ reorder, Delete remove)",
-        "/swarm <task> · 提交 swarm 任务；模型按难度决定是否拆子 Worker（同一 worktree，共享场协调）",
-        "/peers · peers/events/messages/alerts overlay with filter and detail",
-        "/say <id> <text> · message a peer",
-        "/sessions · manage saved sessions (archive/delete/resume)",
-        "/resume · pick a non-archived session to resume (/resume <id> also works)",
-        "/archive [id] · archive current or named session",
-        "/unarchive <id> · show an archived session again",
-        "/rm [id] · delete a session (no id opens the sessions picker; needs double confirm)",
-        "/new [title] · start a new session · /rename <title> · rename current",
-        "/refresh · refresh models, sessions, peers and context",
-        "/quit · leave the TUI",
-    ];
-    let keys = [
-        "Enter send · Ctrl+J or Alt+Enter newline · Esc interrupt/clear",
-        "↑/↓ input history when the composer is empty · Alt/Ctrl+↑↓ anywhere · PageUp/PageDown scroll · Ctrl+End follow bottom · Ctrl+O expand work/activities/cells",
-        "Ctrl+V paste image/text/files · files become [FileN] path tokens · large text becomes [BlockN] · Backspace removes the last token · Ctrl+U clear line · Ctrl+W delete word",
-        "Ctrl+F find · Ctrl+R reasoning",
-        "F2 model · F3 effort · F4 tool · F5 refresh",
-        "Ctrl+C cancel/clear · double Ctrl+C on empty input to quit · Ctrl+Q quit",
-    ];
-    let mouse = [
-        "Click Worked/activity/cell headers to toggle · wheel scrolls transcript · click picker/overlay rows.",
-        "Footer shows model, effort, mode, cwd and session; context %, cache and peers live in /stats and /peers.",
-    ];
-    vec![
-        (
-            "Commands",
-            format!(
-                "Type / in the composer for the live palette.\n\n{}",
-                commands.join("\n")
-            ),
-        ),
-        ("Keys", keys.join("\n")),
-        ("Mouse & footer", mouse.join("\n")),
-    ]
+    let commands = SLASH_COMMANDS
+        .iter()
+        .map(command_help_line)
+        .collect::<Vec<_>>()
+        .join("\n");
+    vec![("Commands", commands)]
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{handle_command, parse_window_size};
+    use super::{handle_command, parse_window_size, suggest_command};
 
     #[test]
     fn window_sizes_support_plain_k_and_m_suffixes() {
@@ -843,7 +758,7 @@ mod tests {
         );
         handle_command(&mut app, "/help");
         let overlay = app.help_overlay.as_ref().expect("help overlay opens");
-        assert!(overlay.items.len() >= 3);
+        assert_eq!(overlay.items.len(), 1, "help only lists commands");
         assert!(
             overlay
                 .items
@@ -851,11 +766,138 @@ mod tests {
                 .any(|item| item.detail.contains("/swarm")),
             "commands section lists /swarm"
         );
+        assert!(!overlay.items[0].detail.contains("Keys"));
+        assert!(!overlay.items[0].detail.contains("Mouse"));
         assert!(
             app.items.is_empty(),
             "help must not be dumped into the transcript"
         );
         assert!(app.active_overlay().is_some());
+    }
+
+    #[test]
+    fn help_is_generated_from_the_command_table() {
+        use crate::host::{Config, Home};
+        use crate::tui::state::{App, SLASH_COMMANDS};
+        use std::sync::mpsc::channel;
+
+        let temp = tempfile::tempdir().unwrap();
+        let (tx, _rx) = channel();
+        let mut app = App::new(
+            Home::at(temp.path()),
+            Config::default(),
+            Vec::new(),
+            tx,
+            temp.path().to_path_buf(),
+        );
+        handle_command(&mut app, "/help");
+        let overlay = app.help_overlay.as_ref().expect("help overlay opens");
+        let text: String = overlay
+            .items
+            .iter()
+            .map(|item| item.detail.as_str())
+            .collect::<Vec<_>>()
+            .join("\n");
+        for command in SLASH_COMMANDS {
+            assert!(
+                text.contains(command.usage),
+                "help is missing {} ({})",
+                command.name,
+                command.usage
+            );
+        }
+        assert!(text.contains("(alias /resume, /ls)"), "{text}");
+        for removed in ["/archive", "/unarchive", "/queue", "/say"] {
+            assert!(
+                !text
+                    .lines()
+                    .any(|line| line.trim_start().starts_with(removed)),
+                "removed command {removed} leaked: {text}"
+            );
+        }
+        assert_eq!(
+            text.lines()
+                .filter(|line| line.trim_start().starts_with("/sessions"))
+                .count(),
+            1,
+            "merged session command must appear once: {text}"
+        );
+    }
+
+    #[test]
+    fn unknown_slash_command_suggests_nearest_command() {
+        use crate::host::{Config, Home};
+        use crate::tui::state::App;
+        use std::sync::mpsc::channel;
+
+        assert_eq!(suggest_command("serch"), Some("search"));
+        assert_eq!(suggest_command("resum"), Some("resume"));
+        assert_eq!(suggest_command("zzzz"), None);
+
+        let temp = tempfile::tempdir().unwrap();
+        let (tx, _rx) = channel();
+        let mut app = App::new(
+            Home::at(temp.path()),
+            Config::default(),
+            Vec::new(),
+            tx,
+            temp.path().to_path_buf(),
+        );
+        handle_command(&mut app, "/serch abc");
+        let notice = app.notices.last().unwrap();
+        assert!(
+            notice.contains("Unknown command /serch") && notice.contains("did you mean /search"),
+            "{notice}"
+        );
+        assert!(
+            app.items.is_empty(),
+            "unknown slash must not reach the model"
+        );
+
+        handle_command(&mut app, "/resum");
+        assert!(
+            app.notices.last().unwrap().contains("did you mean /resume"),
+            "{:?}",
+            app.notices.last()
+        );
+
+        handle_command(&mut app, "/zzzz");
+        let notice = app.notices.last().unwrap();
+        assert!(
+            notice.contains("Unknown command /zzzz") && !notice.contains("did you mean"),
+            "{notice}"
+        );
+
+        handle_command(&mut app, "/");
+        assert!(app.notices.last().unwrap().contains("/help"));
+    }
+
+    #[test]
+    fn slash_aliases_are_case_insensitive() {
+        use crate::host::{Config, Home};
+        use crate::tui::state::App;
+        use std::sync::mpsc::channel;
+
+        let temp = tempfile::tempdir().unwrap();
+        let (tx, _rx) = channel();
+        let mut app = App::new(
+            Home::at(temp.path()),
+            Config::default(),
+            Vec::new(),
+            tx,
+            temp.path().to_path_buf(),
+        );
+        handle_command(&mut app, "/RELOAD");
+        assert!(
+            app.notices
+                .last()
+                .unwrap()
+                .contains("refreshed models, peers and sessions"),
+            "{:?}",
+            app.notices.last()
+        );
+        handle_command(&mut app, "/?");
+        assert!(app.help_overlay.is_some());
     }
 
     #[test]
@@ -1080,5 +1122,147 @@ mod tests {
         handle_command(&mut app, "/swarm 做一件事");
         assert_eq!(app.followups.len(), 1);
         assert!(app.followups[0].text.contains("做一件事"));
+    }
+
+    #[test]
+    fn jobs_command_opens_overlay_from_session_job_records() {
+        use crate::host::{Config, Home};
+        use crate::model::OverlayKind;
+        use crate::tui::state::{ActiveInfo, App};
+        use std::sync::mpsc::channel;
+
+        let temp = tempfile::tempdir().unwrap();
+        let session_dir = temp.path().join("session");
+        std::fs::create_dir_all(&session_dir).unwrap();
+        let (tx, _rx) = channel();
+        let mut app = App::new(
+            Home::at(temp.path()),
+            Config::default(),
+            Vec::new(),
+            tx,
+            temp.path().to_path_buf(),
+        );
+        app.info = Some(ActiveInfo {
+            session_id: "s".into(),
+            title: "t".into(),
+            name: None,
+            role: None,
+            cwd: temp.path().to_path_buf(),
+            tool: "auto".into(),
+            model: None,
+            effort: None,
+            context_window_override: None,
+            dir: session_dir.clone(),
+        });
+        handle_command(&mut app, "/jobs");
+        assert!(
+            app.notices
+                .last()
+                .is_some_and(|notice| notice.contains("No managed jobs")),
+            "{:?}",
+            app.notices.last()
+        );
+
+        let jobs = session_dir.join("jobs");
+        std::fs::create_dir_all(&jobs).unwrap();
+        std::fs::write(
+            jobs.join("j0001.json"),
+            serde_json::json!({
+                "id": 1,
+                "command": "sleep 30",
+                "lifetime": "session",
+                "state": "running",
+                "exit_code": null,
+                "started_ms": 1000,
+                "finished_ms": null,
+                "timeout_s": 0,
+                "pid": 4242,
+                "start_ticks": null,
+                "output": "j0001.out"
+            })
+            .to_string(),
+        )
+        .unwrap();
+        std::fs::write(jobs.join("j0001.out"), "still working\n").unwrap();
+        handle_command(&mut app, "/jobs");
+        let overlay = app.jobs_overlay.as_ref().expect("/jobs overlay opens");
+        assert_eq!(overlay.kind, OverlayKind::Jobs);
+        assert_eq!(overlay.items.len(), 1);
+        assert!(overlay.items[0].label.contains("j0001"));
+        assert!(overlay.items[0].badge.contains("running"));
+        assert!(overlay.items[0].detail.contains("still working"));
+        assert!(app.items.is_empty(), "/jobs must not write the transcript");
+        assert!(app.active_overlay().is_some());
+        // Filtering goes through the shared overlay model. Use a character
+        // that cannot appear in the random temp path or job output.
+        app.active_overlay_mut().unwrap().push_char('☃');
+        assert!(app.active_overlay().unwrap().filtered.is_empty());
+    }
+    #[test]
+    fn sessions_and_resume_switch_open_tabs_while_a_turn_is_running() {
+        use crate::core::cancel::CancelToken;
+        use crate::core::code_mode::CodeModeRuntime;
+        use crate::host::{Config, Home, Session};
+        use crate::tui::state::{App, Handle, PickerKind, RunningState};
+        use std::collections::BTreeMap;
+        use std::sync::mpsc::channel;
+        use std::time::Instant;
+
+        let temp = tempfile::tempdir().unwrap();
+        let home = Home::at(temp.path().join("home"));
+        let (tx, _rx) = channel();
+        let mut app = App::new(
+            home.clone(),
+            Config::default(),
+            Vec::new(),
+            tx,
+            temp.path().to_path_buf(),
+        );
+        let first = Session::create(&home, temp.path(), Some("first"), Some("bash"), None).unwrap();
+        let runtime = CodeModeRuntime::new(temp.path(), &first.dir, BTreeMap::new()).unwrap();
+        let peer = first.open_peer(&home).unwrap();
+        app.open_session_tab(
+            Handle {
+                session: first,
+                runtime,
+                peer,
+            },
+            true,
+        )
+        .unwrap();
+        let first_id = app.info.as_ref().unwrap().session_id.clone();
+        // Simulate a running turn in the current tab.
+        let cancel = CancelToken::new();
+        app.running = Some(RunningState {
+            cancel: cancel.clone(),
+            steer: None,
+            queue: None,
+            started: Instant::now(),
+            _join: std::thread::spawn(|| {}),
+        });
+        app.refresh_sessions();
+        // /sessions no longer requires an idle session.
+        handle_command(&mut app, "/sessions");
+        assert_eq!(
+            app.picker.as_ref().map(|picker| picker.kind),
+            Some(PickerKind::Sessions)
+        );
+        app.picker = None;
+        // /resume of another session opens a new tab; the first turn keeps running.
+        let second =
+            Session::create(&home, temp.path(), Some("second"), Some("bash"), None).unwrap();
+        let second_id = second.meta.id.clone();
+        drop(second);
+        app.refresh_sessions();
+        handle_command(&mut app, &format!("/resume {second_id}"));
+        assert_eq!(app.tabs.len(), 2);
+        assert_eq!(app.active_tab, 1);
+        assert_eq!(app.info.as_ref().unwrap().session_id, second_id);
+        assert!(
+            !cancel.is_cancelled(),
+            "switching tabs must not cancel the running turn"
+        );
+        assert!(app.tabs[0].running.is_some(), "the turn stays in its tab");
+        assert_eq!(app.tabs[0].info.as_ref().unwrap().session_id, first_id);
     }
 }

@@ -365,9 +365,7 @@ fn run_exec(home: Home, config: Config, args: ExecArgs) -> Result<i32> {
             AgentEvent::ContextEdited {
                 accepted, error, ..
             } => {
-                if accepted {
-                    eprintln!("[context] reloaded transcript.json");
-                } else {
+                if !accepted {
                     eprintln!(
                         "[context] {}",
                         error.unwrap_or_else(|| "edit rejected".to_string())

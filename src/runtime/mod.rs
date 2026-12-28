@@ -27,7 +27,10 @@ pub struct Handle {
 }
 
 pub enum WorkerEvent {
-    Agent(AgentEvent),
+    Agent {
+        session_id: String,
+        event: AgentEvent,
+    },
     Done {
         handle: Box<Handle>,
         result: Result<TurnOutcome, String>,
@@ -206,9 +209,13 @@ pub fn spawn_turn(
             mut runtime,
             mut peer,
         } = handle;
+        let session_id = session.meta.id.clone();
         let model_override = session.meta.model.clone();
         let mut emit = |event: AgentEvent| {
-            let _ = tx.send(WorkerEvent::Agent(event));
+            let _ = tx.send(WorkerEvent::Agent {
+                session_id: session_id.clone(),
+                event,
+            });
         };
         let result = session.run_turn(
             &home,

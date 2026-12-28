@@ -1,16 +1,17 @@
 //! Code mode manifests, tool schemas and the per-session worker runtime.
+pub mod jobs;
 pub mod manifest;
 pub mod worker;
 
 pub use manifest::{Manifest, discover, discover_map, is_valid_mode_id, validate_mode_id};
 pub use worker::{
-    CellAction, CellArgs, CompletedData, JobManager, PromptInfo, WorkerEnv, WorkerError,
-    WorkerProcess, check_draft, probe_prompt, read_bounded,
+    CellAction, CellArgs, CompletedData, PromptInfo, WorkerEnv, WorkerError, WorkerProcess,
+    check_draft, probe_prompt, read_bounded,
 };
 
 use crate::core::cancel::CancelToken;
 use crate::core::provider::ToolSpec;
-use crate::protocol::{Binding, Diagnostic, TablePreview};
+use crate::protocol::{Binding, Diagnostic, JobLifetime, TablePreview};
 use serde_json::json;
 use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
@@ -144,7 +145,7 @@ pub struct CodeModeRuntime {
     outputs_dir: PathBuf,
     manifests: BTreeMap<String, Manifest>,
     live: HashMap<String, WorkerProcess>,
-    jobs: JobManager,
+    jobs: jobs::JobHandle,
     prompt_cache: HashMap<String, PromptInfo>,
     counter: u64,
 }
@@ -158,17 +159,18 @@ impl CodeModeRuntime {
         let workspace = workspace.into();
         let session_dir = session_dir.into();
         let outputs_dir = session_dir.join("outputs");
-        let jobs_dir = outputs_dir.join("jobs");
+        let jobs_dir = session_dir.join("jobs");
         std::fs::create_dir_all(&outputs_dir)?;
         std::fs::create_dir_all(&jobs_dir)?;
         std::fs::create_dir_all(session_dir.join("tmp"))?;
+        let jobs = jobs::JobHandle::start(jobs_dir, workspace.clone())?;
         Ok(Self {
             workspace,
             session_dir,
             outputs_dir,
             manifests,
             live: HashMap::new(),
-            jobs: JobManager::new(jobs_dir),
+            jobs,
             prompt_cache: HashMap::new(),
             counter: 0,
         })
@@ -303,7 +305,6 @@ impl CodeModeRuntime {
                         table_path.as_deref(),
                         timeout,
                         &mut self.jobs,
-                        &self.workspace,
                         cancel,
                     )
                 });
@@ -341,7 +342,6 @@ impl CodeModeRuntime {
                 table_path.as_deref(),
                 timeout,
                 &mut self.jobs,
-                &self.workspace,
                 cancel,
             );
             if result.is_err() {
@@ -360,7 +360,7 @@ impl CodeModeRuntime {
                 outcome.table = completed.table;
             }
             Err(error) if error.is_cancelled() => {
-                self.jobs.cancel_all();
+                self.jobs.cancel_scope(JobLifetime::Turn);
                 outcome.status = 130;
                 outcome.output = "[cancelled]".to_string();
             }
@@ -373,15 +373,30 @@ impl CodeModeRuntime {
         outcome
     }
 
-    /// Stop all workers and managed jobs (end of turn or session close).
+    /// Cancel turn-scoped managed jobs at turn end; session jobs stay suspended.
     pub fn finish_turn(&mut self) {
-        self.jobs.cancel_all();
+        self.jobs.cancel_scope(JobLifetime::Turn);
     }
 
-    /// Stop workers and jobs completely (session close).
+    /// Stop workers and all jobs completely (session close).
     pub fn shutdown(&mut self) {
-        self.jobs.cancel_all();
+        self.jobs.shutdown();
         self.live.clear();
+    }
+
+    /// Wire-only `<jobs>` digest built from `$SESSION/jobs/` state and events.
+    pub fn jobs_digest(&self) -> jobs::JobsDigest {
+        jobs::build_digest(&self.session_dir)
+    }
+
+    /// Advance the jobs digest cursor after a successful model request.
+    pub fn ack_jobs_digest(&self, seq: u64) {
+        jobs::ack_digest(&self.session_dir, seq);
+    }
+
+    /// Cloneable job control channel for frontends (survives turn handoff).
+    pub fn jobs_control(&self) -> jobs::JobControl {
+        self.jobs.control()
     }
 }
 

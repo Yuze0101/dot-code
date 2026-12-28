@@ -54,6 +54,25 @@ pub enum Action {
     Pop,
 }
 
+/// How long a managed job lives: turn-scoped (default, cancelled at turn end)
+/// or session-scoped (suspended after turn end, owned by the session).
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum JobLifetime {
+    #[default]
+    Turn,
+    Session,
+}
+
+impl JobLifetime {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Turn => "turn",
+            Self::Session => "session",
+        }
+    }
+}
+
 #[derive(Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum Host<'a> {
@@ -194,15 +213,25 @@ pub enum Request {
         program: String,
         args: Vec<String>,
         timeout_s: u64,
+        #[serde(default)]
+        lifetime: JobLifetime,
     },
     Poll {
         id: u64,
     },
     Await {
         id: u64,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        timeout_ms: Option<u64>,
     },
     Cancel {
         id: u64,
+    },
+    List,
+    Tail {
+        id: u64,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        lines: Option<u64>,
     },
 }
 
@@ -213,7 +242,21 @@ pub enum Reply {
     Finished(bool),
     Collected { code: i32, output: String },
     Cancelled,
+    Pending { pending: bool },
+    Jobs(Vec<JobInfo>),
+    Tail { text: String, truncated: bool },
     Error { error: String },
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct JobInfo {
+    pub id: u64,
+    pub command: String,
+    pub state: String,
+    pub lifetime: JobLifetime,
+    pub elapsed_s: u64,
+    pub exit_code: Option<i32>,
+    pub output: String,
 }
 
 pub fn encode(message: &impl Serialize, limit: usize) -> Result<Vec<u8>> {

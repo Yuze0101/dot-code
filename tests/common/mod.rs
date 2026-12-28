@@ -238,6 +238,21 @@ fn respond(body: &Value) -> String {
         }
         return text_reply("Cancelled.");
     }
+    if prompt.contains("bash jobs task") {
+        if outputs.is_empty() {
+            return call_reply(
+                "call_bash_jobs",
+                "bash",
+                json!({
+                    "action":"eval",
+                    "description":"spawn and inspect a managed bash job",
+                    "code":"id=$(job spawn --session --timeout 10 -- sh -c 'echo from-bash-job; sleep 0.2; exit 3')\nprintf '%s' \"$id\" > job-id.txt\njob wait \"$id\"\nrc=$?\nprintf 'wait-rc=%s\\n' \"$rc\"\njob tail \"$id\" 10\njob list > job-list.json",
+                    "editing":["job-id.txt","job-list.json"]
+                }),
+            );
+        }
+        return text_reply("Bash jobs done.");
+    }
     if prompt.contains("bash") {
         if outputs.is_empty() {
             return call_reply(

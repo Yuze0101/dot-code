@@ -3,10 +3,11 @@
 use super::*;
 
 pub(super) fn draw_picker(frame: &mut Frame, area: Rect, app: &mut App) {
+    let tab_index = app.active_tab.min(app.tabs.len().saturating_sub(1));
     let Some(picker) = app.picker.as_ref() else {
         return;
     };
-    let click_regions = &mut app.view.click_regions;
+    let click_regions = &mut app.tabs[tab_index].view.click_regions;
     let max_height = area.height.saturating_sub(4).min(area.height).max(1);
     let list_cap = max_height.saturating_sub(5).max(1) as usize;
     let list_rows = picker.filtered.len().clamp(1, list_cap) as u16;
@@ -106,25 +107,31 @@ pub(super) fn draw_picker(frame: &mut Frame, area: Rect, app: &mut App) {
 }
 
 pub(super) fn draw_list_overlay(frame: &mut Frame, area: Rect, app: &mut App) {
-    let Some(overlay) = app
+    let tab_index = app.active_tab.min(app.tabs.len().saturating_sub(1));
+    let tab = &mut app.tabs[tab_index];
+    let Some(overlay) = tab
         .peers_overlay
-        .as_ref()
-        .or(app.stats_overlay.as_ref())
-        .or(app.help_overlay.as_ref())
+        .as_mut()
+        .or(tab.stats_overlay.as_mut())
+        .or(tab.help_overlay.as_mut())
+        .or(tab.jobs_overlay.as_mut())
     else {
         return;
     };
-    let click_regions = &mut app.view.click_regions;
+    let click_regions = &mut tab.view.click_regions;
     draw_list_overlay_inner(frame, area, overlay, click_regions);
 }
 
 pub(super) fn draw_list_overlay_inner(
     frame: &mut Frame,
     area: Rect,
-    overlay: &ListOverlay,
+    overlay: &mut ListOverlay,
     click_regions: &mut Vec<ClickRegion>,
 ) {
-    let show_sections = matches!(overlay.kind, OverlayKind::Peers | OverlayKind::Stats);
+    let show_sections = matches!(
+        overlay.kind,
+        OverlayKind::Peers | OverlayKind::Stats | OverlayKind::Jobs
+    );
     let content_rows = overlay_list_content_rows(overlay, show_sections)
         .clamp(4, usize::from(u16::MAX).saturating_sub(4));
     let inner_width = area.width.saturating_sub(4) as usize;
@@ -148,7 +155,7 @@ pub(super) fn draw_list_overlay_inner(
     };
     let max_height = area.height.saturating_sub(4).min(area.height);
     let body_rows = match overlay.kind {
-        OverlayKind::Peers | OverlayKind::Help => content_body,
+        OverlayKind::Peers | OverlayKind::Help | OverlayKind::Jobs => content_body,
         OverlayKind::Stats => {
             let full_body = (content_body + 10).max(17);
             if full_body.saturating_add(4) <= max_height as usize {
@@ -169,6 +176,7 @@ pub(super) fn draw_list_overlay_inner(
         OverlayKind::Peers => "Peers · events · messages · alerts",
         OverlayKind::Stats => "Harness stats",
         OverlayKind::Help => "Help · commands and key bindings",
+        OverlayKind::Jobs => "Managed jobs · running and finished",
     };
     frame.render_widget(
         Paragraph::new(sheet_title_line(title, popup.width as usize))
@@ -205,6 +213,9 @@ pub(super) fn draw_list_overlay_inner(
         }
         OverlayKind::Stats | OverlayKind::Help => {
             " type to filter · ↑↓ select · Ctrl+↑↓ scroll detail · click to select · Esc close"
+        }
+        OverlayKind::Jobs => {
+            " type to filter · ↑↓ select · Ctrl+↑↓ scroll detail · click to select · Delete cancel running · Esc close"
         }
     };
     frame.render_widget(
@@ -478,6 +489,15 @@ pub(super) fn overlay_badge_style(item: &crate::tui::state::OverlayItem, selecte
     if let Some(online) = item.peer_online {
         return if online { success_style() } else { dim_style() };
     }
+    if item.badge.starts_with('●') {
+        return success_style();
+    }
+    if item.badge.starts_with('✗') || item.badge.starts_with('⏱') {
+        return error_style();
+    }
+    if item.badge.starts_with('?') {
+        return warn_style();
+    }
     if item.badge.contains("unread") {
         accent_style()
     } else if item.badge.contains("conflict") {
@@ -705,30 +725,73 @@ pub(super) fn wrap_words_preserve(text: &str, width: usize) -> Vec<String> {
     out
 }
 
-pub(super) fn draw_overlay_detail(frame: &mut Frame, detail_area: Rect, overlay: &ListOverlay) {
+pub(super) fn draw_overlay_detail(frame: &mut Frame, detail_area: Rect, overlay: &mut ListOverlay) {
     if detail_area.width <= 2 || detail_area.height <= 1 {
         return;
     }
-    let detail_lines: Vec<Line<'static>> = if let Some(item) = overlay.selected_item() {
-        wrap_words_preserve(&item.detail, detail_area.width.saturating_sub(2) as usize)
-            .into_iter()
-            .skip(overlay.detail_scroll)
-            .take(detail_area.height as usize)
-            .map(|line| {
-                let trimmed = line.trim_start();
-                let indent = line.len() - trimmed.len();
-                let style = if indent == 0 && !trimmed.is_empty() {
-                    accent_style()
-                } else if indent >= 4 {
-                    dim_style()
-                } else {
-                    Style::default()
-                };
-                Line::from(Span::styled(line, style))
-            })
-            .collect()
-    } else {
-        Vec::new()
+    let Some(detail_text) = overlay.selected_item().map(|item| item.detail.clone()) else {
+        return;
     };
-    frame.render_widget(Paragraph::new(Text::from(detail_lines)), detail_area);
+    // Reserve the rightmost column for the scrollbar when the detail overflows.
+    let wrap_width = detail_area.width.saturating_sub(3) as usize;
+    let all = wrap_words_preserve(&detail_text, wrap_width);
+    let height = detail_area.height as usize;
+    let total = all.len();
+    let scrollable = total > height;
+    let max_start = total.saturating_sub(height);
+    // Clamp in place so scrolling back up responds immediately after overshoot.
+    overlay.detail_scroll = overlay.detail_scroll.min(max_start);
+    let start = overlay.detail_scroll;
+    let detail_lines: Vec<Line<'static>> = all
+        .into_iter()
+        .skip(start)
+        .take(height)
+        .map(|line| {
+            let trimmed = line.trim_start();
+            let indent = line.len() - trimmed.len();
+            let style = if indent == 0 && !trimmed.is_empty() {
+                accent_style()
+            } else if indent >= 4 {
+                dim_style()
+            } else {
+                Style::default()
+            };
+            Line::from(Span::styled(line, style))
+        })
+        .collect();
+    let text_width = if scrollable {
+        detail_area.width.saturating_sub(1)
+    } else {
+        detail_area.width
+    };
+    frame.render_widget(
+        Paragraph::new(Text::from(detail_lines)),
+        Rect::new(detail_area.x, detail_area.y, text_width, detail_area.height),
+    );
+    if scrollable {
+        let thumb_len = ((height * height) / total.max(1)).clamp(1, height);
+        let thumb_start = if max_start == 0 {
+            0
+        } else {
+            start * (height - thumb_len) / max_start
+        };
+        let bar: Vec<Line<'static>> = (0..height)
+            .map(|row| {
+                let thumb = row >= thumb_start && row < thumb_start + thumb_len;
+                Line::from(Span::styled(
+                    if thumb { "▐" } else { "│" },
+                    if thumb { accent_style() } else { dim_style() },
+                ))
+            })
+            .collect();
+        frame.render_widget(
+            Paragraph::new(Text::from(bar)),
+            Rect::new(
+                detail_area.x + detail_area.width - 1,
+                detail_area.y,
+                1,
+                detail_area.height,
+            ),
+        );
+    }
 }

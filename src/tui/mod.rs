@@ -266,10 +266,11 @@ fn kitty_graphics_hint(term_program: &str, term: &str, kitty_window: bool) -> bo
 fn is_stream_delta(message: &TuiMessage) -> bool {
     matches!(
         message,
-        TuiMessage::Agent(
-            crate::core::agent::AgentEvent::TextDelta { .. }
-                | crate::core::agent::AgentEvent::ReasoningDelta { .. }
-        )
+        TuiMessage::Agent {
+            event: crate::core::agent::AgentEvent::TextDelta { .. }
+                | crate::core::agent::AgentEvent::ReasoningDelta { .. },
+            ..
+        }
     )
 }
 
@@ -305,27 +306,71 @@ fn event_loop(
                 dirty = true;
             }
         }
-        if app.last_peer_refresh.elapsed() > Duration::from_millis(500) {
-            if app.refresh_peers() {
-                dirty = true;
+        let home = app.home.clone();
+        let mut any_changed = false;
+        for index in 0..app.tabs.len() {
+            let tab = &mut app.tabs[index];
+            if tab.info.is_none() {
+                continue;
+            }
+            let active = index == app.active_tab;
+            if tab.last_peer_refresh.elapsed() > Duration::from_millis(500) {
+                tab.last_peer_refresh = Instant::now();
+                if tab.refresh_peers_with(&home) {
+                    any_changed = true;
+                }
+            }
+            if tab.last_jobs_refresh.elapsed() > Duration::from_millis(500) {
+                tab.last_jobs_refresh = Instant::now();
+                let panel_changed = tab.refresh_jobs_panel();
+                let overlay_changed = tab.refresh_jobs_overlay();
+                if panel_changed || overlay_changed {
+                    any_changed = true;
+                }
+            }
+            // The visible tab's activity is seen immediately; only background
+            // tabs keep the unseen marker.
+            if active {
+                tab.attention = false;
             }
         }
-        let can_wake = app.running.is_none()
-            && app.active.is_some()
-            && app.picker.is_none()
-            && app.active_overlay().is_none()
-            && app.search.is_none()
-            && !app.should_quit;
-        if can_wake && app.last_wake_check.elapsed() > Duration::from_millis(250) {
-            app.last_wake_check = Instant::now();
-            if let Some(message) = app.next_peer_wake() {
+        if any_changed {
+            dirty = true;
+        }
+        if !app.should_quit && app.picker.is_none() {
+            let max_turns = app.config.workers.auto_wake_max_turns;
+            for index in 0..app.tabs.len() {
+                let active = index == app.active_tab;
+                if active && (app.active_overlay().is_some() || app.search.is_some()) {
+                    continue;
+                }
+                let tab = &mut app.tabs[index];
+                if tab.running.is_some() || tab.info.is_none() {
+                    continue;
+                }
+                if tab.last_wake_check.elapsed() <= Duration::from_millis(250) {
+                    continue;
+                }
+                tab.last_wake_check = Instant::now();
+                let Some(message) = tab.next_peer_wake_with(max_turns) else {
+                    continue;
+                };
                 let from = crate::tui::state::peer_message_label(&message);
                 let agent_text = format!("[peer message from {from}]\n{}", message.text);
-                app.notice(format!("peer message from {from} · starting next turn"));
-                start_turn_with_item(app, agent_text, None, Vec::new(), Vec::new(), Vec::new());
+                tab.notice(format!("peer message from {from} · starting next turn"));
+                start_turn_with_item_for_tab(
+                    app,
+                    index,
+                    agent_text,
+                    None,
+                    Vec::new(),
+                    Vec::new(),
+                    Vec::new(),
+                );
                 dirty = true;
             }
         }
+
         if app.should_quit {
             break;
         }
@@ -387,33 +432,33 @@ fn event_loop(
 /// A cancelled turn that never ran a tool has had its user message removed
 /// from the transcript by the agent. Drop the matching UI items and put the
 /// message back into the composer.
-fn rewind_cancelled_submission(app: &mut App) -> bool {
-    let Some(submission) = app.turn_submission.take() else {
+fn rewind_cancelled_submission(tab: &mut crate::tui::state::SessionTab) -> bool {
+    let Some(submission) = tab.turn_submission.take() else {
         return false;
     };
     if !submission.displayed {
         return false;
     }
-    if let Some(user_index) = app
+    if let Some(user_index) = tab
         .items
         .iter()
         .rposition(|item| matches!(item, Item::User { text, .. } if *text == submission.text))
     {
         // Remove the turn item created for this submission (immediately after
         // the user bubble), never an earlier completed turn.
-        let turn_index = app.items[user_index + 1..]
+        let turn_index = tab.items[user_index + 1..]
             .iter()
             .position(|item| matches!(item, Item::Turn(_)))
             .map(|offset| user_index + 1 + offset);
         if let Some(index) = turn_index {
-            app.items.remove(index);
+            tab.items.remove(index);
         }
-        app.items.remove(user_index);
+        tab.items.remove(user_index);
     }
     let restored_text = submission.text.clone();
-    app.restore_turn_submission(submission);
-    app.view.auto_scroll = true;
-    app.notice(format!(
+    tab.restore_turn_submission(submission);
+    tab.view.auto_scroll = true;
+    tab.notice(format!(
         "turn cancelled · message returned to composer: {restored_text}"
     ));
     true
@@ -421,51 +466,80 @@ fn rewind_cancelled_submission(app: &mut App) -> bool {
 
 fn handle_message(app: &mut App, message: TuiMessage) {
     match message {
-        TuiMessage::Agent(event) => app.apply_event(event),
+        TuiMessage::Agent { session_id, event } => {
+            if let Some(index) = app.tab_index_by_session(&session_id) {
+                let active = index == app.active_tab;
+                app.tabs[index].apply_event(event);
+                if !active {
+                    app.tabs[index].attention = true;
+                }
+            }
+        }
         TuiMessage::Done { handle, result } => {
-            let running = app.running.take();
-            let pending_steers = running
-                .and_then(|running| running.steer)
-                .map(|steer| steer.drain())
-                .unwrap_or_default();
-            let status = match &result {
-                Ok(outcome) if outcome.cancelled => "cancelled",
-                Ok(_) => "completed",
-                Err(_) => "error",
+            let session_id = handle.session.meta.id.clone();
+            let Some(index) = app.tab_index_by_session(&session_id) else {
+                return;
             };
-            let rewound = matches!(
-                &result,
-                Ok(outcome) if outcome.cancelled && outcome.rewound_user_message
-            );
-            if rewound && rewind_cancelled_submission(app) {
-                // handled by helper
-            } else {
-                app.turn_submission = None;
+            let home = app.home.clone();
+            let (pending_steers, rewound) = {
+                let tab = &mut app.tabs[index];
+                let running = tab.running.take();
+                let pending_steers = running
+                    .and_then(|running| running.steer)
+                    .map(|steer| steer.drain())
+                    .unwrap_or_default();
+                let status = match &result {
+                    Ok(outcome) if outcome.cancelled => "cancelled",
+                    Ok(_) => "completed",
+                    Err(_) => "error",
+                };
+                let rewound = matches!(
+                    &result,
+                    Ok(outcome) if outcome.cancelled && outcome.rewound_user_message
+                );
+                if rewound && rewind_cancelled_submission(tab) {
+                    // handled by helper
+                } else {
+                    tab.turn_submission = None;
+                }
+                tab.token_rate.end_request();
+                tab.finish_active_turn(status);
+                (pending_steers, rewound)
+            };
+            if let Err(error) = app.install_session_into(index, *handle, false) {
+                app.tabs[index].notice(format!("failed to restore session: {error}"));
             }
-            app.token_rate.end_request();
-            app.finish_active_turn(status);
-            let handle = *handle;
-            if let Err(error) = app.install_session(handle, false) {
-                app.notice(format!("failed to restore session: {error}"));
-            }
-            match result {
-                Ok(outcome) => {
-                    if outcome.cancelled {
-                        app.status = "cancelled".to_string();
-                        if !rewound {
-                            app.notice("turn cancelled");
+            let title = app.tabs[index]
+                .info
+                .as_ref()
+                .map(|info| info.title.clone())
+                .unwrap_or_else(|| session_id.chars().take(8).collect());
+            {
+                let tab = &mut app.tabs[index];
+                match result {
+                    Ok(outcome) => {
+                        if outcome.cancelled {
+                            tab.status = "cancelled".to_string();
+                            if !rewound {
+                                tab.notice("turn cancelled");
+                            }
+                        } else {
+                            tab.status = "idle".to_string();
                         }
-                    } else {
-                        app.status = "idle".to_string();
+                    }
+                    Err(error) => {
+                        tab.status = "error".to_string();
+                        tab.items.push(Item::Error(error.clone()));
+                        tab.notice(format!("turn failed: {error}"));
                     }
                 }
-                Err(error) => {
-                    app.status = "error".to_string();
-                    app.items.push(Item::Error(error.clone()));
-                    app.notice(format!("turn failed: {error}"));
-                }
+                tab.refresh_peers_with(&home);
             }
-            app.refresh_peers();
+            if index != app.active_tab {
+                app.tabs[index].attention = true;
+                let active = app.active_tab;
+                app.tabs[active].notice(format!("session {title} finished"));
+            }
             if let Some(first) = pending_steers.first().cloned() {
                 let rest = pending_steers[1..].to_vec();
                 let images: Vec<ComposerImage> = first
@@ -478,10 +552,10 @@ fn handle_message(app: &mut App, message: TuiMessage) {
                         prepared: image.clone(),
                     })
                     .collect();
-                start_turn_prepared(app, first.text, images, rest);
-            } else if let Some(next) = app.followups.first().cloned() {
-                app.followups.remove(0);
-                start_turn(app, next.text, next.images);
+                start_turn_prepared_for_tab(app, index, first.text, images, rest);
+            } else if let Some(next) = app.tabs[index].followups.first().cloned() {
+                app.tabs[index].followups.remove(0);
+                start_turn_for_tab(app, index, next.text, next.images);
             }
         }
         TuiMessage::UpdateAvailable { version } => {
@@ -497,44 +571,61 @@ fn handle_message(app: &mut App, message: TuiMessage) {
             ));
         }
         TuiMessage::UserCell { handle, cell } => {
-            app.running = None;
-            app.status = "idle".to_string();
-            let tool = cell.tool.clone();
-            let status = cell.status;
-            let call_id = cell.call_id.clone();
-            let index = app.items.iter().rposition(
-                |item| matches!(item, Item::Cell(existing) if existing.call_id == call_id),
-            );
-            if let Some(index) = index {
-                app.items[index] = Item::Cell(*cell);
-            } else {
-                app.items.push(Item::Cell(*cell));
+            let session_id = handle.session.meta.id.clone();
+            let Some(index) = app.tab_index_by_session(&session_id) else {
+                return;
+            };
+            let home = app.home.clone();
+            {
+                let tab = &mut app.tabs[index];
+                tab.running = None;
+                tab.status = "idle".to_string();
+                let tool = cell.tool.clone();
+                let status = cell.status;
+                let call_id = cell.call_id.clone();
+                let position = tab.items.iter().rposition(
+                    |item| matches!(item, Item::Cell(existing) if existing.call_id == call_id),
+                );
+                if let Some(position) = position {
+                    tab.items[position] = Item::Cell(*cell);
+                } else {
+                    tab.items.push(Item::Cell(*cell));
+                }
+                tab.view.auto_scroll = true;
+                if status == 130 {
+                    tab.notice(format!("user cell {tool} cancelled"));
+                } else {
+                    tab.notice(format!("user cell {tool} finished with status {status}"));
+                }
             }
-            if let Err(error) = app.install_session(*handle, false) {
-                app.notice(format!("failed to restore session: {error}"));
+            if let Err(error) = app.install_session_into(index, *handle, false) {
+                app.tabs[index].notice(format!("failed to restore session: {error}"));
             }
-            app.view.auto_scroll = true;
-            if status == 130 {
-                app.notice(format!("user cell {tool} cancelled"));
-            } else {
-                app.notice(format!("user cell {tool} finished with status {status}"));
+            app.tabs[index].refresh_peers_with(&home);
+            if index != app.active_tab {
+                app.tabs[index].attention = true;
             }
-            app.refresh_peers();
-            if let Some(next) = app.followups.first().cloned() {
-                app.followups.remove(0);
-                start_turn(app, next.text, next.images);
+            if let Some(next) = app.tabs[index].followups.first().cloned() {
+                app.tabs[index].followups.remove(0);
+                start_turn_for_tab(app, index, next.text, next.images);
             }
         }
     }
 }
 
 fn start_turn(app: &mut App, text: String, images: Vec<ComposerImage>) {
-    app.peer_inbox.reset_wake_budget();
-    start_turn_prepared(app, text, images, Vec::new());
+    let index = app.active_tab;
+    start_turn_for_tab(app, index, text, images);
 }
 
-fn start_turn_prepared(
+fn start_turn_for_tab(app: &mut App, index: usize, text: String, images: Vec<ComposerImage>) {
+    app.tabs[index].peer_inbox.reset_wake_budget();
+    start_turn_prepared_for_tab(app, index, text, images, Vec::new());
+}
+
+fn start_turn_prepared_for_tab(
     app: &mut App,
+    index: usize,
     text: String,
     images: Vec<ComposerImage>,
     pending_steers: Vec<SteerMessage>,
@@ -545,51 +636,65 @@ fn start_turn_prepared(
         text: text.clone(),
         images: summaries,
     };
-    start_turn_with_item(app, text, Some(display), prepared, pending_steers, images);
+    start_turn_with_item_for_tab(
+        app,
+        index,
+        text,
+        Some(display),
+        prepared,
+        pending_steers,
+        images,
+    );
 }
 
-fn start_turn_with_item(
+fn start_turn_with_item_for_tab(
     app: &mut App,
+    index: usize,
     text: String,
     display: Option<Item>,
     run_images: Vec<PreparedImage>,
     pending_steers: Vec<SteerMessage>,
     submission_images: Vec<ComposerImage>,
 ) {
-    let Some(handle) = app.active.take() else {
-        app.notice("No active session");
+    let home = app.home.clone();
+    let config = app.config.clone();
+    let tx = app.tx.clone();
+    let tab = &mut app.tabs[index];
+    let Some(handle) = tab.active.take() else {
+        tab.notice("No active session");
         return;
     };
-    let queued: Vec<SteerMessage> = app
+    let queued: Vec<SteerMessage> = tab
         .followups
         .iter()
         .map(QueuedMessage::to_steer_message)
         .collect();
     if let Some(item) = display {
-        app.items.push(item);
-        app.turn_submission = Some(crate::tui::state::TurnSubmission {
+        tab.items.push(item);
+        tab.turn_submission = Some(crate::tui::state::TurnSubmission {
             text: text.clone(),
             images: submission_images,
             displayed: true,
         });
     } else {
-        app.turn_submission = None;
+        tab.turn_submission = None;
     }
-    app.view.auto_scroll = true;
-    app.status = "thinking".to_string();
-    app.ticket = 0;
-    app.begin_turn_usage();
+    tab.view.auto_scroll = true;
+    tab.status = "thinking".to_string();
+    tab.ticket = 0;
+    tab.esc_cancel_at = None;
+    tab.begin_turn_usage();
     let task = crate::runtime::spawn_turn(
         handle,
-        app.home.clone(),
-        app.config.clone(),
+        home,
+        config,
         text,
         run_images,
         pending_steers,
         queued,
-        app.tx.clone(),
+        tx,
     );
-    app.running = Some(task);
+    tab.running = Some(task);
 }
 
 fn click_action_at(app: &App, column: u16, row: u16) -> Option<ClickAction> {
@@ -641,6 +746,11 @@ fn execute_click_action(app: &mut App, action: ClickAction) {
             {
                 overlay.selected = position;
                 overlay.detail_scroll = 0;
+            }
+        }
+        ClickAction::OpenJobsOverlay(job_id) => {
+            if let Err(error) = app.open_jobs_overlay_select(job_id) {
+                app.notice(error);
             }
         }
     }
@@ -737,16 +847,8 @@ fn handle_mouse(app: &mut App, mouse: MouseEvent) {
 fn handle_key(app: &mut App, key: KeyEvent) -> Result<()> {
     let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
     let alt = key.modifiers.contains(KeyModifiers::ALT);
-    let interrupt =
-        matches!(key.code, KeyCode::Esc) || (ctrl && matches!(key.code, KeyCode::Char('c')));
-    if app.running.is_some() && interrupt && !alt {
-        app.pointer.range = None;
-        if let Some(running) = &app.running {
-            running.cancel.cancel();
-        }
-        app.notice("cancelling…");
-        return Ok(());
-    }
+    // Modal layers capture keys first: Esc closes the popup instead of
+    // cancelling the running turn underneath it.
     if app.picker.is_some() {
         handle_picker_key(app, key, ctrl, alt);
         return Ok(());
@@ -797,8 +899,40 @@ fn handle_key(app: &mut App, key: KeyEvent) -> Result<()> {
             }
         }
     }
+    // A single Esc while a turn runs arms cancellation instead of cancelling
+    // immediately (accidental presses are common); a second Esc within 2s or
+    // Ctrl+C cancels right away.
+    if app.running.is_some() && !alt && matches!(key.code, KeyCode::Esc) {
+        app.pointer.range = None;
+        if app
+            .esc_cancel_at
+            .is_some_and(|at| at.elapsed() < Duration::from_secs(2))
+        {
+            if let Some(running) = &app.running {
+                running.cancel.cancel();
+            }
+            app.esc_cancel_at = None;
+            app.notice("cancelling…");
+        } else {
+            app.esc_cancel_at = Some(Instant::now());
+            app.notice("Press Esc again within 2s to cancel the running turn (Ctrl+C cancels now)");
+        }
+        return Ok(());
+    }
+    if app.running.is_some() && !alt && ctrl && matches!(key.code, KeyCode::Char('c')) {
+        app.pointer.range = None;
+        if let Some(running) = &app.running {
+            running.cancel.cancel();
+        }
+        app.esc_cancel_at = None;
+        app.notice("cancelling…");
+        return Ok(());
+    }
     if !(ctrl && matches!(key.code, KeyCode::Char('c'))) {
         app.ctrl_c_at = None;
+    }
+    if !matches!(key.code, KeyCode::Esc) {
+        app.esc_cancel_at = None;
     }
     let super_key = key.modifiers.contains(KeyModifiers::SUPER);
     match key.code {
@@ -822,8 +956,10 @@ fn handle_key(app: &mut App, key: KeyEvent) -> Result<()> {
             }
         }
         KeyCode::Char('q') if ctrl => {
-            if let Some(running) = &app.running {
-                running.cancel.cancel();
+            for tab in &app.tabs {
+                if let Some(running) = &tab.running {
+                    running.cancel.cancel();
+                }
             }
             app.should_quit = true;
         }
@@ -905,9 +1041,6 @@ fn handle_key(app: &mut App, key: KeyEvent) -> Result<()> {
         KeyCode::Esc => {
             if app.pointer.range.is_some() {
                 app.pointer.range = None;
-            } else if let Some(running) = &app.running {
-                running.cancel.cancel();
-                app.notice("cancelling turn…");
             } else if !app.composer.pieces.is_empty() || !app.composer.attachments.is_empty() {
                 app.clear_composer();
             }
@@ -960,6 +1093,13 @@ fn handle_overlay_key(app: &mut App, key: KeyEvent, ctrl: bool, alt: bool) {
     }
     if (ctrl && matches!(key.code, KeyCode::Char('c'))) || matches!(key.code, KeyCode::Esc) {
         app.close_overlays();
+        return;
+    }
+    let jobs_overlay = app.jobs_overlay.is_some();
+    if jobs_overlay
+        && (matches!(key.code, KeyCode::Delete) || (ctrl && matches!(key.code, KeyCode::Char('d'))))
+    {
+        app.cancel_selected_job();
         return;
     }
     let Some(overlay) = app.active_overlay_mut() else {
@@ -1015,19 +1155,6 @@ fn confirm_picker(app: &mut App) {
     if matches!(kind, PickerKind::Context) {
         return;
     }
-    if kind == PickerKind::Queue {
-        if let Some(item) = picker.selected_item()
-            && let Ok(index) = item.value.parse::<usize>()
-            && let Some(draft) = remove_followup_at(app, index)
-        {
-            app.set_composer_draft(&draft.text, draft.images);
-            app.notice(format!(
-                "editing queued message #{} in composer (Ctrl+Enter steers now)",
-                index + 1
-            ));
-        }
-        return;
-    }
     if let Some(item) = picker.selected_item() {
         let value = item.value.clone();
         let label = item.label.clone();
@@ -1039,38 +1166,6 @@ fn confirm_picker(app: &mut App) {
             }
             Err(error) => app.notice(format!("{error} ({label})")),
         }
-    }
-}
-
-fn queue_move(app: &mut App, delta: isize) {
-    let Some(index) = app
-        .picker
-        .as_ref()
-        .and_then(|picker| picker.selected_item())
-        .and_then(|item| item.value.parse::<usize>().ok())
-    else {
-        return;
-    };
-    let query = app
-        .picker
-        .as_ref()
-        .map(|picker| picker.query.clone())
-        .unwrap_or_default();
-    let moved_id = app
-        .followups
-        .get(index.min(app.followups.len().saturating_sub(1)))
-        .map(|queued| queued.id);
-    let target = app.move_followup(index, delta);
-    if let (Some(id), Some(queue)) = (
-        moved_id,
-        app.running
-            .as_ref()
-            .and_then(|running| running.queue.clone()),
-    ) {
-        queue.move_id(id, delta);
-    }
-    if let Err(error) = app.refresh_queue_picker(query, target) {
-        app.notice(error);
     }
 }
 
@@ -1097,36 +1192,6 @@ fn handle_picker_key(app: &mut App, key: KeyEvent, ctrl: bool, alt: bool) {
             app.pending_delete = None;
         }
         KeyCode::Enter if !ctrl && !alt => confirm_picker(app),
-        KeyCode::Enter if (ctrl || alt) && kind == Some(PickerKind::Queue) => {
-            let Some(index) = app
-                .picker
-                .as_ref()
-                .and_then(|picker| picker.selected_item())
-                .and_then(|item| item.value.parse::<usize>().ok())
-            else {
-                return;
-            };
-            if send_queued_as_steer(app, index) {
-                let query = app
-                    .picker
-                    .as_ref()
-                    .map(|picker| picker.query.clone())
-                    .unwrap_or_default();
-                let prefer = index.min(app.followups.len().saturating_sub(1));
-                if let Err(error) = app.refresh_queue_picker(query, prefer) {
-                    app.picker = None;
-                    app.notice(error);
-                }
-            } else {
-                app.notice("No running turn to steer");
-            }
-        }
-        KeyCode::Up if (alt || ctrl) && kind == Some(PickerKind::Queue) => {
-            queue_move(app, -1);
-        }
-        KeyCode::Down if (alt || ctrl) && kind == Some(PickerKind::Queue) => {
-            queue_move(app, 1);
-        }
         KeyCode::Char('a') if archive_key => {
             if kind != Some(PickerKind::Sessions) {
                 return;
@@ -1203,7 +1268,7 @@ fn handle_picker_key(app: &mut App, key: KeyEvent, ctrl: bool, alt: bool) {
                 if app.info.as_ref().is_some_and(|info| info.session_id == id) {
                     app.pending_delete = None;
                     app.notice(
-                        "Cannot delete the active session; switch with /new or /resume first",
+                        "Cannot delete the active session; switch with /new or /sessions first",
                     );
                     return;
                 }
@@ -1240,29 +1305,6 @@ fn handle_picker_key(app: &mut App, key: KeyEvent, ctrl: bool, alt: bool) {
                     app.notice(format!(
                         "Press Ctrl+D or Delete again to permanently delete {label}"
                     ));
-                }
-            }
-            Some(PickerKind::Queue) => {
-                let Some(index) = app
-                    .picker
-                    .as_ref()
-                    .and_then(|picker| picker.selected_item())
-                    .and_then(|item| item.value.parse::<usize>().ok())
-                else {
-                    return;
-                };
-                let query = app
-                    .picker
-                    .as_ref()
-                    .map(|picker| picker.query.clone())
-                    .unwrap_or_default();
-                app.pending_delete = None;
-                remove_followup_at(app, index);
-                let prefer = index.min(app.followups.len().saturating_sub(1));
-                if let Err(error) = app.refresh_queue_picker(query, prefer) {
-                    app.notice(error);
-                } else {
-                    app.notice(format!("removed queued message #{}", index + 1));
                 }
             }
             _ => {}
@@ -1349,9 +1391,7 @@ fn submit(app: &mut App) {
     }
     if app.running.is_some() {
         enqueue_followup(app, text, images);
-        app.notice(
-            "queued follow-up for the next tool call (Ctrl+Enter steers now; /queue manages)",
-        );
+        app.notice("queued follow-up for the next tool call (Ctrl+Enter steers now)");
     } else {
         start_turn(app, text, images);
     }
@@ -1457,11 +1497,13 @@ fn steer_composer_now(app: &mut App) {
 
 fn attach_image(app: &mut App, name: String, bytes: &[u8]) {
     match app.attach_image(name, bytes) {
-        Ok(()) => app.notice(format!(
-            "attached image {}/{} · Ctrl+V paste · Backspace removes",
-            app.composer.attachments.len(),
-            crate::core::images::MAX_IMAGES
-        )),
+        Ok(()) => {
+            let count = app.composer.attachments.len();
+            app.notice(format!(
+                "attached image {count}/{} · Ctrl+V paste · Backspace removes",
+                crate::core::images::MAX_IMAGES
+            ));
+        }
         Err(error) => app.notice(format!("image paste failed: {error}")),
     }
 }
@@ -1524,7 +1566,7 @@ fn paste_clipboard(app: &mut App) {
 
 fn require_idle(app: &mut App) -> bool {
     if app.running.is_some() {
-        app.notice("Wait for the current turn to finish (Esc/Ctrl+C cancels)");
+        app.notice("Wait for the current turn to finish (Esc twice or Ctrl+C cancels)");
         false
     } else if app.active.is_none() {
         app.notice("No active session");
@@ -1609,7 +1651,84 @@ mod tests {
     }
 
     #[test]
-    fn esc_cancels_running_turn_before_selection_and_slash_palette() {
+    fn modal_layers_capture_esc_before_cancelling_running_turn() {
+        use crate::tui::state::{
+            ListOverlay, OverlayItem, OverlayKind, Picker, PickerItem, PickerKind,
+        };
+
+        let make_app = || {
+            let (tx, _rx) = channel();
+            let mut app = App::new(
+                Home::at("/tmp/unused-dot-code-home"),
+                Config::default(),
+                Vec::new(),
+                tx,
+                PathBuf::from("/tmp"),
+            );
+            let cancel = CancelToken::new();
+            app.running = Some(RunningState {
+                cancel: cancel.clone(),
+                steer: None,
+                queue: None,
+                started: Instant::now(),
+                _join: thread::spawn(|| {}),
+            });
+            (app, cancel)
+        };
+
+        // Picker: Esc closes the picker, the running turn keeps going.
+        let (mut app, cancel) = make_app();
+        app.picker = Some(Picker::new(
+            PickerKind::Model,
+            vec![PickerItem {
+                value: "m".into(),
+                label: "m".into(),
+                detail: "d".into(),
+            }],
+            None,
+        ));
+        handle_key(&mut app, KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE)).unwrap();
+        assert!(app.picker.is_none());
+        assert!(!cancel.is_cancelled(), "picker must swallow Esc first");
+
+        // Overlay: Esc closes the overlay only.
+        let (mut app, cancel) = make_app();
+        app.peers_overlay = Some(ListOverlay::new(
+            OverlayKind::Peers,
+            vec![OverlayItem {
+                section: "Peers",
+                label: "peer".into(),
+                detail: "detail".into(),
+                badge: String::new(),
+                summary: String::new(),
+                timestamp_ms: None,
+                peer_online: None,
+            }],
+        ));
+        handle_key(&mut app, KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE)).unwrap();
+        assert!(app.active_overlay().is_none());
+        assert!(!cancel.is_cancelled(), "overlay must swallow Esc first");
+
+        // Search bar: Esc closes search only.
+        let (mut app, cancel) = make_app();
+        app.search_open("needle");
+        handle_key(&mut app, KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE)).unwrap();
+        assert!(app.search.is_none());
+        assert!(!cancel.is_cancelled(), "search must swallow Esc first");
+
+        // Slash palette: Esc clears the palette/composer only.
+        let (mut app, cancel) = make_app();
+        app.insert_str("/");
+        handle_key(&mut app, KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE)).unwrap();
+        assert_eq!(app.composer_text(), "");
+        assert!(
+            !cancel.is_cancelled(),
+            "slash palette must swallow Esc first"
+        );
+    }
+
+    #[test]
+    fn esc_cancel_needs_double_press_while_running() {
         let (tx, _rx) = channel();
         let mut app = App::new(
             Home::at("/tmp/unused-dot-code-home"),
@@ -1630,10 +1749,54 @@ mod tests {
             anchor: (0, 0),
             cursor: (4, 0),
         });
-        app.insert_str("/");
+        // First Esc only clears the selection and arms the confirmation.
+        handle_key(&mut app, KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE)).unwrap();
+        assert!(!cancel.is_cancelled());
+        assert!(app.pointer.range.is_none());
+        assert!(app.esc_cancel_at.is_some());
+        assert!(
+            app.notices
+                .last()
+                .is_some_and(|notice| notice.contains("Press Esc again")),
+            "{:?}",
+            app.notices.last()
+        );
+        // Second Esc within 2s cancels.
         handle_key(&mut app, KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE)).unwrap();
         assert!(cancel.is_cancelled());
-        assert!(app.pointer.range.is_none());
+
+        // An intervening key disarms the confirmation.
+        let cancel = CancelToken::new();
+        app.running = Some(RunningState {
+            cancel: cancel.clone(),
+            steer: None,
+            queue: None,
+            started: Instant::now(),
+            _join: thread::spawn(|| {}),
+        });
+        handle_key(&mut app, KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE)).unwrap();
+        assert!(app.esc_cancel_at.is_some());
+        handle_key(
+            &mut app,
+            KeyEvent::new(KeyCode::Char('x'), KeyModifiers::NONE),
+        )
+        .unwrap();
+        assert!(app.esc_cancel_at.is_none());
+        handle_key(&mut app, KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE)).unwrap();
+        assert!(!cancel.is_cancelled(), "disarmed Esc must not cancel");
+
+        // Stale confirmation (> 2s) re-arms instead of cancelling.
+        app.esc_cancel_at = Some(Instant::now() - Duration::from_secs(3));
+        handle_key(&mut app, KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE)).unwrap();
+        assert!(!cancel.is_cancelled());
+
+        // Ctrl+C still cancels immediately.
+        handle_key(
+            &mut app,
+            KeyEvent::new(KeyCode::Char('c'), KeyModifiers::CONTROL),
+        )
+        .unwrap();
+        assert!(cancel.is_cancelled());
     }
 
     #[test]
@@ -1861,5 +2024,75 @@ mod tests {
         assert!(kitty_graphics_hint("", "xterm-256color", true));
         assert!(!kitty_graphics_hint("", "xterm-256color", false));
         assert!(!kitty_graphics_hint("wezterm", "xterm-256color", false));
+    }
+    #[test]
+    fn agent_events_route_to_their_session_tab_and_mark_attention() {
+        use crate::core::agent::AgentEvent;
+        use crate::core::code_mode::CodeModeRuntime;
+        use crate::host::{Config, Home, Session};
+        use crate::tui::state::{App, Handle, Item};
+        use std::collections::BTreeMap;
+        use std::sync::mpsc::channel;
+
+        let temp = tempfile::tempdir().unwrap();
+        let home = Home::at(temp.path().join("home"));
+        let make = |title: &str| -> (String, Handle) {
+            let session =
+                Session::create(&home, temp.path(), Some(title), Some("bash"), None).unwrap();
+            let id = session.meta.id.clone();
+            let runtime = CodeModeRuntime::new(temp.path(), &session.dir, BTreeMap::new()).unwrap();
+            let peer = session.open_peer(&home).unwrap();
+            (
+                id,
+                Handle {
+                    session,
+                    runtime,
+                    peer,
+                },
+            )
+        };
+        let (tx, _rx) = channel();
+        let mut app = App::new(
+            home.clone(),
+            Config::default(),
+            Vec::new(),
+            tx,
+            temp.path().to_path_buf(),
+        );
+        let (id1, h1) = make("first");
+        let (_id2, h2) = make("second");
+        app.open_session_tab(h1, true).unwrap();
+        app.open_session_tab(h2, true).unwrap();
+        assert_eq!(app.active_tab, 1);
+        handle_message(
+            &mut app,
+            TuiMessage::Agent {
+                session_id: id1.clone(),
+                event: AgentEvent::TurnStarted { started_at_ms: 0 },
+            },
+        );
+        handle_message(
+            &mut app,
+            TuiMessage::Agent {
+                session_id: id1.clone(),
+                event: AgentEvent::TextDelta {
+                    delta: "background".into(),
+                },
+            },
+        );
+        assert!(app.tabs[0].attention, "background tab should be flagged");
+        assert!(
+            app.tabs[0]
+                .items
+                .iter()
+                .any(|item| matches!(item, Item::Turn(_)))
+        );
+        assert!(
+            app.tabs[1].items.is_empty(),
+            "active tab transcript must stay untouched"
+        );
+        assert_eq!(app.active_tab, 1, "routing must not switch tabs");
+        assert!(app.switch_tab(0));
+        assert!(!app.tabs[0].attention, "switching clears attention");
     }
 }

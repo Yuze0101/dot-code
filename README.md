@@ -50,7 +50,7 @@ dot-code acp                   # ACP v1 stdio server
 
 | Mode | Runtime | Notes |
 |---|---|---|
-| `bash` | system Bash, plus bundled **niubash** (`niu`) when present | fresh shell per call; syntax diagnostics; `rg` fallback via `dot-code rg` |
+| `bash` | system Bash, plus bundled **niubash** (`niu`) when present | fresh shell per call; syntax diagnostics; `rg` fallback via `dot-code rg`; managed jobs via the `job` helper |
 | `javascript` | embedded **V8** + `oxc` | persistent notebook, bindings, `stack`/`pop`, diagnostics, managed jobs; no TypeScript |
 | `sql` | embedded **DuckDB** | persistent in-memory database, 512 MB cap, no disk spill, table previews; no `pop` |
 
@@ -68,7 +68,8 @@ transcript.json   editable working transcript — the source of truth
 last_good.json    last provider-accepted transcript (rollback)
 pending.json      crash checkpoint
 journal.jsonl     append-only audit events
-outputs/          full cell outputs and job logs
+outputs/          full cell outputs
+jobs/             managed job records, events and job logs
 outbox.md         plan source of truth for peers
 metrics/          per-turn harness telemetry (turns.jsonl)
 edits.json        declared-edit summaries/diffs for TUI history
@@ -103,10 +104,34 @@ session is notified; after-the-fact overlaps are reported too. Worker cells get
 ## TUI
 
 `dot-code` (or `dot-code tui [--session ID] [--cwd PATH] [--tool auto] [--model ID]`) opens the
-Claude-Code-style TUI: collapsible turns/activities/diffs, streaming Markdown, a composer slab,
+Claude-Code-style TUI. Open sessions are kept as tabs in one process: `/sessions` (aliases
+`/resume` and `/ls`; `/sessions <id|prefix>` switches/resumes directly) or `/new` switch/open tabs
+without interrupting a running turn in another tab (run turns concurrently; each tab keeps its own
+transcript, composer draft, worker runtime, jobs and peer session). `/sessions` annotates open
+sessions with live status (`tab N ● running / ✓ new / open`) and switches to the selected one.
+
+TUI features: collapsible turns/activities/diffs, streaming Markdown, a composer slab,
 the `/` command palette, overlays (`/model` F2, `/effort` F3, `/tool` F4, `/context`,
-`/peers`, `/stats`, `/queue`, `/sessions`, `/resume`, `/help`), mouse selection auto-copy,
-inline images and a Braille `dot code` welcome wordmark.
+`/peers`, `/jobs`, `/stats`, `/sessions`, `/help`), mouse selection auto-copy,
+inline images and a Braille `dot code` welcome wordmark. While a turn runs it defaults to a
+compact live block: breathing circle + `Working for …`, task description (running instruction
+description), colored file-change counts and work counters; below it only the latest instruction
+is shown wrapped to at most five dim rows (edits keep diff colors), followed by the latest two
+wrapped lines of thinking (same style/color as the expanded reasoning block, continuously updated).
+In collapsed mode the streaming/final model body is shown on the bottom thinking status row before
+the token count instead of in the transcript body; expanded mode renders it below the detailed
+work trace. Click any row to expand the detailed work trace; the expanded running view ends with a
+clickable `− collapse` row (Ctrl+O also toggles it). When finished it collapses to `▸ Worked for … · calls ·
+N files changed +A -R` with the final answer below.
+
+Above the composer, a running turn shows a background-free thinking row without elapsed time
+(in collapsed mode it carries the current model body before `↓ tokens · tok/s`; the collapsed
+thinking preview lives in the compact transcript block), and whenever managed jobs exist a
+background-free jobs strip sits
+between that row and the composer: `● j0004 · session · pnpm dev · 32s` rows (click to open
+`/jobs` preselected, `Delete` cancels running jobs there); finished jobs fade as short-lived
+toasts in the strip, and an idle session also gets a 4s footer notice. `/jobs` detail tails show
+a scrollbar when they overflow.
 
 Typing while a turn is running queues a follow-up: it is shown above the composer (with the
 actual queued text and shortcuts), then injected before the next tool call (skipping tool calls
@@ -118,19 +143,27 @@ supported): with queued follow-ups it sends the next one immediately, and with d
 the draft. If a terminal maps Ctrl+Enter to plain Enter, pressing Enter on an empty composer with
 queued messages also steers the next one. Steers interrupt the in-flight model response or tool call at
 once, append the message to `transcript.json` as a user message, and continue the turn (or start
-the next turn if the current one already ended). `↑/↓` on an empty composer recalls input
-history. `/queue` manages queued follow-ups (Enter edits, Alt+↑↓ reorders, Ctrl+Enter steers the
-selected one now).
+the next turn if the current one already ended). Mid-turn user messages (steers and queued
+follow-ups delivered before the next step) finalize the unfinished live block as a collapsed
+`▸ Worked for …` block, show the user message in the transcript, and start a fresh compact
+`● Working for …` block below it; both blocks keep the usual click/`Ctrl+O` expand-collapse
+behavior. `↑/↓` on an empty composer recalls input
+history. Attached images render as a wrapping thumbnail strip above the composer input box (no
+inline `[ImageN]` tokens); sent messages show thumbnails without `[1]` captions.
 
 On TUI startup dot-code checks GitHub releases in the background (cached for 24h, failures
 cached for 1h) and shows an `↑ vX update` indicator plus a one-time notice when a newer version
 is available. Disable it with `"check_updates": false` in `~/.dot-code/config.json` or
 `DOT_CODE_NO_UPDATE_CHECK=1`.
 
-Slash commands: `/help`, `/new`, `/sessions`, `/resume`, `/rename`, `/rm`, `/archive`,
-`/unarchive`, `/model`, `/effort`, `/tool`, `/window <size|off>`, `/run <tool> <code>`, `/context`, `/clear`,
-`/drop [title]`, `/restore`, `/stats [text]`, `/find <text>`, `/queue`, `/peers`, `/swarm <task>`,
-`/say <id> <text>`, `/refresh`, `/quit`.
+Slash commands: `/help` (`/?`), `/sessions [id|prefix]` (aliases `/resume`, `/ls`; no arg opens the
+session manager, Ctrl+A toggles archive/unarchive), `/new [title]`, `/rename <title>`,
+`/rm [id|prefix]` (alias `/delete`), `/drop [title]`, `/model [id]`, `/effort [level]`,
+`/tool [mode]`, `/window <size|off>`, `/run <tool> <code>`, `/context`, `/clear`, `/restore`,
+`/stats [text]`, `/find <text>` (alias `/search`), `/peers`, `/swarm <task>`, `/jobs`,
+`/refresh` (alias `/reload`), `/quit` (aliases `/exit`, `/q`).
+`/help` is generated from the command table; the palette ranks name/alias prefix matches first,
+accepts aliases, and an unknown slash command suggests the nearest command instead of reaching the model.
 
 Swarm/shared-field mode is always on: every session joins the worktree field in the same
 checkout. `/swarm <task>` submits a task with swarm guidance; the model assesses difficulty and

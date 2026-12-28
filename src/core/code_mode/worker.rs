@@ -2,12 +2,11 @@
 use super::manifest::Manifest;
 use crate::core::cancel::CancelToken;
 use crate::protocol::{
-    Action, Capabilities, Diagnostic, Host, Reply, Request, TablePreview, VERSION, Worker,
+    Action, Capabilities, Diagnostic, Host, JobLifetime, TablePreview, VERSION, Worker,
 };
 use anyhow::{Result, bail, ensure};
 use serde::Deserialize;
 use std::borrow::Cow;
-use std::collections::HashMap;
 use std::fs::File;
 use std::io::{Read as _, Write as _};
 use std::path::{Path, PathBuf};
@@ -21,7 +20,6 @@ const PROMPT_TIMEOUT: Duration = Duration::from_secs(10);
 const CHECK_TIMEOUT: Duration = Duration::from_secs(3);
 const CANCEL_POLL_INTERVAL: Duration = Duration::from_millis(25);
 const MAX_CAPTURE: usize = 4 * 1024 * 1024;
-const MAX_JOBS: usize = 8;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum CellAction {
@@ -501,8 +499,7 @@ impl WorkerProcess {
         output: &Path,
         table_path: Option<&Path>,
         timeout: Duration,
-        jobs: &mut JobManager,
-        workspace: &Path,
+        jobs: &mut super::jobs::JobHandle,
         cancel: &CancelToken,
     ) -> Result<CompletedData, WorkerError> {
         if cancel.is_cancelled() {
@@ -545,9 +542,9 @@ impl WorkerProcess {
                     });
                 }
                 Worker::Job { request } => {
-                    let reply = jobs.handle(request, workspace, Some(deadline), Some(cancel));
+                    let reply = jobs.handle(request, Some(cancel));
                     if cancel.is_cancelled() {
-                        jobs.cancel_all();
+                        jobs.cancel_scope(JobLifetime::Turn);
                         self.kill();
                         return Err(WorkerError::Cancelled(format!(
                             "{} worker cancelled",
@@ -664,208 +661,6 @@ pub fn read_bounded(path: &Path) -> String {
         clean.push_str("\n[output truncated; full output is in the file]");
     }
     clean
-}
-
-struct ManagedJob {
-    child: Child,
-    output_path: PathBuf,
-    deadline: Instant,
-    result: Option<(i32, String)>,
-}
-
-impl ManagedJob {
-    /// Returns true once the job is finished and its result is available.
-    fn poll(&mut self, kill_tree: bool) -> bool {
-        if self.result.is_some() {
-            return true;
-        }
-        match self.child.try_wait() {
-            Ok(Some(status)) => {
-                let code = status.code().unwrap_or(-1);
-                let output = read_bounded(&self.output_path);
-                self.result = Some((code, output));
-                true
-            }
-            Ok(None) if Instant::now() >= self.deadline => {
-                kill_child(&mut self.child, kill_tree, true);
-                let output = read_bounded(&self.output_path);
-                self.result = Some((124, format!("Job timed out.\n{output}")));
-                true
-            }
-            Ok(None) => false,
-            Err(error) => {
-                kill_child(&mut self.child, kill_tree, false);
-                self.result = Some((-1, format!("Cannot inspect job: {error}")));
-                true
-            }
-        }
-    }
-}
-
-fn kill_child(child: &mut Child, kill_tree: bool, already_reaped: bool) {
-    #[cfg(unix)]
-    if kill_tree {
-        // SAFETY: the child was spawned as its own process group leader.
-        unsafe {
-            libc::kill(-(child.id() as i32), libc::SIGKILL);
-        }
-    }
-    if !already_reaped {
-        let _ = child.kill();
-        let _ = child.wait();
-    }
-}
-
-/// Tracks managed jobs requested by workers during a cell.
-pub struct JobManager {
-    next_id: u64,
-    jobs: HashMap<u64, ManagedJob>,
-    dir: PathBuf,
-}
-
-impl JobManager {
-    pub fn new(dir: PathBuf) -> Self {
-        let _ = std::fs::create_dir_all(&dir);
-        Self {
-            next_id: 1,
-            jobs: HashMap::new(),
-            dir,
-        }
-    }
-
-    pub fn handle(
-        &mut self,
-        request: Request,
-        workspace: &Path,
-        _cell_deadline: Option<Instant>,
-        cancel: Option<&CancelToken>,
-    ) -> Reply {
-        if cancel.is_some_and(CancelToken::is_cancelled) {
-            return Reply::Error {
-                error: "cancelled".to_string(),
-            };
-        }
-        match request {
-            Request::Spawn {
-                program,
-                args,
-                timeout_s,
-            } => {
-                if self.jobs.len() >= MAX_JOBS {
-                    return Reply::Error {
-                        error: "Too many outstanding jobs".to_string(),
-                    };
-                }
-                let id = self.next_id;
-                self.next_id += 1;
-                let output_path = self.dir.join(format!("job-{id}.out"));
-                let output = match File::create(&output_path) {
-                    Ok(file) => file,
-                    Err(error) => {
-                        return Reply::Error {
-                            error: format!("Cannot create job output: {error}"),
-                        };
-                    }
-                };
-                let Ok(stdout_file) = output.try_clone() else {
-                    return Reply::Error {
-                        error: "Cannot clone job output handle".to_string(),
-                    };
-                };
-                let mut command = Command::new(&program);
-                command
-                    .args(&args)
-                    .current_dir(workspace)
-                    .stdin(Stdio::null())
-                    .stdout(Stdio::from(stdout_file))
-                    .stderr(Stdio::from(output));
-                #[cfg(unix)]
-                {
-                    use std::os::unix::process::CommandExt as _;
-                    command.process_group(0);
-                }
-                match command.spawn() {
-                    Ok(child) => {
-                        self.jobs.insert(
-                            id,
-                            ManagedJob {
-                                child,
-                                output_path,
-                                deadline: Instant::now()
-                                    + Duration::from_secs(timeout_s.clamp(1, 86_400)),
-                                result: None,
-                            },
-                        );
-                        Reply::Spawned(id)
-                    }
-                    Err(error) => Reply::Error {
-                        error: format!("Cannot start {program}: {error}"),
-                    },
-                }
-            }
-            Request::Poll { id } => match self.jobs.get_mut(&id) {
-                Some(job) => Reply::Finished(job.poll(true)),
-                None => Reply::Error {
-                    error: "Unknown job".to_string(),
-                },
-            },
-            Request::Await { id } => {
-                loop {
-                    if cancel.is_some_and(CancelToken::is_cancelled) {
-                        if let Some(mut job) = self.jobs.remove(&id)
-                            && job.result.is_none()
-                        {
-                            kill_child(&mut job.child, true, false);
-                        }
-                        return Reply::Error {
-                            error: "cancelled".to_string(),
-                        };
-                    }
-                    let Some(job) = self.jobs.get_mut(&id) else {
-                        return Reply::Error {
-                            error: "Unknown job".to_string(),
-                        };
-                    };
-                    if job.poll(true) {
-                        break;
-                    }
-                    thread::sleep(Duration::from_millis(10));
-                }
-                match self.jobs.remove(&id).and_then(|job| job.result) {
-                    Some((code, output)) => Reply::Collected { code, output },
-                    None => Reply::Error {
-                        error: "Job produced no result".to_string(),
-                    },
-                }
-            }
-            Request::Cancel { id } => {
-                if let Some(mut job) = self.jobs.remove(&id) {
-                    if job.result.is_none() {
-                        kill_child(&mut job.child, true, false);
-                    }
-                    Reply::Cancelled
-                } else {
-                    Reply::Error {
-                        error: "Unknown job".to_string(),
-                    }
-                }
-            }
-        }
-    }
-
-    pub fn cancel_all(&mut self) {
-        for (_, mut job) in self.jobs.drain() {
-            if job.result.is_none() {
-                kill_child(&mut job.child, true, false);
-            }
-        }
-    }
-}
-
-impl Drop for JobManager {
-    fn drop(&mut self) {
-        self.cancel_all();
-    }
 }
 
 #[cfg(test)]
