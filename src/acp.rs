@@ -1,9 +1,9 @@
 //! Lean Agent Client Protocol v1 stdio server.
+use crate::app;
 use crate::core::agent::{AgentEvent, TurnOutcome};
 use crate::core::cancel::CancelToken;
-use crate::core::code_mode::CodeModeRuntime;
 use crate::host::{Config, Home, Session, SessionMeta};
-use crate::peering::PeerSession;
+use crate::runtime::Handle;
 use anyhow::Result;
 use serde_json::{Value, json};
 use std::collections::{HashMap, HashSet};
@@ -25,19 +25,13 @@ pub struct AcpDefaults {
     pub extra_dirs: Vec<PathBuf>,
 }
 
-struct Entry {
-    session: Session,
-    runtime: CodeModeRuntime,
-    peer: PeerSession,
-}
-
 enum Event {
     Input(Option<Value>),
     Done {
         id: Value,
         reply: Result<Value, (i64, String)>,
         session_id: String,
-        entry: Option<Entry>,
+        entry: Option<Handle>,
     },
 }
 
@@ -102,7 +96,7 @@ pub fn serve(home: Home, config: Config, defaults: AcpDefaults) -> Result<()> {
         }
     });
 
-    let mut sessions: HashMap<String, Entry> = HashMap::new();
+    let mut sessions: HashMap<String, Handle> = HashMap::new();
     let mut busy: HashMap<String, CancelToken> = HashMap::new();
     let mut pending_close: HashSet<String> = HashSet::new();
     let mut initialized = false;
@@ -230,11 +224,9 @@ pub fn serve(home: Home, config: Config, defaults: AcpDefaults) -> Result<()> {
                                 output.reply(&id, Err((1001, "Session busy".to_string())));
                             } else {
                                 sessions.remove(session_id);
-                                match Session::remove(&home, session_id) {
+                                match app::session::remove(&home, session_id) {
                                     Ok(()) => output.reply(&id, Ok(json!({}))),
-                                    Err(error) => {
-                                        output.reply(&id, Err((-32603, error.to_string())))
-                                    }
+                                    Err(error) => output.reply(&id, Err((-32603, error))),
                                 }
                             }
                         } else {
@@ -275,19 +267,15 @@ pub fn serve(home: Home, config: Config, defaults: AcpDefaults) -> Result<()> {
                         let config = config.clone();
                         let sid = session_id.clone();
                         thread::spawn(move || {
-                            let Entry {
-                                mut session,
-                                mut runtime,
-                                mut peer,
-                            } = entry;
-                            let model_override = session.meta.model.clone();
+                            let mut handle = entry;
+                            let model_override = handle.session.meta.model.clone();
                             let mut emit = |event: AgentEvent| {
                                 acp_update(&output_for_thread, &sid, event);
                             };
-                            let result = session.run_turn(
+                            let result = handle.session.run_turn(
                                 &home,
-                                &mut runtime,
-                                Some(&mut peer),
+                                &mut handle.runtime,
+                                Some(&mut handle.peer),
                                 &config,
                                 model_override.as_deref(),
                                 &text,
@@ -307,11 +295,7 @@ pub fn serve(home: Home, config: Config, defaults: AcpDefaults) -> Result<()> {
                                 id,
                                 reply,
                                 session_id: sid,
-                                entry: Some(Entry {
-                                    session,
-                                    runtime,
-                                    peer,
-                                }),
+                                entry: Some(handle),
                             });
                         });
                     }
@@ -371,7 +355,7 @@ fn handle_new(
     config: &Config,
     defaults: &AcpDefaults,
     params: &Value,
-) -> Result<(String, Entry, Value), (i64, String)> {
+) -> Result<(String, Handle, Value), (i64, String)> {
     let cwd = params
         .get("cwd")
         .and_then(Value::as_str)
@@ -385,39 +369,23 @@ fn handle_new(
         .as_deref()
         .or(config.tool.as_deref())
         .unwrap_or("auto");
-    let mut session = Session::create(home, cwd, None, Some(tool), defaults.model.as_deref())
-        .map_err(|error| (-32603, error.to_string()))?;
-    if defaults.name.is_some() || defaults.role.is_some() {
-        session
-            .set_identity(defaults.name.as_deref(), defaults.role.as_deref())
-            .map_err(|error| (-32603, error.to_string()))?;
-    }
     let effort = defaults
         .effort
         .as_deref()
         .or(config.reasoning_effort.as_deref());
-    if effort.is_some() {
-        session
-            .set_reasoning_effort(effort)
-            .map_err(|error| (-32603, error.to_string()))?;
-    }
-    let runtime = session
-        .runtime(&defaults.extra_dirs)
-        .map_err(|error| (-32603, error.to_string()))?;
-    let peer = session
-        .open_peer(home)
-        .map_err(|error| (-32603, error.to_string()))?;
-    let options = config_options(config, &session.meta);
-    let id = session.meta.id.clone();
-    Ok((
-        id,
-        Entry {
-            session,
-            runtime,
-            peer,
-        },
-        options,
-    ))
+    let spec = app::session::SessionSpec {
+        tool: Some(tool),
+        model: defaults.model.as_deref(),
+        effort,
+        name: defaults.name.as_deref(),
+        role: defaults.role.as_deref(),
+        ..Default::default()
+    };
+    let handle = app::session::create_configured(home, cwd, &defaults.extra_dirs, &spec)
+        .map_err(|error| (-32603, error))?;
+    let options = config_options(config, &handle.session.meta);
+    let id = handle.session.meta.id.clone();
+    Ok((id, handle, options))
 }
 
 fn handle_load(
@@ -425,34 +393,22 @@ fn handle_load(
     config: &Config,
     defaults: &AcpDefaults,
     params: &Value,
-) -> Result<(String, Entry, Value), (i64, String)> {
+) -> Result<(String, Handle, Value), (i64, String)> {
     let session_id = params
         .get("sessionId")
         .and_then(Value::as_str)
         .ok_or_else(|| (-32602, "Expected sessionId".to_string()))?;
-    let session = Session::open(home, session_id).map_err(|error| (-32002, error.to_string()))?;
-    let runtime = session
-        .runtime(&defaults.extra_dirs)
-        .map_err(|error| (-32603, error.to_string()))?;
-    let peer = session
-        .open_peer(home)
-        .map_err(|error| (-32603, error.to_string()))?;
-    let options = config_options(config, &session.meta);
-    let id = session.meta.id.clone();
-    Ok((
-        id,
-        Entry {
-            session,
-            runtime,
-            peer,
-        },
-        options,
-    ))
+    let session = app::session::open(home, session_id).map_err(|error| (-32002, error))?;
+    let handle = app::session::build_handle(home, &defaults.extra_dirs, session)
+        .map_err(|error| (-32603, error))?;
+    let options = config_options(config, &handle.session.meta);
+    let id = handle.session.meta.id.clone();
+    Ok((id, handle, options))
 }
 
 fn handle_list(home: &Home, params: &Value) -> Value {
     let cwd_filter = params.get("cwd").and_then(Value::as_str);
-    let sessions = Session::list(home).unwrap_or_default();
+    let sessions = app::session::list(home);
     let filtered: Vec<SessionMeta> = sessions
         .into_iter()
         .filter(|meta| {
@@ -493,7 +449,7 @@ fn handle_list(home: &Home, params: &Value) -> Value {
 
 fn handle_set_title(
     home: &Home,
-    sessions: &mut HashMap<String, Entry>,
+    sessions: &mut HashMap<String, Handle>,
     params: &Value,
 ) -> Result<String, (i64, String)> {
     let session_id = params
@@ -511,17 +467,11 @@ fn handle_set_title(
         })
         .ok_or_else(|| (-32602, "Invalid title".to_string()))?
         .to_string();
-    if let Some(entry) = sessions.get_mut(session_id) {
-        entry
-            .session
-            .set_title(&title)
-            .map_err(|error| (-32603, error.to_string()))?;
+    if let Some(handle) = sessions.get_mut(session_id) {
+        app::session::rename(&mut handle.session, &title).map_err(|error| (-32603, error))?;
     } else {
-        let mut session =
-            Session::open(home, session_id).map_err(|error| (-32002, error.to_string()))?;
-        session
-            .set_title(&title)
-            .map_err(|error| (-32603, error.to_string()))?;
+        let mut session = app::session::open(home, session_id).map_err(|error| (-32002, error))?;
+        app::session::rename(&mut session, &title).map_err(|error| (-32603, error))?;
     }
     Ok(title)
 }
@@ -537,7 +487,7 @@ fn config_options(config: &Config, meta: &SessionMeta) -> Value {
         .clone()
         .or_else(|| config.reasoning_effort.clone())
         .unwrap_or_else(|| "auto".to_string());
-    let models = crate::host::provider::list_models(config)
+    let models = app::models::list_models(config)
         .map(|models| models.into_iter().map(|model| model.id).collect::<Vec<_>>())
         .unwrap_or_default();
     let mut model_values = models;
@@ -568,7 +518,7 @@ fn config_options(config: &Config, meta: &SessionMeta) -> Value {
 fn handle_set_config(
     home: &Home,
     config: &Config,
-    sessions: &mut HashMap<String, Entry>,
+    sessions: &mut HashMap<String, Handle>,
     params: &Value,
 ) -> Result<Value, (i64, String)> {
     let session_id = params
@@ -589,41 +539,13 @@ fn handle_set_config(
         _ => return Err((-32602, "Expected config value".to_string())),
     };
     let apply = |session: &mut Session| -> Result<(), String> {
-        match config_id {
-            "model" => {
-                let models = crate::host::provider::list_models(config)?;
-                if !models.iter().any(|model| model.id == value)
-                    && session.meta.model.as_deref() != Some(&value)
-                {
-                    return Err(format!("Unknown model {value}"));
-                }
-                session
-                    .set_model(Some(&value))
-                    .map_err(|error| error.to_string())
-            }
-            "effort" => {
-                let allowed = ["auto", "low", "medium", "high", "xhigh", "max", "ultra"];
-                if !allowed.contains(&value.as_str()) {
-                    return Err(format!("Unsupported effort {value}"));
-                }
-                let effort = if value == "auto" {
-                    None
-                } else {
-                    Some(value.as_str())
-                };
-                session
-                    .set_reasoning_effort(effort)
-                    .map_err(|error| error.to_string())
-            }
-            _ => Err(format!("Unknown config option {config_id}")),
-        }
+        app::session::set_config_option(session, config, config_id, &value)
     };
-    let meta = if let Some(entry) = sessions.get_mut(session_id) {
-        apply(&mut entry.session).map_err(|message| (-32602, message))?;
-        entry.session.meta.clone()
+    let meta = if let Some(handle) = sessions.get_mut(session_id) {
+        apply(&mut handle.session).map_err(|message| (-32602, message))?;
+        handle.session.meta.clone()
     } else {
-        let mut session =
-            Session::open(home, session_id).map_err(|error| (-32002, error.to_string()))?;
+        let mut session = app::session::open(home, session_id).map_err(|error| (-32002, error))?;
         apply(&mut session).map_err(|message| (-32602, message))?;
         session.meta.clone()
     };

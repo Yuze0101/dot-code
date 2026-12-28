@@ -258,3 +258,37 @@ fn tui_production_code_goes_through_app_services_for_business_operations() {
         "TUI production code must call app services instead of session/config/disk directly",
     );
 }
+
+#[test]
+fn cli_and_acp_adapters_go_through_app_services() {
+    let files: Vec<(String, String)> = ["src/cli/mod.rs", "src/acp.rs"]
+        .into_iter()
+        .map(|rel| (rel.to_string(), production_source(&root().join(rel))))
+        .collect();
+    assert_no_needles(
+        &files,
+        &[
+            "Session::create",
+            "Session::open",
+            "Session::list",
+            "Session::remove",
+            "Session::set_archived",
+            "Config::save",
+            ".session.set_model(",
+            ".session.set_reasoning_effort(",
+            ".session.set_tool(",
+            ".session.set_archived(",
+            ".session.set_title(",
+            ".session.set_identity(",
+            ".session.set_context_window_override(",
+            ".session.runtime(",
+            ".session.open_peer(",
+            ".store.load(",
+            ".store.save(",
+            ".store.restore_last_good(",
+            ".store.clear_pending(",
+            "std::fs::",
+        ],
+        "ACP/CLI adapters must call app session/stats services instead of session/config/disk directly",
+    );
+}

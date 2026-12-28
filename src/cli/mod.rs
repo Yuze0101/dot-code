@@ -4,11 +4,11 @@ mod rg;
 mod web;
 
 use crate::acp::{AcpDefaults, serve};
+use crate::app;
 use crate::core::agent::{AgentEvent, TurnOutcome};
 use crate::core::cancel::CancelToken;
 use crate::core::code_mode::worker::WorkerProcess;
-use crate::core::metrics::{aggregate, read_session_metrics};
-use crate::host::{Config, Home, Session, SessionMeta};
+use crate::host::{Config, Home, SessionMeta};
 use crate::present::format_visual_summary;
 #[cfg(feature = "tui")]
 use crate::tui::TuiOptions;
@@ -285,34 +285,42 @@ fn run_exec(home: Home, config: Config, args: ExecArgs) -> Result<i32> {
         bail!("No prompt provided; usage: dot-code exec \"your task\"");
     }
     let cwd = args.cwd.clone().unwrap_or(std::env::current_dir()?);
-    let mut session = match &args.session {
+    let mut handle = match &args.session {
         Some(id) => {
             let full = resolve_session_id(&home, id)?;
-            let mut session = Session::open(&home, &full)?;
-            if let Some(tool) = &args.tool {
-                session.set_tool(tool)?;
-            }
-            if let Some(model) = &args.model {
-                session.set_model(Some(model))?;
-            }
-            session
+            let mut session = app_result(app::session::open(&home, &full))?;
+            let spec = app::session::SessionSpec {
+                tool: args.tool.as_deref(),
+                model: args.model.as_deref(),
+                effort: args.effort.as_deref(),
+                name: args.name.as_deref(),
+                role: args.role.as_deref(),
+                ..Default::default()
+            };
+            app_result(app::session::configure(&mut session, &spec))?;
+            app_result(app::session::build_handle(
+                &home,
+                &args.code_modes_dir,
+                session,
+            ))?
         }
-        None => Session::create(
-            &home,
-            &cwd,
-            args.title.as_deref(),
-            args.tool.as_deref().or(config.tool.as_deref()),
-            args.model.as_deref(),
-        )?,
+        None => {
+            let spec = app::session::SessionSpec {
+                title: args.title.as_deref(),
+                tool: args.tool.as_deref().or(config.tool.as_deref()),
+                model: args.model.as_deref(),
+                effort: args.effort.as_deref(),
+                name: args.name.as_deref(),
+                role: args.role.as_deref(),
+            };
+            app_result(app::session::create_configured(
+                &home,
+                &cwd,
+                &args.code_modes_dir,
+                &spec,
+            ))?
+        }
     };
-    if args.name.is_some() || args.role.is_some() {
-        session.set_identity(args.name.as_deref(), args.role.as_deref())?;
-    }
-    if let Some(effort) = &args.effort {
-        session.set_reasoning_effort(Some(effort))?;
-    }
-    let mut runtime = session.runtime(&args.code_modes_dir)?;
-    let mut peer = Some(session.open_peer(&home)?);
     let cancel = CancelToken::new();
     let cancel_handler = cancel.clone();
     let _ = ctrlc::set_handler(move || cancel_handler.cancel());
@@ -405,10 +413,10 @@ fn run_exec(home: Home, config: Config, args: ExecArgs) -> Result<i32> {
             | AgentEvent::UsageUpdated { .. } => {}
         }
     };
-    let result = session.run_turn(
+    let result = handle.session.run_turn(
         &home,
-        &mut runtime,
-        peer.as_mut(),
+        &mut handle.runtime,
+        Some(&mut handle.peer),
         &config,
         None,
         &text,
@@ -505,35 +513,24 @@ fn event_json(event: &AgentEvent) -> Value {
 }
 
 fn run_stats(home: Home, args: StatsArgs) -> Result<i32> {
-    let records = if let Some(session) = &args.session {
-        let full = resolve_session_id(&home, session)?;
-        read_session_metrics(&home.session_dir(&full))
-    } else {
-        let filter = args
-            .cwd
-            .as_ref()
-            .map(|cwd| std::fs::canonicalize(cwd).unwrap_or_else(|_| cwd.clone()));
-        let mut records = Vec::new();
-        for meta in Session::list(&home)? {
-            if let Some(filter) = &filter {
-                let cwd =
-                    std::fs::canonicalize(&meta.cwd).unwrap_or_else(|_| PathBuf::from(&meta.cwd));
-                if &cwd != filter {
-                    continue;
-                }
-            }
-            records.extend(read_session_metrics(&home.session_dir(&meta.id)));
-        }
-        records
-    };
-    let summary = aggregate(&records);
+    let result = app_result(app::stats::query(
+        &home,
+        &app::stats::StatsQuery {
+            session: args.session.clone(),
+            cwd: args.cwd.clone(),
+        },
+    ))?;
     if args.json {
-        println!("{}", serde_json::to_string_pretty(&summary)?);
-    } else if records.is_empty() {
+        println!("{}", serde_json::to_string_pretty(&result.summary)?);
+    } else if result.records.is_empty() {
         println!("No harness metrics recorded yet.");
     } else {
-        let durations: Vec<u64> = records.iter().map(|record| record.duration_ms).collect();
-        print!("{}", format_visual_summary(&summary, &durations));
+        let durations: Vec<u64> = result
+            .records
+            .iter()
+            .map(|record| record.duration_ms)
+            .collect();
+        print!("{}", format_visual_summary(&result.summary, &durations));
     }
     Ok(0)
 }
@@ -541,7 +538,7 @@ fn run_stats(home: Home, args: StatsArgs) -> Result<i32> {
 fn run_sessions(home: Home, args: SessionsArgs) -> Result<i32> {
     match args.command {
         SessionsCommand::List => {
-            let sessions = Session::list(&home)?;
+            let sessions = app_result(app::session::try_list(&home))?;
             if sessions.is_empty() {
                 println!("No sessions.");
             }
@@ -560,41 +557,33 @@ fn run_sessions(home: Home, args: SessionsArgs) -> Result<i32> {
         }
         SessionsCommand::Show { id } => {
             let full = resolve_session_id(&home, &id)?;
-            let meta = find_meta(&home, &full)?;
-            let dir = home.session_dir(&full);
-            let transcript = dir.join("transcript.json");
-            let items = std::fs::read_to_string(&transcript)
-                .ok()
-                .and_then(|text| serde_json::from_str::<Value>(&text).ok())
-                .and_then(|value| value.get("items").and_then(Value::as_array).map(Vec::len))
-                .unwrap_or(0);
+            let overview = app_result(app::session::overview(&home, &full))?;
             println!(
                 "{}",
                 serde_json::to_string_pretty(&json!({
-                    "meta": meta,
-                    "session_dir": dir,
-                    "transcript": transcript,
-                    "items": items
+                    "meta": overview.meta,
+                    "session_dir": overview.dir,
+                    "transcript": overview.transcript_path,
+                    "items": overview.items
                 }))?
             );
             Ok(0)
         }
         SessionsCommand::Rename { id, title } => {
             let full = resolve_session_id(&home, &id)?;
-            let mut session = Session::open(&home, &full)?;
-            session.set_title(&title.join(" "))?;
+            app_result(app::session::rename_saved(&home, &full, &title.join(" ")))?;
             println!("renamed {full}");
             Ok(0)
         }
         SessionsCommand::Archive { id } => {
             let full = resolve_session_id(&home, &id)?;
-            Session::set_archived_by_id(&home, &full, true)?;
+            app_result(app::session::archive_saved(&home, &full, true))?;
             println!("archived {full}");
             Ok(0)
         }
         SessionsCommand::Unarchive { id } => {
             let full = resolve_session_id(&home, &id)?;
-            Session::set_archived_by_id(&home, &full, false)?;
+            app_result(app::session::archive_saved(&home, &full, false))?;
             println!("unarchived {full}");
             Ok(0)
         }
@@ -603,17 +592,19 @@ fn run_sessions(home: Home, args: SessionsArgs) -> Result<i32> {
             if !yes {
                 bail!("Refusing to delete {full} without --yes");
             }
-            Session::remove(&home, &full)?;
+            app_result(app::session::remove(&home, &full))?;
             println!("removed {full}");
             Ok(0)
         }
         SessionsCommand::Export { id, output } => {
             let full = resolve_session_id(&home, &id)?;
-            let path = home.session_dir(&full).join("transcript.json");
-            let bytes = std::fs::read(&path)?;
+            let bytes = app_result(app::session::export_transcript(
+                &home,
+                &full,
+                output.as_deref(),
+            ))?;
             match output {
                 Some(output) => {
-                    std::fs::write(&output, &bytes)?;
                     println!("exported {full} to {}", output.display());
                 }
                 None => {
@@ -703,14 +694,16 @@ fn run_code_mode(args: CodeModeArgs) -> Result<i32> {
     }
 }
 
+fn app_result<T>(result: Result<T, String>) -> Result<T> {
+    result.map_err(anyhow::Error::msg)
+}
+
 pub(crate) fn find_meta(home: &Home, id: &str) -> Result<SessionMeta> {
-    let path = home.session_dir(id).join("meta.json");
-    let text = std::fs::read_to_string(&path).with_context(|| format!("Unknown session {id}"))?;
-    Ok(serde_json::from_str(&text)?)
+    app_result(app::session::meta(home, id))
 }
 
 pub(crate) fn resolve_session_id(home: &Home, value: &str) -> Result<String> {
-    crate::host::session::resolve_session_id(home, value)
+    app_result(app::session::resolve_id(home, value))
 }
 
 #[allow(dead_code)]

@@ -8,6 +8,59 @@ pub fn list(home: &Home) -> Vec<SessionMeta> {
     Session::list(home).unwrap_or_default()
 }
 
+pub fn try_list(home: &Home) -> Result<Vec<SessionMeta>, String> {
+    Session::list(home).map_err(|error| error.to_string())
+}
+
+/// Read a saved session's metadata without taking its lock.
+pub fn meta(home: &Home, id: &str) -> Result<SessionMeta, String> {
+    let path = home.session_dir(id).join("meta.json");
+    let text =
+        std::fs::read_to_string(&path).map_err(|error| format!("Unknown session {id}: {error}"))?;
+    serde_json::from_str(&text).map_err(|error| error.to_string())
+}
+
+#[derive(Clone, Debug)]
+pub struct SessionOverview {
+    pub meta: SessionMeta,
+    pub dir: PathBuf,
+    pub transcript_path: PathBuf,
+    pub items: usize,
+}
+
+/// Structured metadata + transcript location/count for `sessions show`.
+pub fn overview(home: &Home, id: &str) -> Result<SessionOverview, String> {
+    let meta = meta(home, id)?;
+    let dir = home.session_dir(id);
+    let transcript_path = dir.join("transcript.json");
+    let items = std::fs::read_to_string(&transcript_path)
+        .ok()
+        .and_then(|text| serde_json::from_str::<serde_json::Value>(&text).ok())
+        .and_then(|value| {
+            value
+                .get("items")
+                .and_then(serde_json::Value::as_array)
+                .map(Vec::len)
+        })
+        .unwrap_or(0);
+    Ok(SessionOverview {
+        meta,
+        dir,
+        transcript_path,
+        items,
+    })
+}
+
+/// Read `transcript.json` bytes, optionally writing them to `output`.
+pub fn export_transcript(home: &Home, id: &str, output: Option<&Path>) -> Result<Vec<u8>, String> {
+    let path = home.session_dir(id).join("transcript.json");
+    let bytes = std::fs::read(&path).map_err(|error| error.to_string())?;
+    if let Some(output) = output {
+        std::fs::write(output, &bytes).map_err(|error| error.to_string())?;
+    }
+    Ok(bytes)
+}
+
 pub fn resolve_id(home: &Home, value: &str) -> Result<String, String> {
     resolve_session_id(home, value).map_err(|error| error.to_string())
 }
@@ -89,6 +142,11 @@ pub fn rename(session: &mut Session, title: &str) -> Result<(), String> {
     session.set_title(title).map_err(|error| error.to_string())
 }
 
+pub fn rename_saved(home: &Home, id: &str, title: &str) -> Result<(), String> {
+    let mut session = open(home, id)?;
+    rename(&mut session, title)
+}
+
 pub fn set_identity(
     session: &mut Session,
     name: Option<&str>,
@@ -137,6 +195,75 @@ pub fn archive_current(session: &mut Session, archived: bool) -> Result<(), Stri
 pub fn archive_saved(home: &Home, id: &str, archived: bool) -> Result<(), String> {
     let mut session = open(home, id)?;
     archive_current(&mut session, archived)
+}
+
+/// Apply explicit CLI/ACP launch overrides to a session before opening its handle.
+#[derive(Clone, Debug, Default)]
+pub struct SessionSpec<'a> {
+    pub title: Option<&'a str>,
+    pub tool: Option<&'a str>,
+    pub model: Option<&'a str>,
+    pub effort: Option<&'a str>,
+    pub name: Option<&'a str>,
+    pub role: Option<&'a str>,
+}
+
+pub fn configure(session: &mut Session, spec: &SessionSpec<'_>) -> Result<(), String> {
+    if let Some(tool) = spec.tool {
+        set_tool(session, tool)?;
+    }
+    if let Some(model) = spec.model {
+        set_model(session, Some(model))?;
+    }
+    if spec.name.is_some() || spec.role.is_some() {
+        set_identity(session, spec.name, spec.role)?;
+    }
+    if let Some(effort) = spec.effort {
+        set_effort(session, Some(effort))?;
+    }
+    Ok(())
+}
+
+/// Create a session with overrides and assemble its runtime handle.
+pub fn create_configured(
+    home: &Home,
+    cwd: &Path,
+    extra_dirs: &[PathBuf],
+    spec: &SessionSpec<'_>,
+) -> Result<Handle, String> {
+    let mut session = Session::create(home, cwd, spec.title, spec.tool, spec.model)
+        .map_err(|error| error.to_string())?;
+    configure(&mut session, spec)?;
+    build_handle(home, extra_dirs, session)
+}
+
+/// Validate and apply an ACP-style config option (`model` / `effort`).
+pub fn set_config_option(
+    session: &mut Session,
+    config: &Config,
+    config_id: &str,
+    value: &str,
+) -> Result<(), String> {
+    match config_id {
+        "model" => {
+            let models = crate::app::models::list_models(config)?;
+            if !models.iter().any(|model| model.id == value)
+                && session.meta.model.as_deref() != Some(value)
+            {
+                return Err(format!("Unknown model {value}"));
+            }
+            set_model(session, Some(value))
+        }
+        "effort" => {
+            let allowed = ["auto", "low", "medium", "high", "xhigh", "max", "ultra"];
+            if !allowed.contains(&value) {
+                return Err(format!("Unsupported effort {value}"));
+            }
+            let effort = if value == "auto" { None } else { Some(value) };
+            set_effort(session, effort)
+        }
+        _ => Err(format!("Unknown config option {config_id}")),
+    }
 }
 
 pub fn save_default_model(home: &Home, config: &Config, model: &str) -> Result<Config, String> {

@@ -1,7 +1,7 @@
 //! Harness metrics aggregation and session usage restoration.
-use crate::core::metrics::{StatsSummary, aggregate, read_session_metrics};
+use crate::core::metrics::{StatsSummary, TurnMetrics, aggregate, read_session_metrics};
 use crate::host::{Home, Session};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 #[derive(Clone, Debug)]
 pub struct SessionStatsScope {
@@ -103,4 +103,43 @@ pub fn restore_session_usage(
         usage.context_window = Some(window);
     }
     usage
+}
+
+#[derive(Clone, Debug, Default)]
+pub struct StatsQuery {
+    pub session: Option<String>,
+    pub cwd: Option<PathBuf>,
+}
+
+#[derive(Clone, Debug)]
+pub struct StatsResult {
+    pub summary: StatsSummary,
+    pub records: Vec<TurnMetrics>,
+}
+
+/// Collect metrics records and their aggregate for CLI/ACP-style queries.
+pub fn query(home: &Home, query: &StatsQuery) -> Result<StatsResult, String> {
+    let records = if let Some(session) = &query.session {
+        let full = crate::app::session::resolve_id(home, session)?;
+        read_session_metrics(&home.session_dir(&full))
+    } else {
+        let filter = query
+            .cwd
+            .as_ref()
+            .map(|cwd| std::fs::canonicalize(cwd).unwrap_or_else(|_| cwd.clone()));
+        let mut records = Vec::new();
+        for meta in crate::app::session::try_list(home)? {
+            if let Some(filter) = &filter {
+                let cwd =
+                    std::fs::canonicalize(&meta.cwd).unwrap_or_else(|_| PathBuf::from(&meta.cwd));
+                if &cwd != filter {
+                    continue;
+                }
+            }
+            records.extend(read_session_metrics(&home.session_dir(&meta.id)));
+        }
+        records
+    };
+    let summary = aggregate(&records);
+    Ok(StatsResult { summary, records })
 }
