@@ -4660,6 +4660,54 @@ mod slash_tests {
     }
 
     #[test]
+    fn history_ignores_diff_like_output_of_inspect_cells() {
+        let temp = tempfile::tempdir().unwrap();
+        let home = Home::at(temp.path());
+        let session = Session::create(&home, temp.path(), None, Some("bash"), None).unwrap();
+        let output = "--- model ---\nsrc/model/mod.rs:16:pub struct CellView {\n--\n--\n--\n";
+        let transcript = serde_json::json!({
+            "version": 1,
+            "items": [
+                {"type":"message","role":"user","content":"look at model"},
+                {
+                    "type":"function_call",
+                    "call_id":"c1",
+                    "name":"bash",
+                    "arguments":"{\"action\":\"inspect\",\"description\":\"list model\",\"code\":\"echo --- model ---\"}"
+                },
+                {"type":"function_call_output","call_id":"c1","output":output}
+            ]
+        });
+        std::fs::write(
+            session.dir.join("transcript.json"),
+            serde_json::to_vec_pretty(&transcript).unwrap(),
+        )
+        .unwrap();
+        // Even a stale sidecar entry must not leak bogus edits for inspect.
+        let stale = FileEdit {
+            path: "model ---".into(),
+            status: "modified".into(),
+            added: 0,
+            removed: 3,
+            diff: "--\n--\n--".into(),
+        };
+        crate::core::edits::record_session_edits(&session.dir, "c1", std::slice::from_ref(&stale))
+            .unwrap();
+        let items = history_from_session(&session);
+        let turn = items
+            .iter()
+            .find_map(|item| match item {
+                Item::Turn(turn) => Some(turn),
+                _ => None,
+            })
+            .expect("restored turn");
+        let cell = cells_of_turn(turn).into_iter().next().expect("cell");
+        assert_eq!(cell.action, "inspect");
+        assert!(cell.edits.is_empty(), "inspect cell must stay edit-free");
+        assert_eq!((turn.lines_added, turn.lines_removed), (0, 0));
+    }
+
+    #[test]
     fn history_restores_file_edits_from_sidecar() {
         let temp = tempfile::tempdir().unwrap();
         let home = Home::at(temp.path());

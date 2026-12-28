@@ -98,7 +98,16 @@ fn git_diff_path(line: &str) -> Option<String> {
 
 /// Fallback parser for unified/git diff output of cells that edited files
 /// without declaring `editing` paths (for example a shell `git diff`).
+///
+/// Only real diff structure counts: `diff --git` sections or paired
+/// `---`/`+++` headers, and `+`/`-`/context lines inside `@@` hunks. Plain
+/// command output such as `--- model ---` followed by `--` separators or
+/// `ls -l` lines must not be mistaken for file edits.
 pub fn parse_diff_edits(output: &str) -> Vec<FileEdit> {
+    let lines: Vec<&str> = output
+        .lines()
+        .map(|line| line.trim_end_matches('\r'))
+        .collect();
     let mut builders: Vec<Builder> = Vec::new();
     let mut current: Option<usize> = None;
     let start = |builders: &mut Vec<Builder>, path: String| -> usize {
@@ -111,86 +120,99 @@ pub fn parse_diff_edits(output: &str) -> Vec<FileEdit> {
         builders.push(Builder::new(path));
         builders.len() - 1
     };
-    for raw in output.lines() {
-        let line = raw.trim_end_matches('\r');
+    let mut i = 0usize;
+    while i < lines.len() {
+        let line = lines[i];
+        if let Some(index) = current
+            && builders[index].in_hunk
+        {
+            let builder = &mut builders[index];
+            if line.starts_with("@@") {
+                builder.touched = true;
+                builder.push_line(line);
+                i += 1;
+                continue;
+            }
+            if line.starts_with('+') {
+                builder.added += 1;
+                builder.touched = true;
+                builder.push_line(line);
+                i += 1;
+                continue;
+            }
+            if line.starts_with('-') {
+                builder.removed += 1;
+                builder.touched = true;
+                builder.push_line(line);
+                i += 1;
+                continue;
+            }
+            if line.starts_with(' ') {
+                builder.touched = true;
+                builder.push_line(line);
+                i += 1;
+                continue;
+            }
+            if line.starts_with('\\') {
+                builder.push_line(line);
+                i += 1;
+                continue;
+            }
+            if line.starts_with("Binary files ") {
+                builder.touched = true;
+                builder.push_line(line);
+                i += 1;
+                continue;
+            }
+            // Anything else ends the hunk; reprocess the line as a header.
+            builder.in_hunk = false;
+        }
         if line.starts_with("diff --git ") {
             if let Some(path) = git_diff_path(line) {
                 current = Some(start(&mut builders, path));
             }
+            i += 1;
             continue;
         }
-        let in_hunk = current.is_some_and(|index| builders[index].in_hunk);
-        if !in_hunk && let Some(rest) = line.strip_prefix("--- ") {
-            if rest.trim() == "/dev/null" {
-                if current.is_none() {
-                    current = Some(start(&mut builders, String::new()));
-                }
-                if let Some(index) = current {
-                    builders[index].old_null = true;
-                }
-            } else if let Some(path) = parse_path(rest, "a/") {
-                if current.is_none() {
-                    current = Some(start(&mut builders, path));
-                }
-            }
-            continue;
-        }
-        if !in_hunk && let Some(rest) = line.strip_prefix("+++ ") {
-            if rest.trim() == "/dev/null" {
-                if current.is_none() {
-                    current = Some(start(&mut builders, String::new()));
-                }
-                if let Some(index) = current {
-                    builders[index].new_null = true;
-                }
-            } else if let Some(path) = parse_path(rest, "b/") {
-                match current {
-                    Some(index) => {
-                        let builder = &mut builders[index];
-                        if builder.path.is_empty() || builder.old_null {
-                            builder.path = path;
-                        }
-                    }
-                    None => current = Some(start(&mut builders, path)),
-                }
-            }
-            continue;
-        }
-        let Some(index) = current else {
-            continue;
-        };
-        let builder = &mut builders[index];
-        if line.starts_with("index ")
-            || line.starts_with("old mode ")
-            || line.starts_with("new mode ")
-            || line.starts_with("similarity index ")
-            || line.starts_with("dissimilarity index ")
-            || line.starts_with("rename from ")
-            || line.starts_with("rename to ")
-            || line.starts_with("new file mode ")
-            || line.starts_with("deleted file mode ")
+        // Unified diff headers only count as a pair; a lone `--- ...` line is
+        // ordinary command output (for example an echoed section title).
+        if line.starts_with("--- ")
+            && lines
+                .get(i + 1)
+                .is_some_and(|next| next.starts_with("+++ "))
         {
+            let old = line.strip_prefix("--- ").unwrap_or("").trim();
+            let new = lines[i + 1].strip_prefix("+++ ").unwrap_or("").trim();
+            let index = match current {
+                Some(index) if !builders[index].touched => index,
+                _ => start(&mut builders, String::new()),
+            };
+            let builder = &mut builders[index];
+            if old == "/dev/null" {
+                builder.old_null = true;
+            } else if builder.path.is_empty() {
+                builder.path = parse_path(old, "a/").unwrap_or_default();
+            }
+            if new == "/dev/null" {
+                builder.new_null = true;
+            } else if builder.path.is_empty() {
+                builder.path = parse_path(new, "b/").unwrap_or_default();
+            }
+            current = Some(index);
+            i += 2;
             continue;
         }
         if line.starts_with("@@") {
-            builder.in_hunk = true;
-            builder.touched = true;
-        } else if line.starts_with('+') {
-            builder.added += 1;
-            builder.touched = true;
-        } else if line.starts_with('-') {
-            builder.removed += 1;
-            builder.touched = true;
-        } else if line.starts_with(' ') {
-            builder.touched = true;
-        } else if line.starts_with("Binary files ") {
-            builder.touched = true;
-        } else if line.starts_with('\\') {
-            // "\ No newline at end of file": keep in diff, no stats change.
-        } else {
+            if let Some(index) = current {
+                let builder = &mut builders[index];
+                builder.in_hunk = true;
+                builder.touched = true;
+                builder.push_line(line);
+            }
+            i += 1;
             continue;
         }
-        builder.push_line(line);
+        i += 1;
     }
     let parsed: Vec<FileEdit> = builders.into_iter().filter_map(Builder::finish).collect();
     merge_file_edits(parsed.iter())
@@ -263,35 +285,78 @@ mod tests {
     use super::*;
 
     #[test]
+    fn ignores_non_diff_output_that_contains_dashes() {
+        let inspect = "--- model ---\nsrc/model/mod.rs:16:pub struct CellView {\n--\n--\n--\n--- tests list ---\n";
+        assert!(parse_diff_edits(inspect).is_empty());
+        let listing = "--- docs ---\n-rw-r--r-- 1 user user 10 Jan 1 README.md\n-rw-r--r-- 1 user user 20 Jan 1 ARCH.md\n";
+        assert!(parse_diff_edits(listing).is_empty());
+        let markdown = "---\ntitle\n---\n- bullet one\n- bullet two\n";
+        assert!(parse_diff_edits(markdown).is_empty());
+    }
+
+    #[test]
+    fn parses_plain_unified_diff_without_git_header() {
+        let diff =
+            "--- a/src/a.rs\t2026-01-01\n+++ b/src/a.rs\t2026-01-02\n@@ -1 +1 @@\n-old\n+new\n";
+        let edits = parse_diff_edits(diff);
+        assert_eq!(edits.len(), 1);
+        assert_eq!(edits[0].path, "src/a.rs");
+        assert_eq!((edits[0].added, edits[0].removed), (1, 1));
+    }
+
+    #[test]
     fn parses_git_diff_files_status_and_counts() {
-        let diff = "diff --git a/src/a.rs b/src/a.rs\n\
-index 111..222 100644\n\
---- a/src/a.rs\n\
-+++ b/src/a.rs\n\
-@@ -1,2 +1,3 @@\n\
- old\n\
--removed\n\
-+added1\n\
-+added2\n\
- context\n\
-diff --git a/new.txt b/new.txt\n\
-new file mode 100644\n\
---- /dev/null\n\
-+++ b/new.txt\n\
-@@ -0,0 +1,2 @@\n\
-+one\n\
-+two\n";
+        let diff = concat!(
+            "diff --git a/src/a.rs b/src/a.rs\n",
+            "index 111..222 100644\n",
+            "--- a/src/a.rs\n",
+            "+++ b/src/a.rs\n",
+            "@@ -1,2 +1,3 @@\n",
+            " old\n",
+            "-removed\n",
+            "+added1\n",
+            "+added2\n",
+            " context\n",
+            "diff --git a/new.txt b/new.txt\n",
+            "new file mode 100644\n",
+            "--- /dev/null\n",
+            "+++ b/new.txt\n",
+            "@@ -0,0 +1,2 @@\n",
+            "+one\n",
+            "+two\n"
+        );
         let edits = parse_diff_edits(diff);
         assert_eq!(edits.len(), 2);
         assert_eq!(edits[0].path, "src/a.rs");
         assert_eq!(edits[0].status, "modified");
         assert_eq!((edits[0].added, edits[0].removed), (2, 1));
         assert!(edits[0].diff.contains("+added1"));
+        assert!(edits[0].diff.contains(" old"));
         assert!(!edits[0].diff.contains("diff --git"));
         assert_eq!(edits[1].path, "new.txt");
         assert_eq!(edits[1].status, "added");
         assert_eq!((edits[1].added, edits[1].removed), (2, 0));
         assert!(parse_diff_edits("plain output\nno diff here").is_empty());
+    }
+
+    #[test]
+    fn diff_hunk_ends_before_trailing_plain_output() {
+        let diff = concat!(
+            "diff --git a/a.rs b/a.rs\n",
+            "--- a/a.rs\n",
+            "+++ b/a.rs\n",
+            "@@ -1 +1 @@\n",
+            "-old\n",
+            "+new\n",
+            "plain trailing line\n",
+            "--- model ---\n",
+            "--\n",
+            "--\n"
+        );
+        let edits = parse_diff_edits(diff);
+        assert_eq!(edits.len(), 1);
+        assert_eq!((edits[0].added, edits[0].removed), (1, 1));
+        assert!(!edits[0].diff.contains("plain trailing"));
     }
 
     #[test]

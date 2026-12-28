@@ -1,4 +1,5 @@
 //! Small terminal visual components shared by the TUI views.
+use crate::core::edits::{edit_totals, parse_diff_edits};
 use crate::protocol::TablePreview;
 use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span};
@@ -126,19 +127,7 @@ pub fn is_diff_output(output: &str) -> bool {
 }
 
 pub fn diff_stats(output: &str) -> (usize, usize) {
-    let mut added = 0usize;
-    let mut removed = 0usize;
-    for line in output.lines() {
-        if line.starts_with("+++") || line.starts_with("---") {
-            continue;
-        }
-        if line.starts_with('+') {
-            added += 1;
-        } else if line.starts_with('-') {
-            removed += 1;
-        }
-    }
-    (added, removed)
+    edit_totals(&parse_diff_edits(output))
 }
 
 pub fn diff_line_style(line: &str) -> Style {

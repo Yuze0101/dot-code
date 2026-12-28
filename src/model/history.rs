@@ -264,10 +264,16 @@ pub fn history_from_session(session: &Session) -> Vec<Item> {
                     cell.status = if failed { 1 } else { 0 };
                     cell.output = conflict_ui_output(&output);
                     cell.conflict = conflict;
-                    cell.edits = edits_map
-                        .get(call_id)
-                        .cloned()
-                        .unwrap_or_else(|| parse_diff_edits(&cell.output));
+                    // Inspect calls are read-only by contract: ignore both the
+                    // diff fallback and stale sidecar entries for them.
+                    cell.edits = if cell.action == "inspect" {
+                        Vec::new()
+                    } else {
+                        edits_map
+                            .get(call_id)
+                            .cloned()
+                            .unwrap_or_else(|| parse_diff_edits(&cell.output))
+                    };
                     if failed || !cell.edits.is_empty() {
                         cell.expanded = true;
                     }
