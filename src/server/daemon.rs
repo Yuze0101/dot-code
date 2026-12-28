@@ -1,0 +1,214 @@
+//! Local session daemon: owns `SessionHost`, serves JSON-RPC lines over a
+//! Unix domain socket, forwards session events to subscribers, enforces a
+//! single instance per home, and cleans up stale sockets.
+use crate::app::host::SessionHost;
+use crate::host::{Config, Home};
+use crate::server::rpc;
+use fs2::FileExt as _;
+use std::fs::OpenOptions;
+use std::io::{BufRead, BufReader, Write};
+use std::os::unix::fs::PermissionsExt;
+use std::os::unix::net::{UnixListener, UnixStream};
+use std::path::{Path, PathBuf};
+use std::sync::mpsc::{self, Receiver};
+use std::time::{Duration, Instant};
+
+const TICK_INTERVAL: Duration = Duration::from_millis(200);
+const LOOP_POLL: Duration = Duration::from_millis(25);
+
+pub fn run_dir(home: &Home) -> PathBuf {
+    home.root().join("run")
+}
+
+pub fn socket_path(home: &Home) -> PathBuf {
+    run_dir(home).join("dot-code.sock")
+}
+
+pub fn lock_path(home: &Home) -> PathBuf {
+    run_dir(home).join("daemon.lock")
+}
+
+pub fn ensure_run_dir(home: &Home) -> Result<PathBuf, String> {
+    let dir = run_dir(home);
+    std::fs::create_dir_all(&dir)
+        .map_err(|error| format!("cannot create {}: {error}", dir.display()))?;
+    let _ = std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700));
+    Ok(dir)
+}
+
+struct Connection {
+    id: String,
+    stream: UnixStream,
+    subscriber: Option<Receiver<crate::app::protocol::EventEnvelope>>,
+}
+
+fn write_line(stream: &mut UnixStream, line: &str) -> bool {
+    stream
+        .write_all(line.as_bytes())
+        .and_then(|()| stream.write_all(b"\n"))
+        .and_then(|()| stream.flush())
+        .is_ok()
+}
+
+/// Run the daemon until a client requests shutdown or the socket fails.
+pub fn serve(home: Home, config: Config, extra_dirs: Vec<PathBuf>) -> Result<(), String> {
+    let _dir = ensure_run_dir(&home)?;
+    let lock = OpenOptions::new()
+        .create(true)
+        .read(true)
+        .write(true)
+        .open(lock_path(&home))
+        .map_err(|error| format!("cannot open daemon lock: {error}"))?;
+    lock.try_lock_exclusive()
+        .map_err(|_| "daemon already running for this home".to_string())?;
+    let socket = socket_path(&home);
+    // We hold the single-instance lock, so any existing socket is stale.
+    if socket.exists() {
+        let _ = std::fs::remove_file(&socket);
+    }
+    let listener = UnixListener::bind(&socket)
+        .map_err(|error| format!("cannot bind {}: {error}", socket.display()))?;
+    let _ = std::fs::set_permissions(&socket, std::fs::Permissions::from_mode(0o600));
+    listener
+        .set_nonblocking(true)
+        .map_err(|error| format!("cannot configure listener: {error}"))?;
+
+    let mut host = SessionHost::new(home.clone(), config, extra_dirs);
+    let (line_tx, line_rx) = mpsc::channel::<(String, Option<String>)>();
+    let mut connections: Vec<Connection> = Vec::new();
+    let mut next_conn = 1u64;
+    let mut last_tick = Instant::now();
+
+    let result = loop {
+        // Accept new connections (non-blocking listener).
+        match listener.accept() {
+            Ok((stream, _)) => {
+                let id = format!("c{next_conn}");
+                next_conn += 1;
+                let Ok(reader_stream) = stream.try_clone() else {
+                    continue;
+                };
+                let tx = line_tx.clone();
+                let conn_id = id.clone();
+                std::thread::spawn(move || {
+                    let mut reader = BufReader::new(reader_stream);
+                    loop {
+                        let mut line = String::new();
+                        match reader.read_line(&mut line) {
+                            Ok(0) | Err(_) => {
+                                let _ = tx.send((conn_id.clone(), None));
+                                break;
+                            }
+                            Ok(_) => {
+                                let line = line.trim_end_matches(['\n', '\r']).to_string();
+                                if tx.send((conn_id.clone(), Some(line))).is_err() {
+                                    break;
+                                }
+                            }
+                        }
+                    }
+                });
+                connections.push(Connection {
+                    id,
+                    stream,
+                    subscriber: None,
+                });
+            }
+            Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {}
+            Err(error) => {
+                break Err(format!("accept failed: {error}"));
+            }
+        }
+
+        // Handle incoming request lines / disconnects.
+        while let Ok((id, line)) = line_rx.try_recv() {
+            let Some(index) = connections.iter().position(|conn| conn.id == id) else {
+                continue;
+            };
+            match line {
+                Some(line) => {
+                    let (response, subscriber) =
+                        rpc::handle_line_dispatch(&mut host, Some(&id), &line);
+                    if let Some(rx) = subscriber {
+                        connections[index].subscriber = Some(rx);
+                    }
+                    if !write_line(&mut connections[index].stream, &response) {
+                        let conn = connections.remove(index);
+                        host.release_client(&conn.id);
+                    }
+                }
+                None => {
+                    let conn = connections.remove(index);
+                    host.release_client(&conn.id);
+                    let _ = conn.stream.shutdown(std::net::Shutdown::Both);
+                }
+            }
+        }
+
+        // Periodically pump worker events and jobs/peers changes.
+        if last_tick.elapsed() >= TICK_INTERVAL {
+            host.tick();
+            last_tick = Instant::now();
+        }
+
+        // Forward queued events to every subscriber.
+        let mut failed: Vec<usize> = Vec::new();
+        for (index, conn) in connections.iter_mut().enumerate() {
+            let Some(rx) = &conn.subscriber else {
+                continue;
+            };
+            loop {
+                match rx.try_recv() {
+                    Ok(envelope) => {
+                        if !write_line(&mut conn.stream, &rpc::encode_event(&envelope)) {
+                            failed.push(index);
+                            break;
+                        }
+                    }
+                    Err(std::sync::mpsc::TryRecvError::Empty) => break,
+                    Err(std::sync::mpsc::TryRecvError::Disconnected) => {
+                        conn.subscriber = None;
+                        break;
+                    }
+                }
+            }
+        }
+        for index in failed.into_iter().rev() {
+            let conn = connections.remove(index);
+            host.release_client(&conn.id);
+            let _ = conn.stream.shutdown(std::net::Shutdown::Both);
+        }
+
+        if host.take_shutdown() {
+            break Ok(());
+        }
+
+        std::thread::sleep(LOOP_POLL);
+    };
+
+    let _ = std::fs::remove_file(&socket);
+    for conn in connections {
+        let _ = conn.stream.shutdown(std::net::Shutdown::Both);
+    }
+    result
+}
+
+/// Wait until the daemon for `home` accepts connections.
+pub fn wait_ready(home: &Home, timeout: Duration) -> Result<(), String> {
+    let deadline = Instant::now() + timeout;
+    while Instant::now() < deadline {
+        if UnixStream::connect(socket_path(home)).is_ok() {
+            return Ok(());
+        }
+        std::thread::sleep(Duration::from_millis(25));
+    }
+    Err(format!(
+        "daemon socket {} not ready within {timeout:?}",
+        socket_path(home).display()
+    ))
+}
+
+#[allow(dead_code)]
+pub fn socket_exists(home: &Home) -> bool {
+    Path::new(&socket_path(home)).exists()
+}

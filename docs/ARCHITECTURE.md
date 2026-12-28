@@ -26,6 +26,7 @@ src/present                shared pure formatting helpers (durations, token coun
 src/runtime                UI-agnostic worker runtime: Handle, WorkerEvent, PeerInbox, turn spawning
 src/acp.rs                 ACP v1 JSON-RPC server over stdio
 src/tui                    Ratatui/Crossterm Claude-style TUI
+src/server                 local daemon transport: JSON-RPC framing, Unix socket daemon + client
 src/cli                    `dot-code` command implementation and `rg` fallback
 src/bin                    `dot-code` and `dot-code-{bash,javascript,sql}` binaries
 crates/xtask               private staging/release bundle helper (publish = false)
@@ -72,6 +73,10 @@ Boundary rules enforced by `tests/architecture.rs`:
   `SessionEventBus` with per-session ordered cursors, bounded replay and multi-subscriber
   fan-out, and `SessionHost` which owns hosted controllers and pumps worker events into the bus.
   See `docs/SERVER-READINESS.md`.
+- `src/server` is the local daemon transport: newline-delimited JSON-RPC 2.0 over
+  `$DOT_CODE_HOME/run/dot-code.sock` (`daemon::serve` + blocking `client::Client`), with a
+  single-instance lock, stale-socket cleanup, auto-spawn and single-writer leases. `dot-code
+  daemon` starts it.
 - `src/runtime` holds the UI-agnostic `Handle` (session + code-mode runtime + optional peer),
   `WorkerEvent` channel messages (including the structured `UserCellResult`), `PeerInbox`
   polling/auto-wake/budget state and `spawn_turn` thread orchestration.
@@ -470,8 +475,9 @@ from any directory.
 - Code-mode v1 is Bash, JavaScript (no TypeScript), SQL; OCaml/Starlark/C++ are intentionally out.
 - TUI renders one active session at a time (multiple sessions open as tabs in one process; each
   tab's Handle/runtime/workers run independently, one writer per session `.lock`). The app layer
-  now has a UI-agnostic session controller, wire protocol, ordered event bus and `SessionHost`,
-  but no daemon/transport is shipped yet, so desktop/remote clients cannot attach to the same
-  live session until the local server step (`docs/SERVER-READINESS.md`) is implemented.
+  now has a UI-agnostic session controller, wire protocol, ordered event bus, `SessionHost` and
+  a local Unix socket daemon/client (`src/server`), but TUI/ACP/CLI are still in-process
+  frontends: moving them onto `server::client::Client` is the next step before desktop/remote
+  clients share live sessions.
 - ACP has no MCP bridge, image prompts, or historical replay; Windows/macOS CI jobs are defined
   but only Linux has been exercised locally in this environment.

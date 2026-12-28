@@ -147,6 +147,8 @@ impl SessionEventBus {
                 cursor: current,
                 replayed,
                 truncated,
+                writer: false,
+                writer_client: None,
             },
             rx,
         ))
@@ -216,6 +218,7 @@ mod tests {
                 AttachRequest {
                     session_id: "s1".to_string(),
                     cursor: Some(1),
+                    writer: false,
                 },
                 None,
             )
@@ -230,6 +233,7 @@ mod tests {
                 AttachRequest {
                     session_id: "s1".to_string(),
                     cursor: None,
+                    writer: false,
                 },
                 None,
             )
@@ -256,6 +260,7 @@ mod tests {
                 AttachRequest {
                     session_id: "s1".to_string(),
                     cursor: Some(0),
+                    writer: false,
                 },
                 None,
             )
@@ -270,6 +275,7 @@ mod tests {
                 AttachRequest {
                     session_id: "s1".to_string(),
                     cursor: Some(10),
+                    writer: false,
                 },
                 None,
             )
@@ -287,6 +293,7 @@ mod tests {
                 AttachRequest {
                     session_id: "missing".to_string(),
                     cursor: None,
+                    writer: false,
                 },
                 None,
             )
@@ -298,6 +305,7 @@ mod tests {
                 AttachRequest {
                     session_id: "fresh".to_string(),
                     cursor: None,
+                    writer: false,
                 },
                 Some(snapshot("fresh")),
             )
@@ -315,6 +323,7 @@ mod tests {
                 AttachRequest {
                     session_id: "s1".to_string(),
                     cursor: None,
+                    writer: false,
                 },
                 None,
             )

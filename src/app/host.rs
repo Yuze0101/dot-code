@@ -7,7 +7,7 @@ use crate::app::bus::SessionEventBus;
 use crate::app::controller::SessionController;
 use crate::app::protocol::{
     AttachRequest, AttachResponse, EventEnvelope, SessionEvent, SessionSnapshot, WireImage,
-    WireSteer, event_from_worker,
+    WireJob, WireSteer, event_from_worker,
 };
 use crate::app::session::{self, SessionSpec};
 use crate::core::images::PreparedImage;
@@ -50,9 +50,15 @@ pub enum HostRequest {
         session_id: String,
     },
     Attach(AttachRequest),
+    /// Release a session writer lease (if held by the calling client).
+    Detach {
+        session_id: String,
+    },
     Snapshot {
         session_id: String,
     },
+    /// Ask the daemon loop to shut down after replying.
+    Shutdown,
     SetModel {
         session_id: String,
         #[serde(default)]
@@ -130,6 +136,28 @@ pub enum HostResponse {
     Event { envelope: EventEnvelope },
 }
 
+/// Session id for requests that mutate a session (used for writer-lease checks).
+fn mutating_session(request: &HostRequest) -> Option<&str> {
+    match request {
+        HostRequest::SetModel { session_id, .. }
+        | HostRequest::SetEffort { session_id, .. }
+        | HostRequest::SetTool { session_id, .. }
+        | HostRequest::SetContextWindow { session_id, .. }
+        | HostRequest::Rename { session_id, .. }
+        | HostRequest::ClearContext { session_id }
+        | HostRequest::RestoreContext { session_id }
+        | HostRequest::DropContextItem { session_id, .. }
+        | HostRequest::CancelTurn { session_id }
+        | HostRequest::SubmitTurn { session_id, .. }
+        | HostRequest::QueueMessage { session_id, .. }
+        | HostRequest::SteerMessage { session_id, .. }
+        | HostRequest::CancelJob { session_id, .. }
+        | HostRequest::CloseSession { session_id }
+        | HostRequest::RemoveSession { session_id } => Some(session_id),
+        _ => None,
+    }
+}
+
 /// Dispatch result: response plus an optional live subscription (only for
 /// `Attach`). Transports keep the receiver and forward envelopes to the client.
 pub struct HostDispatch {
@@ -137,11 +165,23 @@ pub struct HostDispatch {
     pub subscriber: Option<Receiver<EventEnvelope>>,
 }
 
+/// Outcome of one `SessionHost::tick`.
+#[derive(Clone, Debug, Default)]
+pub struct HostTick {
+    /// Worker-thread events drained and published.
+    pub worker_events: usize,
+    /// Jobs/peers projection notifications published.
+    pub published: usize,
+}
+
 pub struct SessionHost {
     home: Home,
     config: Config,
     extra_dirs: Vec<PathBuf>,
     controllers: HashMap<String, SessionController>,
+    /// Single-writer lease holder per session (connected client id).
+    writers: HashMap<String, String>,
+    shutdown_requested: bool,
     bus: SessionEventBus,
     worker_tx: Sender<WorkerEvent>,
     worker_rx: Receiver<WorkerEvent>,
@@ -155,6 +195,8 @@ impl SessionHost {
             config,
             extra_dirs,
             controllers: HashMap::new(),
+            writers: HashMap::new(),
+            shutdown_requested: false,
             bus: SessionEventBus::new(),
             worker_tx,
             worker_rx,
@@ -253,10 +295,13 @@ impl SessionHost {
     }
 
     /// Attach a client: returns the snapshot, optional replay after `cursor`,
-    /// and a live event receiver.
+    /// and a live event receiver. `client` is the transport connection id used
+    /// for the single-writer lease; `None` (in-process/legacy callers) bypasses
+    /// lease enforcement.
     pub fn attach(
         &mut self,
         request: AttachRequest,
+        client: Option<&str>,
     ) -> Result<(AttachResponse, Receiver<EventEnvelope>), String> {
         let id = session::resolve_id(&self.home, &request.session_id)
             .unwrap_or_else(|_| request.session_id.clone());
@@ -267,13 +312,136 @@ impl SessionHost {
             .controllers
             .get(&id)
             .and_then(SessionController::protocol_snapshot);
-        self.bus.attach(
+        let (mut response, rx) = self.bus.attach(
             AttachRequest {
-                session_id: id,
+                session_id: id.clone(),
                 cursor: request.cursor,
+                writer: false,
             },
             fallback,
-        )
+        )?;
+        if request.writer
+            && let Some(client) = client
+        {
+            match self.writers.get(&id) {
+                Some(holder) if holder != client => {
+                    // Lease held by another client: attach stays read-only.
+                }
+                _ => {
+                    self.writers.insert(id.clone(), client.to_string());
+                    response.writer = true;
+                }
+            }
+        }
+        response.writer_client = self.writers.get(&id).cloned();
+        Ok((response, rx))
+    }
+
+    /// Release all writer leases held by a disconnected client.
+    pub fn release_client(&mut self, client: &str) -> usize {
+        let before = self.writers.len();
+        self.writers.retain(|_, holder| holder != client);
+        before - self.writers.len()
+    }
+
+    /// True once a client asked the daemon loop to shut down.
+    pub fn take_shutdown(&mut self) -> bool {
+        std::mem::take(&mut self.shutdown_requested)
+    }
+
+    /// Make `client` the writer lease holder for an existing session.
+    pub fn claim_writer(&mut self, session_id: &str, client: &str) -> Result<(), String> {
+        match self.writers.get(session_id) {
+            Some(holder) if holder != client => {
+                Err(format!("session {session_id} is write-leased by {holder}"))
+            }
+            _ => {
+                self.writers
+                    .insert(session_id.to_string(), client.to_string());
+                Ok(())
+            }
+        }
+    }
+
+    fn check_writer(&self, session_id: &str, client: Option<&str>) -> Result<(), String> {
+        let Some(holder) = self.writers.get(session_id) else {
+            return Ok(());
+        };
+        match client {
+            Some(client) if client != holder => Err(format!(
+                "session {session_id} is write-leased by {holder}; client {client} is read-only"
+            )),
+            _ => Ok(()),
+        }
+    }
+
+    /// Periodic host pump: drain worker events, then refresh jobs/peers panels
+    /// for hosted sessions and publish changed projections to the bus. The
+    /// daemon call loop invokes this on its timeout tick.
+    pub fn tick(&mut self) -> HostTick {
+        let worker_events = self.drain_worker_events();
+        let mut published = 0;
+        let now_ms = crate::peering::now_ms();
+        let ids: Vec<String> = self.controllers.keys().cloned().collect();
+        for id in ids {
+            let (jobs_changed, jobs_running, peers_changed, members, messages, snapshot) = {
+                let Some(controller) = self.controllers.get_mut(&id) else {
+                    continue;
+                };
+                let dir = controller
+                    .cached_session_dir()
+                    .or_else(|| controller.session_dir().map(Path::to_path_buf));
+                let job_refresh = controller.refresh_jobs_panel(dir.as_deref(), now_ms);
+                let mut peers = (false, Vec::new(), Vec::new());
+                if let Some(meta) = controller.cached_session_meta().cloned() {
+                    let (_, changed) =
+                        controller.refresh_peers(&self.home, Path::new(&meta.cwd), &meta.id);
+                    if changed {
+                        peers = (
+                            true,
+                            controller.peer_inbox().members.clone(),
+                            controller.peer_inbox().messages.clone(),
+                        );
+                    }
+                }
+                (
+                    job_refresh.changed,
+                    job_refresh.changed.then(|| {
+                        controller
+                            .jobs_running()
+                            .iter()
+                            .map(WireJob::from)
+                            .collect()
+                    }),
+                    peers.0,
+                    peers.1,
+                    peers.2,
+                    controller.protocol_snapshot(),
+                )
+            };
+            if jobs_changed {
+                self.publish_event(
+                    &id,
+                    SessionEvent::JobsChanged {
+                        running: jobs_running.unwrap_or_default(),
+                    },
+                );
+                published += 1;
+            }
+            if peers_changed {
+                self.publish_event(&id, SessionEvent::PeersChanged { members, messages });
+                published += 1;
+            }
+            if (jobs_changed || peers_changed)
+                && let Some(snapshot) = snapshot
+            {
+                self.bus.update_snapshot(snapshot);
+            }
+        }
+        HostTick {
+            worker_events,
+            published,
+        }
     }
 
     /// Refresh and return the snapshot registered on the event bus.
@@ -485,8 +653,22 @@ impl SessionHost {
 }
 
 impl SessionHost {
-    /// Execute one transport-agnostic request.
+    /// Execute one transport-agnostic request without lease identity
+    /// (in-process/legacy callers).
     pub fn dispatch(&mut self, request: HostRequest) -> Result<HostDispatch, String> {
+        self.dispatch_from(None, request)
+    }
+
+    /// Execute one request for a connected client, enforcing the per-session
+    /// single-writer lease on mutating commands.
+    pub fn dispatch_from(
+        &mut self,
+        client: Option<&str>,
+        request: HostRequest,
+    ) -> Result<HostDispatch, String> {
+        if let Some(session_id) = mutating_session(&request) {
+            self.check_writer(session_id, client)?;
+        }
         let response = match request {
             HostRequest::ListSessions => HostResponse::Sessions {
                 sessions: self.list_sessions(),
@@ -517,18 +699,32 @@ impl SessionHost {
             },
             HostRequest::CloseSession { session_id } => {
                 self.close_session(&session_id)?;
+                self.writers.remove(&session_id);
                 HostResponse::Done
             }
             HostRequest::RemoveSession { session_id } => {
                 self.remove_session(&session_id)?;
+                self.writers.remove(&session_id);
                 HostResponse::Done
             }
             HostRequest::Attach(attach) => {
-                let (response, rx) = self.attach(attach)?;
+                let (response, rx) = self.attach(attach, client)?;
                 return Ok(HostDispatch {
                     response: HostResponse::Attached { attach: response },
                     subscriber: Some(rx),
                 });
+            }
+            HostRequest::Detach { session_id } => {
+                if let Some(holder) = self.writers.get(&session_id)
+                    && client == Some(holder.as_str())
+                {
+                    self.writers.remove(&session_id);
+                }
+                HostResponse::Done
+            }
+            HostRequest::Shutdown => {
+                self.shutdown_requested = true;
+                HostResponse::Done
             }
             HostRequest::Snapshot { session_id } => HostResponse::Snapshot {
                 snapshot: self.refresh_snapshot(&session_id)?,
@@ -644,10 +840,14 @@ mod tests {
         assert!(host.hosted_session_ids().contains(&id));
 
         let (response, rx) = host
-            .attach(AttachRequest {
-                session_id: id.clone(),
-                cursor: None,
-            })
+            .attach(
+                AttachRequest {
+                    session_id: id.clone(),
+                    cursor: None,
+                    writer: false,
+                },
+                None,
+            )
             .unwrap();
         assert_eq!(response.snapshot.title, "hosted");
         assert_eq!(response.cursor, 0);
@@ -691,10 +891,14 @@ mod tests {
 
         // Clients attaching later see the updated snapshot.
         let (response, _rx) = host
-            .attach(AttachRequest {
-                session_id: id.clone(),
-                cursor: Some(0),
-            })
+            .attach(
+                AttachRequest {
+                    session_id: id.clone(),
+                    cursor: Some(0),
+                    writer: false,
+                },
+                None,
+            )
             .unwrap();
         assert_eq!(response.snapshot.title, "after");
         assert_eq!(response.snapshot.model.as_deref(), Some("kimi-k2.5"));
@@ -731,6 +935,7 @@ mod tests {
             .dispatch(HostRequest::Attach(AttachRequest {
                 session_id: id.clone(),
                 cursor: None,
+                writer: false,
             }))
             .unwrap();
         assert!(attached.subscriber.is_some());
@@ -804,6 +1009,93 @@ mod tests {
             bad.to_prepared()
                 .unwrap_err()
                 .contains("invalid image base64")
+        );
+    }
+
+    #[test]
+    fn tick_publishes_jobs_and_peer_changes() {
+        let (temp, mut host) = hosted();
+        let snapshot = host
+            .create_session(
+                temp.path(),
+                SessionSpec {
+                    title: Some("tick"),
+                    tool: Some("bash"),
+                    ..SessionSpec::default()
+                },
+            )
+            .unwrap();
+        let id = snapshot.session_id.clone();
+        let (_response, rx) = host
+            .attach(
+                AttachRequest {
+                    session_id: id.clone(),
+                    cursor: None,
+                    writer: false,
+                },
+                None,
+            )
+            .unwrap();
+        let dir = host
+            .controllers
+            .get(&id)
+            .unwrap()
+            .session_dir()
+            .unwrap()
+            .to_path_buf();
+
+        // First tick publishes the initial peers baseline; the next one is quiet.
+        host.tick();
+        let quiet = host.tick();
+        assert_eq!(quiet.published, 0, "no changes on a quiet tick");
+
+        // Write a running job record under the session's jobs directory.
+        std::fs::create_dir_all(dir.join("jobs")).unwrap();
+        let record = serde_json::json!({
+            "id": 7,
+            "command": "sleep 5",
+            "lifetime": "session",
+            "state": "running",
+            "exit_code": null,
+            "started_ms": crate::peering::now_ms(),
+            "finished_ms": null,
+            "timeout_s": 0,
+            "pid": 4242,
+            "start_ticks": null,
+            "output": "j0007.out"
+        });
+        std::fs::write(dir.join("jobs").join("j0007.json"), record.to_string()).unwrap();
+        let tick = host.tick();
+        assert!(tick.published >= 1, "jobs change published: {tick:?}");
+        let mut live = Vec::new();
+        while let Ok(envelope) = rx.try_recv() {
+            live.push(envelope.event);
+        }
+        assert!(
+            live.iter().any(|event| matches!(
+                event,
+                SessionEvent::JobsChanged { running }
+                    if running.len() == 1 && running[0].id == 7
+            )),
+            "live events: {live:?}"
+        );
+
+        // A peer message to the workspace is discovered on the next tick.
+        crate::peering::send_message(host.home().root(), temp.path(), "peer-x", &id, "hello tick")
+            .unwrap();
+        let tick = host.tick();
+        assert!(tick.published >= 1, "peer change published: {tick:?}");
+        let mut live = Vec::new();
+        while let Ok(envelope) = rx.try_recv() {
+            live.push(envelope.event);
+        }
+        assert!(
+            live.iter().any(|event| matches!(
+                event,
+                SessionEvent::PeersChanged { messages, .. }
+                    if messages.iter().any(|message| message.text == "hello tick")
+            )),
+            "live events: {live:?}"
         );
     }
 

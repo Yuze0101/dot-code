@@ -150,6 +150,10 @@ pub struct AttachRequest {
     /// the current head without replay.
     #[serde(default)]
     pub cursor: Option<Cursor>,
+    /// Ask for the single-writer lease for this session. Read-only attaches
+    /// leave this false; only one client can hold the lease at a time.
+    #[serde(default)]
+    pub writer: bool,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -164,6 +168,117 @@ pub struct AttachResponse {
     /// True when the requested cursor could not be fully replayed; the
     /// snapshot is authoritative and the client should reset local state.
     pub truncated: bool,
+    /// True when this client owns the session writer lease after attaching.
+    #[serde(default)]
+    pub writer: bool,
+    /// Connected client id that currently holds the writer lease, if any.
+    #[serde(default)]
+    pub writer_client: Option<String>,
+}
+
+/// JSON-RPC 2.0 envelope used by the local daemon transport. A request carries
+/// a `HostRequest` value as its params under the `"host.request"` method;
+/// event notices use the `"session/event"` notification method.
+pub const JSONRPC_VERSION: &str = "2.0";
+pub const RPC_METHOD_REQUEST: &str = "host.request";
+pub const RPC_METHOD_EVENT: &str = "session/event";
+
+pub const RPC_PARSE_ERROR: i64 = -32700;
+pub const RPC_INVALID_REQUEST: i64 = -32600;
+pub const RPC_METHOD_NOT_FOUND: i64 = -32601;
+pub const RPC_INVALID_PARAMS: i64 = -32602;
+pub const RPC_INTERNAL_ERROR: i64 = -32603;
+pub const RPC_SESSION_ERROR: i64 = -32000;
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct JsonRpcRequest {
+    pub jsonrpc: String,
+    pub id: serde_json::Value,
+    pub method: String,
+    #[serde(default)]
+    pub params: serde_json::Value,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct JsonRpcError {
+    pub code: i64,
+    pub message: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub data: Option<serde_json::Value>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct JsonRpcResponse {
+    pub jsonrpc: String,
+    pub id: serde_json::Value,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub result: Option<serde_json::Value>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error: Option<JsonRpcError>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct JsonRpcNotification {
+    pub jsonrpc: String,
+    pub method: String,
+    #[serde(default)]
+    pub params: serde_json::Value,
+}
+
+impl JsonRpcRequest {
+    pub fn new(id: u64, method: &str, params: impl Serialize) -> Result<Self, String> {
+        Ok(Self {
+            jsonrpc: JSONRPC_VERSION.to_string(),
+            id: serde_json::Value::from(id),
+            method: method.to_string(),
+            params: serde_json::to_value(params).map_err(|error| error.to_string())?,
+        })
+    }
+}
+
+impl JsonRpcResponse {
+    pub fn success(id: serde_json::Value, result: impl Serialize) -> Result<Self, String> {
+        Ok(Self {
+            jsonrpc: JSONRPC_VERSION.to_string(),
+            id,
+            result: Some(serde_json::to_value(result).map_err(|error| error.to_string())?),
+            error: None,
+        })
+    }
+
+    pub fn error(id: serde_json::Value, code: i64, message: impl Into<String>) -> Self {
+        Self {
+            jsonrpc: JSONRPC_VERSION.to_string(),
+            id,
+            result: None,
+            error: Some(JsonRpcError {
+                code,
+                message: message.into(),
+                data: None,
+            }),
+        }
+    }
+}
+
+impl JsonRpcNotification {
+    pub fn new(method: &str, params: impl Serialize) -> Result<Self, String> {
+        Ok(Self {
+            jsonrpc: JSONRPC_VERSION.to_string(),
+            method: method.to_string(),
+            params: serde_json::to_value(params).map_err(|error| error.to_string())?,
+        })
+    }
+}
+
+/// Classify transport-level dispatch failures into JSON-RPC error codes.
+pub fn rpc_error_code(message: &str) -> i64 {
+    if message.starts_with("invalid ") || message.starts_with("unknown host request") {
+        RPC_INVALID_PARAMS
+    } else if message.contains("session") || message.contains("write-leased") {
+        RPC_SESSION_ERROR
+    } else {
+        RPC_INTERNAL_ERROR
+    }
 }
 
 /// Convert a worker-thread event into a wire event. Returns `None` for
@@ -231,6 +346,7 @@ mod tests {
         let request_json = serde_json::to_string(&AttachRequest {
             session_id: "s1".to_string(),
             cursor: Some(9),
+            writer: true,
         })
         .unwrap();
         assert!(request_json.contains("\"cursor\":9"));
@@ -253,6 +369,8 @@ mod tests {
             cursor: 3,
             replayed: vec![envelope],
             truncated: false,
+            writer: true,
+            writer_client: Some("c1".to_string()),
         };
         let json = serde_json::to_string(&response).unwrap();
         let back: AttachResponse = serde_json::from_str(&json).unwrap();

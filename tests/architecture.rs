@@ -346,3 +346,27 @@ fn server_foundation_is_transport_agnostic() {
         "protocol/bus/host/controller must stay frontend- and transport-agnostic",
     );
 }
+
+#[test]
+fn server_transport_stays_above_engine_and_app_layers() {
+    let files = source_dir("src/server");
+    assert!(!files.is_empty(), "no source files found for src/server");
+    assert_no_needles(
+        &files,
+        &[
+            "crate::tui",
+            "crate::model",
+            "crate::present",
+            "ratatui",
+            "crossterm",
+        ],
+        "server transport must not depend on frontends or view models",
+    );
+    for dir in ["src/core", "src/host", "src/peering", "src/app"] {
+        assert_no_needles(
+            &source_dir(dir),
+            &["crate::server"],
+            "engine/app layers must not depend on the server transport",
+        );
+    }
+}

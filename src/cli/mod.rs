@@ -50,6 +50,8 @@ enum Command {
     Peer(peer::PeerArgs),
     /// Serve Agent Client Protocol v1 over stdio.
     Acp(AcpArgs),
+    /// Run the local session daemon (JSON-RPC over a Unix socket).
+    Daemon(DaemonArgs),
     /// Inspect discovered code modes.
     #[command(name = "code-mode")]
     CodeMode(CodeModeArgs),
@@ -60,6 +62,13 @@ enum Command {
         #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
         args: Vec<String>,
     },
+}
+
+#[derive(Args, Clone, Debug, Default)]
+struct DaemonArgs {
+    /// Extra directory containing code mode manifests.
+    #[arg(long = "code-modes-dir")]
+    code_modes_dir: Vec<PathBuf>,
 }
 
 #[derive(Args, Clone, Debug, Default)]
@@ -271,6 +280,11 @@ fn run(cli: Cli) -> Result<i32> {
                     extra_dirs: args.code_modes_dir,
                 },
             )?;
+            Ok(0)
+        }
+        Command::Daemon(args) => {
+            crate::server::daemon::serve(home, config, args.code_modes_dir)
+                .map_err(|error| anyhow::anyhow!(error))?;
             Ok(0)
         }
         Command::CodeMode(args) => run_code_mode(args),

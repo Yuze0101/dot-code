@@ -14,6 +14,7 @@ pub mod peering;
 pub mod present;
 pub mod protocol;
 pub mod runtime;
+pub mod server;
 #[cfg(feature = "tui")]
 pub mod tui;
 pub mod workers;

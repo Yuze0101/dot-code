@@ -82,6 +82,14 @@ impl SessionController {
             .map(|handle| handle.session.dir.as_path())
     }
 
+    pub fn cached_session_dir(&self) -> Option<PathBuf> {
+        self.cached_dir.clone()
+    }
+
+    pub fn cached_session_meta(&self) -> Option<&SessionMeta> {
+        self.cached_meta.as_ref()
+    }
+
     pub fn session_workspace(&self) -> Option<&Path> {
         self.handle
             .as_ref()

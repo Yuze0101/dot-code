@@ -1,8 +1,9 @@
 # Server readiness
 
-This document records the boundary and protocol foundation added before turning Dot Code into a
-local session server/daemon (so desktop, TUI, CLI and ACP clients can attach to the same live
-session). It is a design + status note, not a shipped transport yet.
+This document records the local session daemon (so desktop, TUI, CLI and ACP clients can attach
+to the same live session) and the boundary work that made it possible. Status: the transport,
+writer leases, JSON-RPC framing and client library are implemented and tested; TUI/ACP/CLI are
+still in-process frontends and can migrate to the client incrementally.
 
 ## Current foundation
 
@@ -30,13 +31,16 @@ session). It is a design + status note, not a shipped transport yet.
   receiver for `attach`. A transport loop only needs to decode `HostRequest` JSON, call
   `dispatch`, encode `HostResponse`, and forward subscriber envelopes.
 
-## Ownership / lease contract (decide before the transport ships)
+## Ownership / lease contract (implemented)
 
 - One process/host owns a session at a time: the existing `host::Session` `.lock` stays the
   cross-process authority; inside the host, `SessionHost.controllers` is the single owner.
-- A session has one active controller/turn writer; attached clients are subscribers. The
-  transport must designate one writer/controller lease (or allow all clients to issue commands
-  through the host, with the host serializing them). Read-only attaches are always safe.
+- `SessionHost` tracks a single-writer lease per session (`writers: session -> client id`).
+  `AttachRequest.writer = true` claims it when free; `AttachResponse.writer/writer_client`
+  reports the outcome (a second writer attach is downgraded to read-only). Mutating
+  `HostRequest`s from a non-owner client are rejected with a JSON-RPC session error; read-only
+  attaches and observers are always allowed. `HostRequest::Detach`, close/remove and client
+  disconnect release the lease.
 - Attach flow: client sends `AttachRequest` with last processed `cursor`; host returns snapshot
   + replay (if cursor is inside the replay window) + a live receiver for envelopes `> cursor`.
   If `truncated`, the client resets local state from the snapshot and continues from `cursor`.
@@ -46,28 +50,40 @@ session). It is a design + status note, not a shipped transport yet.
 - Session lifecycle: daemon idle policy, close/detach vs delete, and crash/restart recovery are
   still open; files remain the source of truth.
 
-## Transport plan
+## Transport (implemented: `src/server`)
 
-1. Keep `core` synchronous: run session actors/controllers and worker subprocesses on blocking
-   threads; the transport only handles async I/O and bridges channels.
-2. First transport: local Unix domain socket (Windows named pipe via `interprocess`) with
-   newline-delimited JSON-RPC 2.0 (`tokio`, `tokio-util` framing, `serde_json`). Bind only under
-   `$DOT_CODE_HOME/run/` with `0600`; single-instance lock; auto-spawn daemon on first connect;
-   stale socket cleanup; log with `tracing`.
-3. Protocol surface: attach/detach + session CRUD/settings, submit turn/cancel/steer/queue,
-   context ops, jobs/peers/stats/models, and the event subscription (one writer + observers).
-   Reuse `app::protocol` types; ACP stdio becomes a thin binding over the same host commands.
-4. Gate server-only dependencies behind a Cargo feature (e.g. `server`), continuing the
-   `tui` feature split so ordinary CLI/desktop builds stay light.
+- `src/server/rpc.rs` — newline-delimited JSON-RPC 2.0 framing over `app::protocol`:
+  `host.request` carries a `HostRequest` as params, results return a `HostResponse`, errors use
+  standard codes (`-32700` parse, `-32600/2` invalid request/params, `-32601` unknown method,
+  `-32000` session/lease errors, `-32603` internal). Live events are `session/event`
+  notifications carrying an `EventEnvelope`.
+- `src/server/daemon.rs` — `daemon::serve(home, config, extra_dirs)` owns `SessionHost`, binds
+  `$DOT_CODE_HOME/run/dot-code.sock` (`0700` run dir, `0600` socket), holds
+  `run/daemon.lock` (single instance per home), removes stale sockets, accepts connections on a
+  non-blocking listener, spawns one reader thread per connection, writes responses, forwards
+  subscriber events, ticks `SessionHost` every 200ms (worker-event drain + jobs/peers refresh →
+  bus notifications), and cleans the socket on shutdown.
+- `src/server/client.rs` — blocking `Client`: `connect`, `connect_or_spawn` (resolves the
+  `dot-code` binary via `DOT_CODE_DAEMON_BIN` / sibling / current exe / `PATH`, spawns
+  `dot-code daemon` detached, waits for readiness), typed `request`, `attach`, buffered
+  `next_event`/`take_events`, and `shutdown`.
+- `dot-code daemon` CLI subcommand starts the daemon.
+- Tests: `tests/daemon.rs` covers socket create/attach/event forwarding/cursor replay, writer
+  lease enforcement + detach release, stale-socket cleanup + duplicate instance rejection, and
+  real auto-spawn against the built `dot-code` binary. `src/server/rpc.rs` and `src/app/host.rs`
+  unit tests cover JSON-RPC error mapping, lease downgrade/rejection, `tick()` job/peer
+  notification publishing.
 
-## Remaining work before a daemon ships
+The transport stays synchronous (threads + blocking sockets) on purpose: `core` runs worker
+subprocesses and session controllers on blocking threads, so no async runtime is needed yet.
+No extra dependencies were added (standard library Unix sockets + `fs2` + `serde_json`).
 
-- [ ] Add client identity + writer lease fields to `AttachRequest`/host commands (or document
-      host-serialized commands as the chosen policy).
-- [ ] Define the JSON-RPC method/envelope framing and error model over `app::protocol`.
-- [ ] Implement the local transport/daemon process and client library; add auto-spawn/lock/socket
-      lifecycle tests.
-- [ ] Wire `SessionHost::drain_worker_events` into the daemon loop and add job/peer periodic
-      refresh notifications on the bus.
-- [ ] Migrate TUI/ACP/CLI from in-process handling to the client (can be incremental; they
-      already call the same app layer).
+## Remaining work
+
+- [ ] Migrate TUI/ACP/CLI from in-process handling to `server::client::Client` (they already
+      call the same `app` layer, so this is incremental and can start with ACP/CLI).
+- [ ] Decide and implement daemon idle policy / crash recovery and expose `stats`/`models`
+      queries as host requests (only session commands are exposed today).
+- [ ] Consider a Cargo feature gate for server-only code and a Windows named-pipe transport;
+      the daemon is Unix-only for now (`server::client`/`server::daemon` compile as stubs
+      elsewhere).

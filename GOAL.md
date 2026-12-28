@@ -689,6 +689,15 @@ clipboard path parsing, attachment limits/clearing, and chip rendering.
   bounded replay, multi-subscriber fan-out) and `SessionHost` (hosted controllers + worker-event
   pump). Architecture tests guard the boundaries; full workspace tests green.
 
+- 2026-12-28: Local session daemon transport: `src/server` implements newline-delimited
+  JSON-RPC 2.0 over `$DOT_CODE_HOME/run/dot-code.sock` (`daemon::serve` single-instance lock +
+  stale-socket cleanup + 200ms tick/worker-event pump, blocking `client::Client` with
+  auto-spawn and event buffering, `dot-code daemon` CLI). Added single-writer leases to
+  `AttachRequest`/`AttachResponse` and `SessionHost` (mutating requests from non-owner clients
+  rejected), JSON-RPC error code mapping, and `SessionHost::tick` job/peer notifications.
+  `tests/daemon.rs` covers socket attach/event forwarding/cursor replay, lease enforcement and
+  detach release, stale socket + duplicate instance, and real auto-spawn (5 tests green).
+
 ## Next
 
 - Keep GOAL.md scope locked. If continuing after v1: only polish items inside the locked stack
