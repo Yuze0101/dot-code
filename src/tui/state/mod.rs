@@ -181,7 +181,6 @@ impl QueuedMessage {
                 .collect(),
         }
     }
-
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -2006,12 +2005,7 @@ impl App {
                 .collect();
         }
         ranked.sort_by_key(|(rank, index, _)| (*rank, *index));
-        Some(
-            ranked
-                .into_iter()
-                .map(|(_, _, command)| command)
-                .collect(),
-        )
+        Some(ranked.into_iter().map(|(_, _, command)| command).collect())
     }
 
     pub fn complete_slash_command(&mut self, command: &SlashCommand) {
@@ -2166,7 +2160,6 @@ impl App {
             }
         }
     }
-
 
     pub fn remove_followup(&mut self, index: usize) -> Option<QueuedMessage> {
         if index < self.followups.len() {

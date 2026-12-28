@@ -341,10 +341,7 @@ fn composer_image_width(image: &ComposerImage) -> u16 {
     cells.clamp(6, 16)
 }
 
-pub(super) fn composer_image_slots(
-    images: &[ComposerImage],
-    width: u16,
-) -> Vec<ComposerImageSlot> {
+pub(super) fn composer_image_slots(images: &[ComposerImage], width: u16) -> Vec<ComposerImageSlot> {
     if images.is_empty() || width < 8 {
         return Vec::new();
     }

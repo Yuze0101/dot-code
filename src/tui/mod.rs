@@ -1391,9 +1391,7 @@ fn submit(app: &mut App) {
     }
     if app.running.is_some() {
         enqueue_followup(app, text, images);
-        app.notice(
-            "queued follow-up for the next tool call (Ctrl+Enter steers now)",
-        );
+        app.notice("queued follow-up for the next tool call (Ctrl+Enter steers now)");
     } else {
         start_turn(app, text, images);
     }

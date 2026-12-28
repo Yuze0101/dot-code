@@ -598,7 +598,11 @@ mod tests {
             &mut lines,
             &mut headers,
         );
-        assert_eq!(lines.len(), 4, "two content lines + one more row + collapse row");
+        assert_eq!(
+            lines.len(),
+            4,
+            "two content lines + one more row + collapse row"
+        );
         for line in &lines {
             let width: usize = line
                 .spans
@@ -913,7 +917,9 @@ mod tests {
         let text = lines.iter().map(line_text).collect::<Vec<_>>().join("\n");
         assert!(lines[0].to_string().contains("● Working for 0ms"), "{text}");
         assert!(
-            !lines[0].iter().any(|span| span.content.contains("analysing parser")),
+            !lines[0]
+                .iter()
+                .any(|span| span.content.contains("analysing parser")),
             "final body must not be mixed into the Working for line: {text}"
         );
         assert!(
@@ -1052,9 +1058,10 @@ mod tests {
         assert!(text.contains("src/a.rs"), "{text}");
         assert!(text.contains("+3") && text.contains("-1"), "{text}");
         assert!(
-            lines[1..].iter().flat_map(|line| line.spans.iter()).any(|span| {
-                span.style.bg.is_some() || span.style.fg == Some(Color::Green)
-            }),
+            lines[1..]
+                .iter()
+                .flat_map(|line| line.spans.iter())
+                .any(|span| { span.style.bg.is_some() || span.style.fg == Some(Color::Green) }),
             "edit preview keeps diff styling: {lines:?}"
         );
     }
@@ -1116,7 +1123,10 @@ mod tests {
             .map(|(row, _)| row.as_str())
             .collect::<Vec<_>>()
             .join("\n");
-        assert!(screen.contains("Thinking…"), "expanded view keeps the band: {screen}");
+        assert!(
+            screen.contains("Thinking…"),
+            "expanded view keeps the band: {screen}"
+        );
     }
 
     #[test]
@@ -2448,7 +2458,8 @@ mod tests {
             "expanded thinking is not duplicated in the status row: {row}"
         );
         assert!(
-            rows.iter().any(|(row, _)| row.contains("latest hidden thought")),
+            rows.iter()
+                .any(|(row, _)| row.contains("latest hidden thought")),
             "expanded reasoning stays in the transcript"
         );
     }
@@ -2476,7 +2487,9 @@ mod tests {
         assert!(texts[1].contains("∴ third"), "{texts:?}");
         assert!(texts[2].contains("  fourth"), "{texts:?}");
         assert!(
-            !texts.iter().any(|text| text.contains("first") || text.contains("second")),
+            !texts
+                .iter()
+                .any(|text| text.contains("first") || text.contains("second")),
             "only the latest two lines are shown: {texts:?}"
         );
 

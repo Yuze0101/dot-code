@@ -608,9 +608,7 @@ fn cmd_swarm(app: &mut App, rest: &str) {
     let text = swarm_task_prompt(task);
     if app.running.is_some() {
         super::enqueue_followup(app, text, Vec::new());
-        app.notice(
-            "queued swarm task for the next tool call (Ctrl+Enter steers now)",
-        );
+        app.notice("queued swarm task for the next tool call (Ctrl+Enter steers now)");
         return;
     }
     if app.active.is_none() {
@@ -811,7 +809,9 @@ mod tests {
         assert!(text.contains("(alias /resume, /ls)"), "{text}");
         for removed in ["/archive", "/unarchive", "/queue", "/say"] {
             assert!(
-                !text.lines().any(|line| line.trim_start().starts_with(removed)),
+                !text
+                    .lines()
+                    .any(|line| line.trim_start().starts_with(removed)),
                 "removed command {removed} leaked: {text}"
             );
         }
@@ -846,18 +846,17 @@ mod tests {
         handle_command(&mut app, "/serch abc");
         let notice = app.notices.last().unwrap();
         assert!(
-            notice.contains("Unknown command /serch")
-                && notice.contains("did you mean /search"),
+            notice.contains("Unknown command /serch") && notice.contains("did you mean /search"),
             "{notice}"
         );
-        assert!(app.items.is_empty(), "unknown slash must not reach the model");
+        assert!(
+            app.items.is_empty(),
+            "unknown slash must not reach the model"
+        );
 
         handle_command(&mut app, "/resum");
         assert!(
-            app.notices
-                .last()
-                .unwrap()
-                .contains("did you mean /resume"),
+            app.notices.last().unwrap().contains("did you mean /resume"),
             "{:?}",
             app.notices.last()
         );

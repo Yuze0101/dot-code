@@ -617,11 +617,7 @@ fn breathing_lamp_style(spinner: &str) -> Style {
         .unwrap_or(0);
     let phase = index as f32 / SPINNER.len() as f32 * std::f32::consts::TAU;
     let pulse = (phase.sin() + 1.0) / 2.0;
-    let blend = |low: f32, high: f32| {
-        (low + (high - low) * pulse)
-            .round()
-            .clamp(0.0, 255.0) as u8
-    };
+    let blend = |low: f32, high: f32| (low + (high - low) * pulse).round().clamp(0.0, 255.0) as u8;
     let style = Style::default().fg(Color::Rgb(
         blend(30.0, 120.0),
         blend(110.0, 230.0),
@@ -714,7 +710,10 @@ fn running_work_counters(turn: &TurnView) -> Vec<String> {
     }
     let mut counters = Vec::new();
     if searches > 0 {
-        counters.push(format!("searching for {}", plural(searches, "pattern", "patterns")));
+        counters.push(format!(
+            "searching for {}",
+            plural(searches, "pattern", "patterns")
+        ));
     }
     if reads > 0 {
         counters.push(format!("reading {}", plural(reads, "file", "files")));
@@ -723,7 +722,10 @@ fn running_work_counters(turn: &TurnView) -> Vec<String> {
         counters.push(format!("calling {}", plural(tools, "tool", "tools")));
     }
     if shells > 0 {
-        counters.push(format!("running {}", plural(shells, "shell command", "shell commands")));
+        counters.push(format!(
+            "running {}",
+            plural(shells, "shell command", "shell commands")
+        ));
     }
     counters
 }
@@ -896,9 +898,8 @@ fn render_running_compact(
     } else {
         0
     };
-    let fixed_without_desc = UnicodeWidthStr::width(prefix)
-        + UnicodeWidthStr::width(working.as_str())
-        + changes_width;
+    let fixed_without_desc =
+        UnicodeWidthStr::width(prefix) + UnicodeWidthStr::width(working.as_str()) + changes_width;
     let mut spans: Vec<(String, Style)> = vec![
         (prefix.to_string(), breathing_lamp_style(spinner)),
         (working, Style::default().add_modifier(Modifier::BOLD)),
