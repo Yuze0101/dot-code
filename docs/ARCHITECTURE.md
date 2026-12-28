@@ -326,9 +326,10 @@ cancellation every 50 ms); leftover messages start the next turn after `Done` re
 handle. Periodic polling refreshes peers/sessions;
 models are loaded from magpie at startup/F5/`/model refresh` (failure is non-fatal and shown).
 Layout bands: a 2-line plain header (`>_ dot-code (v…)`, full cwd followed by
-`permissions: unrestricted`), transcript, a fixed jobs strip (1–3 rows between transcript and
-composer when managed jobs exist — running jobs with lifetime/elapsed plus short-lived finished
-toasts; otherwise the existing one-row blank separator — clickable to open `/jobs` preselected),
+`permissions: unrestricted`), transcript, a one-row gap, a background-free thinking status row while a turn runs, a background-free
+jobs strip (1–3 rows between the thinking row and the composer when managed jobs exist — running
+jobs with lifetime/elapsed plus short-lived finished toasts; clickable to open `/jobs`
+preselected),
 pending follow-ups, a full-width dark composer slab (`3 + attachment lines`),
 a one-line info footer and a one-line contextual hint/notice footer. The transcript renders each turn as
 `Item::Turn(TurnView)` after `Item::User`: live turns show work trace directly, completed turns
@@ -362,8 +363,9 @@ tool · project · branch · session` (branch read from the repo's `.git/HEAD`, 
 worktrees and detached heads) plus context warning at >=70% (a manual `/window` override adds `· manual`
 and warning color), conflict and queued markers; hint footer is
 contextual or shows transient notices. Overlays: `/peers` (sectioned Peers/Events/Messages/Alerts
-with filter/detail), `/jobs` (managed jobs: Running/Finished sections, filter, output tail detail,
-`Delete` cancels the selected running job, refreshed every 500ms while open), `/stats` (KPI cards + charts + recent turns; `/stats text` plain summary),
+with filter/detail), `/jobs` (managed jobs: Running/Finished sections, filter, output tail detail with a
+scrollbar when it overflows (`Ctrl+↑↓` scrolls), `Delete` cancels the selected running job,
+refreshed every 500ms while open), `/stats` (KPI cards + charts + recent turns; `/stats text` plain summary),
 `/queue` (edit/reorder/send-next/delete), session/model/effort/tool/context pickers, slash
 palette, and live `Ctrl+F`/`/find` search; overlays/pickers/palette render as full-width bottom
 sheets using the composer slab background. Mouse drag selection copies text (wide-glyph-aware,

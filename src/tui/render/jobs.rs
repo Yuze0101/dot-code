@@ -1,7 +1,5 @@
 //! Fixed jobs strip between the transcript and the composer.
-use super::{
-    SLAB_BG, dim_style, error_style, fill_slab, success_style, truncate_display, warn_style,
-};
+use super::{dim_style, error_style, success_style, truncate_display, warn_style};
 use crate::core::code_mode::jobs::JobView;
 use crate::model::jobs::{job_glyph, job_status_text};
 use crate::tui::state::{App, ClickAction, ClickRegion, JOB_TOAST_TTL};
@@ -246,12 +244,8 @@ pub(super) fn draw_jobs_strip(frame: &mut Frame, area: Rect, app: &mut App, line
     if area.height == 0 || lines.is_empty() {
         return;
     }
-    fill_slab(frame, area);
     let text_lines: Vec<Line<'static>> = lines.iter().map(|line| line.line.clone()).collect();
-    frame.render_widget(
-        Paragraph::new(Text::from(text_lines)).style(Style::default().bg(SLAB_BG)),
-        area,
-    );
+    frame.render_widget(Paragraph::new(Text::from(text_lines)), area);
     for (index, line) in lines.iter().enumerate() {
         if index as u16 >= area.height {
             break;

@@ -287,10 +287,16 @@ pub fn draw(frame: &mut Frame, app: &mut App) {
     let composer_height = composer_height_for(app, area.width, area.height);
     let jobs_max = max_strip_lines(area.height);
     let jobs_lines = strip_lines(app, area.width, jobs_max);
+    let thinking_height = u16::from(app.running.is_some());
+    // Always keep one blank row between the transcript and the status bands
+    // (the thinking row gets its distance from the chat body here too).
+    let gap_height = 1u16;
     let jobs_height = if jobs_lines.is_empty() {
-        1
+        0
     } else {
         let fixed = 2u16
+            .saturating_add(gap_height)
+            .saturating_add(thinking_height)
             .saturating_add(pending_height)
             .saturating_add(composer_height)
             .saturating_add(2);
@@ -300,6 +306,8 @@ pub fn draw(frame: &mut Frame, app: &mut App) {
     let chunks = Layout::vertical([
         Constraint::Length(2),
         Constraint::Min(3),
+        Constraint::Length(gap_height),
+        Constraint::Length(thinking_height),
         Constraint::Length(jobs_height),
         Constraint::Length(pending_height),
         Constraint::Length(composer_height),
@@ -310,22 +318,26 @@ pub fn draw(frame: &mut Frame, app: &mut App) {
     draw_header(frame, chunks[0], app);
     draw_transcript(frame, chunks[1], app);
     draw_transcript_overlays(frame, chunks[1], app);
-    // Fixed jobs strip (or the existing blank separator row when empty).
+    // Thinking status band (no background), then the jobs strip between it
+    // and the composer (also no background).
+    if thinking_height > 0 {
+        draw_thinking_line(frame, chunks[3], app);
+    }
     if !jobs_lines.is_empty() {
         let shown: Vec<StripLine> = jobs_lines.into_iter().take(jobs_height as usize).collect();
-        draw_jobs_strip(frame, chunks[2], app, shown);
+        draw_jobs_strip(frame, chunks[4], app, shown);
     }
-    draw_pending_input(frame, chunks[3], app);
-    draw_composer(frame, chunks[4], app);
-    draw_info_line(frame, chunks[5], app);
-    draw_hints_line(frame, chunks[6], app);
+    draw_pending_input(frame, chunks[5], app);
+    draw_composer(frame, chunks[6], app);
+    draw_info_line(frame, chunks[7], app);
+    draw_hints_line(frame, chunks[8], app);
     if app.picker.is_some() {
         draw_picker(frame, area, app);
     } else if app.active_overlay().is_some() {
         draw_list_overlay(frame, area, app);
     } else if let Some(matches) = app.slash_palette() {
         if !matches.is_empty() {
-            draw_slash_palette(frame, chunks[4], area, app, &matches);
+            draw_slash_palette(frame, chunks[6], area, app, &matches);
         }
     }
     apply_hover_highlight(frame, app);
@@ -2031,14 +2043,79 @@ mod tests {
         let composer_top = composer_top.expect("composer slab is visible");
         assert_eq!(
             composer_top - overlay_row,
-            2,
-            "thinking row must be separated from the composer by one blank row"
+            1,
+            "with no jobs the thinking row sits directly above the composer"
+        );
+        let thinking_bg = buffer[(0, overlay_row)].bg;
+        assert_ne!(thinking_bg, SLAB_BG, "thinking row has no slab background");
+        assert_ne!(
+            thinking_bg, OVERLAY_BG,
+            "thinking row has no overlay background"
+        );
+        let gap_row: String = (0..buffer.area.width)
+            .map(|x| buffer[(x, overlay_row - 1)].symbol())
+            .collect();
+        assert!(
+            gap_row.trim().is_empty(),
+            "a blank row separates the thinking row from the chat body: {gap_row:?}"
         );
         assert_ne!(
-            buffer[(0, overlay_row + 1)].bg,
+            buffer[(0, overlay_row - 1)].bg,
             SLAB_BG,
             "the gap row keeps the default background"
         );
+    }
+
+    #[test]
+    fn thinking_and_jobs_bands_have_no_background_and_jobs_sit_below_thinking() {
+        use crate::core::code_mode::jobs::JobView;
+        use crate::protocol::JobLifetime;
+
+        let mut app = test_app();
+        app.status = "thinking".into();
+        app.running = Some(crate::tui::state::RunningState {
+            cancel: crate::core::cancel::CancelToken::new(),
+            steer: None,
+            queue: None,
+            started: std::time::Instant::now(),
+            _join: std::thread::spawn(|| {}),
+        });
+        app.jobs_running = vec![JobView {
+            id: 4,
+            command: "sleep 30".into(),
+            state: "running",
+            lifetime: JobLifetime::Session,
+            exit_code: None,
+            pid: 104,
+            elapsed_s: 12,
+            finished_at_ms: None,
+            output_path: std::path::PathBuf::from("/tmp/j0004.out"),
+        }];
+        let rows = render_rows(&mut app, 100, 30);
+        let row_of = |needle: &str| {
+            rows.iter()
+                .position(|(row, _)| row.contains(needle))
+                .unwrap_or_else(|| panic!("row containing {needle:?} not found"))
+        };
+        let thinking_row = row_of("Thinking…");
+        let jobs_row = row_of("j0004");
+        let composer_top = rows
+            .iter()
+            .position(|(_, bgs)| bgs[0] == SLAB_BG)
+            .expect("composer slab visible");
+        assert!(
+            thinking_row < jobs_row && jobs_row < composer_top,
+            "order must be thinking -> jobs -> composer: {thinking_row} {jobs_row} {composer_top}"
+        );
+        assert_eq!(
+            jobs_row + 1,
+            composer_top,
+            "jobs strip sits directly above the composer"
+        );
+        assert_ne!(rows[thinking_row].1[0], SLAB_BG);
+        assert_ne!(rows[thinking_row].1[0], OVERLAY_BG);
+        assert_ne!(rows[jobs_row].1[0], SLAB_BG, "jobs strip has no background");
+        assert!(rows[thinking_row - 1].0.trim().is_empty());
     }
 
     #[test]
@@ -2331,6 +2408,63 @@ mod tests {
                 .click_regions
                 .iter()
                 .any(|region| matches!(region.action, ClickAction::OpenJobsOverlay(_)))
+        );
+    }
+
+    #[test]
+    fn overlay_detail_shows_scrollbar_when_tail_overflows() {
+        use crate::tui::state::{ListOverlay, OverlayItem, OverlayKind};
+
+        let make_overlay = |lines: usize| {
+            let detail = (1..=lines)
+                .map(|line| format!("output line {line}"))
+                .collect::<Vec<_>>()
+                .join("\n");
+            ListOverlay::new(
+                OverlayKind::Jobs,
+                vec![OverlayItem {
+                    section: "Running",
+                    label: "j0001 · cmd".into(),
+                    detail,
+                    badge: "● running".into(),
+                    summary: String::new(),
+                    timestamp_ms: None,
+                    peer_online: None,
+                }],
+            )
+        };
+        // Long tail: scrollbar track/thumb visible.
+        let mut app = test_app();
+        app.jobs_overlay = Some(make_overlay(60));
+        let rows = render_rows(&mut app, 100, 24);
+        let screen = rows
+            .iter()
+            .map(|(row, _)| row.as_str())
+            .collect::<Vec<_>>()
+            .join("\n");
+        assert!(
+            screen.contains('▐') || screen.contains('│'),
+            "long detail should show a scrollbar: {screen}"
+        );
+        // Overshooting the scroll position is clamped in place so scrolling
+        // back up responds immediately.
+        app.jobs_overlay.as_mut().unwrap().detail_scroll = 10_000;
+        let _ = render_rows(&mut app, 100, 24);
+        let clamped = app.jobs_overlay.as_ref().unwrap().detail_scroll;
+        assert!(clamped > 0 && clamped < 10_000, "clamped={clamped}");
+
+        // Short detail: no scrollbar characters.
+        let mut app = test_app();
+        app.jobs_overlay = Some(make_overlay(2));
+        let rows = render_rows(&mut app, 100, 24);
+        let screen = rows
+            .iter()
+            .map(|(row, _)| row.as_str())
+            .collect::<Vec<_>>()
+            .join("\n");
+        assert!(
+            !screen.contains('▐'),
+            "short detail must not show a scrollbar"
         );
     }
 

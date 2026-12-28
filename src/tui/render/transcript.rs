@@ -813,7 +813,6 @@ pub(super) fn draw_transcript_overlays(frame: &mut Frame, area: Rect, app: &mut 
         return;
     }
     let bottom = Rect::new(area.x, area.y + area.height - 1, area.width, 1);
-    let mut right_used = 0u16;
     if !app.view.auto_scroll {
         let label = " ↓ Back to bottom ";
         let width = UnicodeWidthStr::width(label).min(area.width as usize) as u16;
@@ -835,7 +834,14 @@ pub(super) fn draw_transcript_overlays(frame: &mut Frame, area: Rect, app: &mut 
             rect,
             action: ClickAction::FollowBottom,
         });
-        right_used = right_used.saturating_add(width + 1);
+    }
+}
+
+/// Running/thinking status row shown in its own band between the transcript
+/// and the jobs strip (no background, separated from the chat body).
+pub(super) fn draw_thinking_line(frame: &mut Frame, area: Rect, app: &mut App) {
+    if area.height == 0 || area.width == 0 {
+        return;
     }
     let Some(running) = &app.running else {
         return;
@@ -846,7 +852,7 @@ pub(super) fn draw_transcript_overlays(frame: &mut Frame, area: Rect, app: &mut 
     let token_rate = app.token_rate.tokens_per_sec(Instant::now());
     let verb = running_verb(app, secs);
     let symbol = running_symbol(app.tick / 2);
-    let budget = area.width.saturating_sub(right_used) as usize;
+    let budget = area.width as usize;
     if budget < 8 {
         return;
     }
@@ -862,13 +868,9 @@ pub(super) fn draw_transcript_overlays(frame: &mut Frame, area: Rect, app: &mut 
     } else {
         short_tail
     };
-    let plain = format!(" {symbol} {verb}{tail}");
-    let width = UnicodeWidthStr::width(plain.as_str()).min(budget).max(1) as u16;
-    let rect = Rect::new(bottom.x, bottom.y, width, 1);
-    frame.render_widget(Clear, rect);
-    frame
-        .buffer_mut()
-        .set_style(rect, Style::default().bg(OVERLAY_BG));
+    let width = UnicodeWidthStr::width(format!(" {symbol} {verb}{tail}").as_str())
+        .min(budget)
+        .max(1) as u16;
     let mut parts: Vec<(String, Style)> = vec![(format!(" {symbol} "), accent_style())];
     parts.extend(
         shimmer_line(&verb, app.tick)
@@ -878,10 +880,9 @@ pub(super) fn draw_transcript_overlays(frame: &mut Frame, area: Rect, app: &mut 
     parts.push((tail, dim_style()));
     frame.render_widget(
         Paragraph::new(Line::from(fit_spans(parts, width as usize))),
-        rect,
+        Rect::new(area.x, area.y, width, 1),
     );
 }
-
 pub(super) fn item_has_running_work(item: &Item) -> bool {
     match item {
         Item::Cell(cell) => cell.running,
