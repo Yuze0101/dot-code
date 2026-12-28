@@ -333,9 +333,12 @@ jobs with lifetime/elapsed plus short-lived finished toasts; clickable to open `
 preselected),
 pending follow-ups, a full-width dark composer slab (`3 + attachment lines`),
 a one-line info footer and a one-line contextual hint/notice footer. The transcript renders each turn as
-`Item::Turn(TurnView)` after `Item::User`: running turns default to a compact six-row live block
-(pulsing circle + current task description, then five non-thinking execution preview lines; clicking
-any row toggles `live_expanded` and shows the detailed work trace directly), completed turns
+`Item::Turn(TurnView)` after `Item::User`: running turns default to a compact live block
+(pulsing circle + `Working for <duration> · <task description> · editing N files +A -R` with
+green/red diff stats plus work counters, followed by only the latest instruction wrapped to at most
+five dim rows; edits keep their diff colors; streaming/final model text renders below the compact
+block; clicking any row toggles `live_expanded` and shows the detailed work trace directly, which
+ends in a clickable `− collapse` row), completed turns
 auto-collapse work to `▸ Worked for … · calls · N files changed +A -R · HH:MM` with final Markdown below
 (failures/conflicts stay expanded; `ToggleTurn` click or `Ctrl+O`). `TurnView` holds `WorkItem`s:
 dim `Narration` (assistant text streamed before a tool), `Reasoning` (two-line wrapped summary +

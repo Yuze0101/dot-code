@@ -266,10 +266,6 @@ const DIFF_ADD_BG: Color = Color::Rgb(20, 40, 29);
 
 const DIFF_DEL_BG: Color = Color::Rgb(45, 23, 26);
 
-fn image_badge(index: usize) -> String {
-    format!("[{}]", index + 1)
-}
-
 fn format_size(bytes: usize) -> String {
     if bytes < 1024 {
         format!("{bytes}B")
@@ -280,17 +276,6 @@ fn format_size(bytes: usize) -> String {
     }
 }
 
-fn has_compact_running_turn(app: &App) -> bool {
-    app.items
-        .iter()
-        .rev()
-        .find_map(|item| match item {
-            Item::Turn(turn) if turn.running => Some(!turn.live_expanded),
-            _ => None,
-        })
-        .unwrap_or(false)
-}
-
 pub fn draw(frame: &mut Frame, app: &mut App) {
     let area = frame.area();
     app.view.click_regions.clear();
@@ -298,9 +283,8 @@ pub fn draw(frame: &mut Frame, app: &mut App) {
     let composer_height = composer_height_for(app, area.width, area.height);
     let jobs_max = max_strip_lines(area.height);
     let jobs_lines = strip_lines(app, area.width, jobs_max);
-    // The compact live turn already carries the breathing light, so the
-    // separate thinking band only appears in the expanded detailed view.
-    let thinking_height = u16::from(app.running.is_some() && !has_compact_running_turn(app));
+    let thinking_height = u16::from(app.running.is_some());
+    let attachments_height = composer_images_height(app, area.width);
     // Always keep one blank row between the transcript and the status bands
     // (the thinking row gets its distance from the chat body here too).
     let gap_height = 1u16;
@@ -310,6 +294,7 @@ pub fn draw(frame: &mut Frame, app: &mut App) {
         let fixed = 2u16
             .saturating_add(gap_height)
             .saturating_add(thinking_height)
+            .saturating_add(attachments_height)
             .saturating_add(pending_height)
             .saturating_add(composer_height)
             .saturating_add(2);
@@ -323,6 +308,7 @@ pub fn draw(frame: &mut Frame, app: &mut App) {
         Constraint::Length(thinking_height),
         Constraint::Length(jobs_height),
         Constraint::Length(pending_height),
+        Constraint::Length(attachments_height),
         Constraint::Length(composer_height),
         Constraint::Length(1),
         Constraint::Length(1),
@@ -341,16 +327,17 @@ pub fn draw(frame: &mut Frame, app: &mut App) {
         draw_jobs_strip(frame, chunks[4], app, shown);
     }
     draw_pending_input(frame, chunks[5], app);
-    draw_composer(frame, chunks[6], app);
-    draw_info_line(frame, chunks[7], app);
-    draw_hints_line(frame, chunks[8], app);
+    draw_composer_images(frame, chunks[6], app);
+    draw_composer(frame, chunks[7], app);
+    draw_info_line(frame, chunks[8], app);
+    draw_hints_line(frame, chunks[9], app);
     if app.picker.is_some() {
         draw_picker(frame, area, app);
     } else if app.active_overlay().is_some() {
         draw_list_overlay(frame, area, app);
     } else if let Some(matches) = app.slash_palette() {
         if !matches.is_empty() {
-            draw_slash_palette(frame, chunks[6], area, app, &matches);
+            draw_slash_palette(frame, chunks[7], area, app, &matches);
         }
     }
     apply_hover_highlight(frame, app);
@@ -611,7 +598,7 @@ mod tests {
             &mut lines,
             &mut headers,
         );
-        assert_eq!(lines.len(), 3, "two content lines + one more row");
+        assert_eq!(lines.len(), 4, "two content lines + one more row + collapse row");
         for line in &lines {
             let width: usize = line
                 .spans
@@ -625,15 +612,16 @@ mod tests {
         assert!(texts[2].contains("+"));
         assert!(texts[2].contains("line"));
         assert!(!texts[2].contains('▸'), "more row has no trailing arrow");
-        assert_eq!(headers.len(), 3, "every thinking line toggles the block");
+        assert!(texts[3].contains("− collapse"));
         assert_eq!(
-            headers.iter().map(|(_, local)| *local).collect::<Vec<_>>(),
-            vec![0, 1, 2]
+            headers,
+            vec![
+                (ClickAction::ToggleReasoning { turn: 4, work: 0 }, 0),
+                (ClickAction::ToggleReasoning { turn: 4, work: 0 }, 1),
+                (ClickAction::ToggleReasoning { turn: 4, work: 0 }, 2),
+                (ClickAction::ToggleTurn(4), 3),
+            ]
         );
-        assert!(headers.iter().all(|(action, _)| matches!(
-            action,
-            ClickAction::ToggleReasoning { turn: 4, work: 0 }
-        )));
 
         let mut turn = TurnView::new(0, false);
         turn.live_expanded = true;
@@ -655,8 +643,13 @@ mod tests {
         let last = line_text(expanded.last().unwrap());
         assert!(last.contains("collapse"));
         assert_eq!(expanded_headers.len(), expanded.len());
+        let (collapse_action, collapse_local) = expanded_headers.last().unwrap();
+        assert_eq!(
+            (collapse_action, *collapse_local),
+            (&ClickAction::ToggleTurn(4), expanded.len() - 1)
+        );
         assert!(
-            expanded_headers
+            expanded_headers[..expanded_headers.len() - 1]
                 .iter()
                 .enumerate()
                 .all(|(local, (action, line))| *line == local
@@ -771,12 +764,20 @@ mod tests {
     }
 
     #[test]
-    fn running_turn_defaults_to_six_line_compact_summary_without_thinking() {
-        let mut turn = TurnView::new(1_700_000_000_000, false);
+    fn running_turn_defaults_to_working_header_and_single_instruction_preview() {
+        let mut turn = TurnView::new(0, false);
         turn.work.push(WorkItem::Reasoning {
             text: "secret thought".into(),
             expanded: false,
         });
+        let mut edit_cell = sample_cell("c0", "eval", vec![sample_edit()]);
+        edit_cell.editing = vec!["src/a.rs".into()];
+        turn.work.push(WorkItem::Activity(ActivityView {
+            id: "edit".into(),
+            kind: ActivityKind::Edits,
+            cells: vec![edit_cell],
+            expanded: true,
+        }));
         let mut running = sample_cell("c1", "eval", Vec::new());
         running.running = true;
         running.description = "run the test suite".into();
@@ -792,23 +793,49 @@ mod tests {
         render_item_at(
             &Item::Turn(turn.clone()),
             Some(7),
-            72,
+            120,
             "⠋",
             &mut lines,
             &mut headers,
         );
-        assert_eq!(lines.len(), 6, "header + five preview rows");
+        assert_eq!(lines.len(), 2, "header + one wrapped instruction");
         let text = lines.iter().map(line_text).collect::<Vec<_>>().join("\n");
-        assert!(text.contains("● run the test suite"), "{text}");
+        assert!(text.contains("● Working for 0ms"), "{text}");
+        assert!(text.contains("run the test suite"), "{text}");
+        assert!(text.contains("editing 1 file +3 -1"), "{text}");
+        assert!(text.contains("running 1 shell command"), "{text}");
+        assert!(text.contains("└ $ echo hi"), "{text}");
         assert!(
             !text.contains("secret thought"),
             "thinking must not be in the compact preview: {text}"
         );
         assert_eq!(
             headers,
-            (0..6)
-                .map(|local| (ClickAction::ToggleTurn(7), local))
-                .collect::<Vec<_>>()
+            vec![
+                (ClickAction::ToggleTurn(7), 0),
+                (ClickAction::ToggleTurn(7), 1)
+            ]
+        );
+
+        let plus = lines[0]
+            .spans
+            .iter()
+            .find(|span| span.content.contains("+3"))
+            .expect("+3 span");
+        let minus = lines[0]
+            .spans
+            .iter()
+            .find(|span| span.content.contains("-1"))
+            .expect("-1 span");
+        assert_eq!(plus.style.fg, Some(Color::Green));
+        assert_eq!(minus.style.fg, Some(Color::Red));
+
+        let command = &lines[1];
+        assert!(
+            command.spans.iter().all(|span| {
+                span.content.trim().is_empty() || span.style.add_modifier.contains(Modifier::DIM)
+            }),
+            "instruction preview is dim: {command:?}"
         );
 
         let lamp_style = |spinner: &str| {
@@ -817,7 +844,7 @@ mod tests {
             render_item_at(
                 &Item::Turn(turn.clone()),
                 None,
-                72,
+                120,
                 spinner,
                 &mut rendered,
                 &mut ignored,
@@ -838,14 +865,14 @@ mod tests {
         let mut expanded_turn = turn.clone();
         expanded_turn.live_expanded = true;
         let mut expanded = Vec::new();
-        let mut ignored = Vec::new();
+        let mut expanded_headers = Vec::new();
         render_item_at(
             &Item::Turn(expanded_turn),
             Some(7),
-            72,
+            120,
             "⠋",
             &mut expanded,
-            &mut ignored,
+            &mut expanded_headers,
         );
         let expanded_text = expanded
             .iter()
@@ -854,10 +881,108 @@ mod tests {
             .join("\n");
         assert!(expanded_text.contains("secret thought"), "{expanded_text}");
         assert!(expanded_text.contains("Ran 1 command"), "{expanded_text}");
+        let collapse_line = expanded
+            .iter()
+            .position(|line| line_text(line).contains("− collapse"))
+            .expect("expanded running view has a collapse row");
+        assert!(
+            expanded_headers.contains(&(ClickAction::ToggleTurn(7), collapse_line)),
+            "collapse row toggles the running turn: {expanded_headers:?}"
+        );
     }
 
     #[test]
-    fn compact_running_turn_replaces_the_thinking_band() {
+    fn compact_running_header_omits_final_body_and_limits_one_instruction() {
+        let mut turn = TurnView::new(0, false);
+        turn.pending_text = "first line\nanalysing parser".into();
+        let mut lines = Vec::new();
+        let mut headers = Vec::new();
+        render_item_at(
+            &Item::Turn(turn.clone()),
+            Some(1),
+            90,
+            "⠋",
+            &mut lines,
+            &mut headers,
+        );
+        let text = lines.iter().map(line_text).collect::<Vec<_>>().join("\n");
+        assert!(lines[0].to_string().contains("● Working for 0ms"), "{text}");
+        assert!(
+            !lines[0].iter().any(|span| span.content.contains("analysing parser")),
+            "final body must not be mixed into the Working for line: {text}"
+        );
+        assert!(
+            text.contains("analysing parser"),
+            "final body still streams below the compact block: {text}"
+        );
+        assert_eq!(
+            headers,
+            vec![(ClickAction::ToggleTurn(1), 0)],
+            "only the compact header row is clickable when the final body follows"
+        );
+
+        turn.pending_text.clear();
+        let mut long = sample_cell("c1", "eval", Vec::new());
+        long.running = true;
+        long.description = "run something long".into();
+        long.code = "echo this-is-a-long-command-".repeat(24);
+        turn.work.push(WorkItem::Activity(ActivityView {
+            id: "c1".into(),
+            kind: ActivityKind::Commands,
+            cells: vec![long],
+            expanded: true,
+        }));
+        let mut wrapped = Vec::new();
+        let mut headers = Vec::new();
+        render_item_at(
+            &Item::Turn(turn),
+            Some(1),
+            40,
+            "⠋",
+            &mut wrapped,
+            &mut headers,
+        );
+        assert_eq!(wrapped.len(), 6, "header + at most five wrapped rows");
+        assert_eq!(headers.len(), 6);
+    }
+
+    #[test]
+    fn compact_running_edit_preview_keeps_diff_colors() {
+        let mut turn = TurnView::new(0, false);
+        let mut edit_cell = sample_cell("c0", "eval", vec![sample_edit()]);
+        edit_cell.editing = vec!["src/a.rs".into()];
+        edit_cell.description = "edit parser".into();
+        turn.work.push(WorkItem::Activity(ActivityView {
+            id: "edit".into(),
+            kind: ActivityKind::Edits,
+            cells: vec![edit_cell],
+            expanded: true,
+        }));
+        let mut lines = Vec::new();
+        let mut headers = Vec::new();
+        render_item_at(
+            &Item::Turn(turn),
+            Some(2),
+            90,
+            "⠋",
+            &mut lines,
+            &mut headers,
+        );
+        assert!(lines.len() > 1, "edit preview rows exist");
+        assert!(lines.len() <= 6, "header + up to five edit preview rows");
+        let text = lines.iter().map(line_text).collect::<Vec<_>>().join("\n");
+        assert!(text.contains("src/a.rs"), "{text}");
+        assert!(text.contains("+3") && text.contains("-1"), "{text}");
+        assert!(
+            lines[1..].iter().flat_map(|line| line.spans.iter()).any(|span| {
+                span.style.bg.is_some() || span.style.fg == Some(Color::Green)
+            }),
+            "edit preview keeps diff styling: {lines:?}"
+        );
+    }
+
+    #[test]
+    fn compact_running_turn_keeps_the_thinking_band() {
         let mut app = test_app();
         app.status = "thinking".into();
         app.running = Some(crate::tui::state::RunningState {
@@ -867,7 +992,7 @@ mod tests {
             started: std::time::Instant::now(),
             _join: std::thread::spawn(|| {}),
         });
-        let mut turn = TurnView::new(1_700_000_000_000, false);
+        let mut turn = TurnView::new(0, false);
         let mut running = sample_cell("c1", "eval", Vec::new());
         running.running = true;
         running.description = "build the parser".into();
@@ -886,10 +1011,11 @@ mod tests {
             .map(|(row, _)| row.as_str())
             .collect::<Vec<_>>()
             .join("\n");
-        assert!(screen.contains("● build the parser"), "{screen}");
+        assert!(screen.contains("● Working for 0ms"), "{screen}");
+        assert!(screen.contains("build the parser"), "{screen}");
         assert!(
-            !screen.contains("Thinking…"),
-            "compact live block owns the status light: {screen}"
+            screen.contains("Thinking…"),
+            "the input thinking row stays visible above the composer: {screen}"
         );
         assert!(
             app.view
@@ -897,7 +1023,7 @@ mod tests {
                 .iter()
                 .filter(|region| matches!(region.action, ClickAction::ToggleTurn(0)))
                 .count()
-                >= 6,
+                >= 2,
             "the compact rows are clickable"
         );
 
@@ -1695,7 +1821,7 @@ mod tests {
     }
 
     #[test]
-    fn composer_inline_image_tokens_render_and_delete_as_blocks() {
+    fn composer_images_render_in_a_wrapping_strip_above_the_input() {
         use base64::Engine as _;
 
         let mut app = test_app();
@@ -1707,36 +1833,54 @@ mod tests {
         app.attach_image("two.png".into(), &png).unwrap();
         assert_eq!(app.composer_text().trim(), "look");
         assert_eq!(app.composer.attachments.len(), 2);
-        let rows = render_rows(&mut app, 80, 24);
-        let composer_row = rows
-            .iter()
-            .map(|(row, _)| row)
-            .find(|row| row.contains("[Image1]"))
-            .expect("image tokens in composer");
+        let slots = composer_image_slots(&app.composer.attachments, 80);
+        assert_eq!(slots.len(), 2);
+        assert_eq!(slots[0].y, slots[1].y, "two images sit side by side");
+        assert!(slots[1].x > slots[0].x, "second image is to the right");
         assert!(
-            composer_row.contains("[Image1]") && composer_row.contains("[Image2]"),
-            "{composer_row:?}"
+            composer_images_height(&app, 80) >= COMPOSER_IMAGE_ROWS + 1,
+            "the strip is reserved above the composer"
+        );
+
+        let rows = render_rows(&mut app, 80, 24);
+        assert!(
+            rows.iter().any(|(row, _)| row.contains("❯ look")),
+            "text stays in the input box"
+        );
+        assert!(
+            rows.iter().all(|(row, _)| !row.contains("[Image")),
+            "image tokens are no longer inline in the composer"
         );
         assert!(
             rows.iter().all(|(row, _)| !row.contains("shot.png")),
-            "composer tokens do not show filenames"
+            "composer thumbnails do not show filenames"
         );
+        assert_eq!(
+            app.transcript_images.len(),
+            2,
+            "composer thumbnails are decoded for drawing"
+        );
+
+        // Narrow width wraps the strip onto multiple rows.
+        let slots = composer_image_slots(&app.composer.attachments, 12);
+        assert!(slots.len() == 2);
         assert!(
-            rows.iter()
-                .all(|(row, _)| !row.contains("Backspace removes")),
-            "the old preview sheet is gone"
+            slots[1].y > slots[0].y || slots[1].x <= slots[0].x,
+            "narrow composer wraps images: {slots:?}"
         );
+
         app.backspace();
         assert_eq!(
             app.composer.attachments.len(),
             1,
-            "backspace deletes the whole token"
+            "backspace deletes the whole attachment"
         );
         assert_eq!(app.composer_text().trim(), "look");
         app.backspace();
         app.backspace();
         assert!(app.composer.attachments.is_empty());
         assert_eq!(app.composer_text().trim(), "look");
+        assert_eq!(composer_images_height(&app, 80), 0);
     }
 
     #[test]
@@ -1872,8 +2016,8 @@ mod tests {
         let rows = render_rows(&mut app, 80, 30);
         assert!(rows.iter().any(|(row, _)| row.contains("❯ look")));
         assert!(
-            rows.iter().any(|(row, _)| row.contains("[1]")),
-            "transcript shows the image caption: {:?}",
+            rows.iter().all(|(row, _)| !row.contains("[1]")),
+            "sent images have no [1] caption badges: {:?}",
             rows.iter().map(|(row, _)| row.trim()).collect::<Vec<_>>()
         );
         assert!(rows.iter().all(|(row, _)| !row.contains("shot.png")));
@@ -2159,6 +2303,62 @@ mod tests {
         assert!(
             overlay.contains("0.0 tok/s"),
             "fresh turn starts at zero rate: {overlay}"
+        );
+    }
+
+    #[test]
+    fn thinking_row_drops_elapsed_time_and_appends_collapsed_thinking() {
+        let mut app = test_app();
+        app.status = "thinking".into();
+        app.output_tokens = 900;
+        app.running = Some(crate::tui::state::RunningState {
+            cancel: crate::core::cancel::CancelToken::new(),
+            steer: None,
+            queue: None,
+            started: std::time::Instant::now(),
+            _join: std::thread::spawn(|| {}),
+        });
+        let mut turn = TurnView::new(0, false);
+        turn.work.push(WorkItem::Reasoning {
+            text: "older thought\nlatest hidden thought   with spaces".into(),
+            expanded: false,
+        });
+        turn.recompute_stats();
+        app.items.push(Item::Turn(turn));
+
+        let rows = render_rows(&mut app, 100, 24);
+        let row = rows
+            .iter()
+            .map(|(row, _)| row.clone())
+            .find(|row| row.contains("Thinking…"))
+            .expect("thinking row visible");
+        assert!(!row.contains(" · 0s"), "elapsed time is gone: {row}");
+        assert!(row.contains("↓ 900 tokens"), "{row}");
+        let rate = row.find("tok/s").expect("token rate");
+        let thought = row
+            .find("latest hidden thought with spaces")
+            .expect("collapsed thinking single line");
+        assert!(rate < thought, "thinking content follows token rate: {row}");
+
+        if let Some(Item::Turn(turn)) = app.items.last_mut() {
+            turn.live_expanded = true;
+            if let Some(WorkItem::Reasoning { expanded, .. }) = turn.work.first_mut() {
+                *expanded = true;
+            }
+        }
+        let rows = render_rows(&mut app, 100, 24);
+        let row = rows
+            .iter()
+            .map(|(row, _)| row.clone())
+            .find(|row| row.contains("Thinking…"))
+            .expect("thinking row visible");
+        assert!(
+            !row.contains("latest hidden thought"),
+            "expanded thinking is not duplicated in the status row: {row}"
+        );
+        assert!(
+            rows.iter().any(|(row, _)| row.contains("latest hidden thought")),
+            "expanded reasoning stays in the transcript"
         );
     }
 

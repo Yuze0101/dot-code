@@ -114,13 +114,15 @@ TUI features: collapsible turns/activities/diffs, streaming Markdown, a composer
 the `/` command palette, overlays (`/model` F2, `/effort` F3, `/tool` F4, `/context`,
 `/peers`, `/jobs`, `/stats`, `/sessions`, `/help`), mouse selection auto-copy,
 inline images and a Braille `dot code` welcome wordmark. While a turn runs it defaults to a
-compact six-row live block (breathing circle + current task description, then five execution
-preview rows without thinking); click any of its rows to expand the detailed work trace. When
-finished it collapses to `▸ Worked for … · calls · N files changed +A -R` with the final answer below.
+compact live block: breathing circle + `Working for …`, task description (running instruction
+description), colored file-change counts and work counters; below it only the latest instruction
+is shown wrapped to at most five dim rows (edits keep diff colors), and streaming/final model
+output renders normally below the compact block. Click any row to expand the detailed work trace;
+the expanded running view ends with a clickable `− collapse` row (Ctrl+O also toggles it). When finished it collapses to `▸ Worked for … · calls ·
+N files changed +A -R` with the final answer below.
 
-In the expanded detailed view, a running turn shows a background-free thinking row above the
-composer (with a blank row between it and the chat body), and whenever managed jobs exist a
-background-free jobs strip sits
+Above the composer, a running turn shows a background-free thinking row (with a blank row
+between it and the chat body), and whenever managed jobs exist a background-free jobs strip sits
 between that row and the composer: `● j0004 · session · pnpm dev · 32s` rows (click to open
 `/jobs` preselected, `Delete` cancels running jobs there); finished jobs fade as short-lived
 toasts in the strip, and an idle session also gets a 4s footer notice. `/jobs` detail tails show
@@ -137,7 +139,8 @@ the draft. If a terminal maps Ctrl+Enter to plain Enter, pressing Enter on an em
 queued messages also steers the next one. Steers interrupt the in-flight model response or tool call at
 once, append the message to `transcript.json` as a user message, and continue the turn (or start
 the next turn if the current one already ended). `↑/↓` on an empty composer recalls input
-history.
+history. Attached images render as a wrapping thumbnail strip above the composer input box (no
+inline `[ImageN]` tokens); sent messages show thumbnails without `[1]` captions.
 
 On TUI startup dot-code checks GitHub releases in the background (cached for 24h, failures
 cached for 1h) and shows an `↑ vX update` indicator plus a one-time notice when a newer version

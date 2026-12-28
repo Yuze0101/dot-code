@@ -1,6 +1,7 @@
 //! Render helpers.
 
 use super::*;
+use crate::tui::state::ComposerImage;
 use std::time::{Duration, Instant};
 
 pub(super) struct ComposerGlyph {
@@ -23,20 +24,6 @@ pub(super) fn composer_hpad(width: u16) -> usize {
 pub(super) fn composer_wrap_width(width: u16) -> usize {
     let hpad = composer_hpad(width);
     (width as usize).saturating_sub(hpad * 2 + 2).max(4)
-}
-
-pub(super) fn composer_image_ordinals(
-    pieces: &[ComposerPiece],
-) -> std::collections::HashMap<u64, usize> {
-    let mut ordinals = std::collections::HashMap::new();
-    let mut order = 0usize;
-    for piece in pieces {
-        if let ComposerPiece::Image(id) = piece {
-            order += 1;
-            ordinals.insert(*id, order);
-        }
-    }
-    ordinals
 }
 
 pub(super) fn composer_file_ordinals(
@@ -74,7 +61,6 @@ pub(super) fn text_block_label(ordinal: usize) -> String {
 pub(super) fn composer_layout(composer: &Composer, wrap_width: usize) -> Vec<ComposerLayoutLine> {
     let pieces = &composer.pieces;
     let wrap_width = wrap_width.max(1);
-    let ordinals = composer_image_ordinals(pieces);
     let text_ordinals = composer_text_block_ordinals(pieces);
     let file_ordinals = composer_file_ordinals(pieces);
     let mut lines: Vec<ComposerLayoutLine> = Vec::new();
@@ -111,26 +97,15 @@ pub(super) fn composer_layout(composer: &Composer, wrap_width: usize) -> Vec<Com
                 });
                 width += ch_width;
             }
-            ComposerPiece::Image(id) => {
-                let ordinal = ordinals.get(&id).copied().unwrap_or(1);
-                let label = format!("[Image{ordinal}]");
-                let label_width = UnicodeWidthStr::width(label.as_str());
-                if width + label_width > wrap_width && !glyphs.is_empty() {
-                    lines.push(ComposerLayoutLine {
-                        glyphs: std::mem::take(&mut glyphs),
-                        start_cursor,
-                        end_cursor: index,
-                    });
-                    width = 0;
-                    start_cursor = index;
-                }
+            ComposerPiece::Image(_) => {
+                // Images live in the thumbnail strip above the input box; keep
+                // a zero-width glyph so cursor/backspace positions stay intact.
                 glyphs.push(ComposerGlyph {
-                    text: label,
+                    text: String::new(),
                     token: true,
                     cursor_before: index,
-                    width: label_width,
+                    width: 0,
                 });
-                width += label_width;
             }
             ComposerPiece::TextBlock(id) => {
                 let ordinal = text_ordinals.get(&id).copied().unwrap_or(1);
@@ -344,6 +319,117 @@ pub(super) fn draw_pending_input(frame: &mut Frame, area: Rect, app: &App) {
         return;
     }
     frame.render_widget(Paragraph::new(Text::from(lines)), area);
+}
+
+pub(super) const COMPOSER_IMAGE_ROWS: u16 = 4;
+const COMPOSER_IMAGE_GAP_X: u16 = 2;
+const COMPOSER_IMAGE_GAP_Y: u16 = 1;
+
+#[derive(Clone, Copy, Debug)]
+pub(super) struct ComposerImageSlot {
+    pub index: usize,
+    pub x: u16,
+    pub y: u16,
+    pub width: u16,
+    pub height: u16,
+}
+
+fn composer_image_width(image: &ComposerImage) -> u16 {
+    let width = image.prepared.width.max(1) as f32;
+    let height = image.prepared.height.max(1) as f32;
+    let cells = (COMPOSER_IMAGE_ROWS as f32 * (width / height) * 2.0).round() as u16;
+    cells.clamp(6, 16)
+}
+
+pub(super) fn composer_image_slots(
+    images: &[ComposerImage],
+    width: u16,
+) -> Vec<ComposerImageSlot> {
+    if images.is_empty() || width < 8 {
+        return Vec::new();
+    }
+    let hpad = composer_hpad(width) as u16;
+    let start_x = hpad + 2;
+    let max_right = width.saturating_sub(hpad).max(start_x + 4);
+    let usable = max_right.saturating_sub(start_x).max(4);
+    let mut slots = Vec::with_capacity(images.len());
+    let mut x = start_x;
+    let mut y = 0u16;
+    for (index, image) in images.iter().enumerate() {
+        let slot_width = composer_image_width(image).min(usable);
+        if x > start_x && x + slot_width > max_right {
+            x = start_x;
+            y += COMPOSER_IMAGE_ROWS + COMPOSER_IMAGE_GAP_Y;
+        }
+        slots.push(ComposerImageSlot {
+            index,
+            x,
+            y,
+            width: slot_width,
+            height: COMPOSER_IMAGE_ROWS,
+        });
+        x += slot_width + COMPOSER_IMAGE_GAP_X;
+    }
+    slots
+}
+
+pub(super) fn composer_images_height(app: &App, width: u16) -> u16 {
+    let slots = composer_image_slots(&app.composer.attachments, width);
+    slots
+        .iter()
+        .map(|slot| slot.y + slot.height)
+        .max()
+        .map(|bottom| bottom + 1)
+        .unwrap_or(0)
+}
+
+pub(super) fn draw_composer_images(frame: &mut Frame, area: Rect, app: &mut App) {
+    if area.height == 0 || area.width == 0 || app.composer.attachments.is_empty() {
+        return;
+    }
+    let slots = composer_image_slots(&app.composer.attachments, area.width);
+    if slots.is_empty() {
+        return;
+    }
+    let entries: Vec<(u64, ImageSummary, ComposerImageSlot)> = slots
+        .into_iter()
+        .filter_map(|slot| {
+            let image = app.composer.attachments.get(slot.index)?;
+            let summary = image.summary();
+            let key = image_summary_key(&summary);
+            Some((key, summary, slot))
+        })
+        .collect();
+    if entries.is_empty() {
+        return;
+    }
+    let mut temp = Buffer::empty(Rect::new(0, 0, area.width, area.height));
+    let mut drew = false;
+    for (key, summary, slot) in entries {
+        if slot.y >= area.height || slot.x >= area.width {
+            continue;
+        }
+        let width = slot.width.min(area.width - slot.x);
+        let height = slot.height.min(area.height - slot.y);
+        if width == 0 || height == 0 {
+            continue;
+        }
+        let rect = Rect::new(slot.x, slot.y, width, height);
+        if let Some(state) = app.image_protocol_for(key, &summary) {
+            let widget = StatefulImage::<ratatui_image::protocol::StatefulProtocol>::default()
+                .resize(Resize::Fit(Some(FilterType::Lanczos3)));
+            StatefulWidget::render(widget, rect, &mut temp, state);
+            drew = true;
+        }
+    }
+    if drew {
+        let frame_buffer = frame.buffer_mut();
+        for y in 0..area.height {
+            for x in 0..area.width {
+                frame_buffer[(area.x + x, area.y + y)] = temp[(x, y)].clone();
+            }
+        }
+    }
 }
 
 pub(super) fn draw_composer(frame: &mut Frame, area: Rect, app: &mut App) {
