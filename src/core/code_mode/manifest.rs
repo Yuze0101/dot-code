@@ -142,8 +142,8 @@ impl Manifest {
             "turn_scoped workers cannot be persistent"
         );
         ensure!(
-            caps.persistent || !(caps.bindings || caps.pop || caps.stack || caps.managed_jobs),
-            "bindings, stack, pop and managed jobs require a persistent worker"
+            caps.persistent || !(caps.bindings || caps.pop || caps.stack),
+            "bindings, stack and pop require a persistent worker"
         );
         Ok(manifest)
     }

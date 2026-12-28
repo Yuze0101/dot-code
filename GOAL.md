@@ -662,6 +662,16 @@ clipboard path parsing, attachment limits/clearing, and chip rendering.
   and `DOT_CODE_UPDATE_URL` for mirrors/tests. Unit tests cover version comparison, fresh/stale
   cache behavior, opt-out, and TUI message handling. `cargo test --lib` green (183 tests).
 
+- 2026-12-28: Bash managed jobs bridge: the Bash worker now declares `managed_jobs` (manifest
+  validation allows managed jobs on non-persistent workers) and exposes an injected `job` shell
+  command (`spawn [--session] [--timeout SECS] [--] PROGRAM [ARGS...]`, `wait ID [TIMEOUT_MS]`,
+  `poll`, `tail ID [LINES]`, `list`, `cancel`). Each execute starts a token-guarded loopback
+  relay; `dot-code-bash --job-client` turns one invocation into a `Worker::Job` request while
+  the host serves `JobResult` frames, so disposable Bash cells use the same session
+  `JobSupervisor`, `$SESSION/jobs/` records, jobs strip, `/jobs` overlay and `<jobs>` digest as
+  JavaScript. Added `tests/bash_protocol.rs`, a fake-provider e2e round trip, prompt/jobs text,
+  plugin manifest metadata and docs.
+
 ## Next
 
 - Keep GOAL.md scope locked. If continuing after v1: only polish items inside the locked stack

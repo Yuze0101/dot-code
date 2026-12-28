@@ -1,0 +1,5 @@
+Managed jobs run child processes in the workspace and own their output files. The `job` command is available in every Bash cell and talks to the host job supervisor:
+- `job spawn [--session] [--timeout SECS] [--] PROGRAM [ARGS...]` starts a job and prints its id. Default lifetime is the current turn, timeout is 120s (0 = no timeout). Use `--session` so the job survives the turn as a suspended session job. `job spawn` does not run a shell; wrap pipelines in `bash -lc '...'`.
+- `job wait ID [TIMEOUT_MS]` waits and prints combined output; exits with the job exit code, or prints `pending` and exits 124 if TIMEOUT_MS elapses first.
+- `job poll ID` prints `true`/`false`; `job tail ID [LINES]` prints the last output lines (default 80); `job list` prints JSON job objects; `job cancel ID` stops the job's process group.
+Up to eight jobs run at once. Turn end and cancellation stop turn-scoped jobs; session-scoped jobs stay suspended until cancelled, timed out, or the session closes. The next model request gets a small <jobs> summary; full output remains in the job output file. Collect or cancel each job once when you no longer need it.

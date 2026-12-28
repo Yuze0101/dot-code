@@ -50,7 +50,7 @@ dot-code acp                   # ACP v1 stdio server
 
 | Mode | Runtime | Notes |
 |---|---|---|
-| `bash` | system Bash, plus bundled **niubash** (`niu`) when present | fresh shell per call; syntax diagnostics; `rg` fallback via `dot-code rg` |
+| `bash` | system Bash, plus bundled **niubash** (`niu`) when present | fresh shell per call; syntax diagnostics; `rg` fallback via `dot-code rg`; managed jobs via the `job` helper |
 | `javascript` | embedded **V8** + `oxc` | persistent notebook, bindings, `stack`/`pop`, diagnostics, managed jobs; no TypeScript |
 | `sql` | embedded **DuckDB** | persistent in-memory database, 512 MB cap, no disk spill, table previews; no `pop` |
 

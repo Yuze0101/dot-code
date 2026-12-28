@@ -1149,7 +1149,7 @@ pub fn build_digest(session_dir: &Path) -> JobsDigest {
     }
 
     let mut text = String::from(
-        "<jobs>\n$DOT_CODE_SESSION_DIR/jobs · javascript: jobs() | tail(id, lines) | wait(id, timeout_ms) | cancel(id)\n",
+        "<jobs>\n$DOT_CODE_SESSION_DIR/jobs · javascript: jobs() | tail(id, lines) | wait(id, timeout_ms) | cancel(id) · bash: job list | tail ID [LINES] | wait ID [MS] | cancel ID\n",
     );
     let mut lines_left = MAX_DIGEST_LINES;
     if !running.is_empty() {

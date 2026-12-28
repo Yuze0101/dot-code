@@ -10,7 +10,7 @@ Everything is one publishable crate, `dot-code-cli` (library `dot_code`):
 
 ```text
 src/protocol               wire types and framing (protocol v1), schemars Action, capabilities
-src/workers/bash           stateless fresh-shell worker with syntax diagnostics and `rg` fallback
+src/workers/bash           stateless fresh-shell worker with syntax diagnostics, `rg` fallback and managed-job bridge
 src/workers/javascript     persistent V8 + oxc notebook (bindings, stack/pop, jobs, diagnostics)
 src/workers/sql            persistent DuckDB notebook (Arrow preview, table cache)
 src/core                   agent loop, transcript type, provider clients, code-mode runtime, metrics
@@ -147,7 +147,12 @@ probes the worker's `Prompt` exchange once and caches instructions (+ jobs text)
   `seen.json` tracks which events the model has seen; a bounded wire-only `<jobs>` block (running
   jobs + unacknowledged terminal events, 1000 chars / 8 lines) is appended to `wire_context` and
   acknowledged only after a successful provider response. JS helpers: `spawn(..., lifetime)`,
-  `wait(id, timeout_ms)`, `jobs()`, `tail(id, lines)`.
+  `wait(id, timeout_ms)`, `jobs()`, `tail(id, lines)`. Bash helpers: `job spawn [--session]
+  [--timeout SECS] [--] PROGRAM [ARGS...]`, `job wait|poll|tail|list|cancel`, exposed by an
+  injected `job` shell function and a `--job-client` subcommand of `dot-code-bash`; the worker
+  runs a per-cell loopback relay (token-guarded) that turns client requests into `Worker::Job`
+  frames while the host serves `JobResult` replies, so disposable non-persistent Bash workers
+  can use managed jobs too.
 - `CodeModeRuntime` owns per-session live workers (persistent modes only) and a `JobHandle`.
   `eval`/`stack`/`pop` reuse the live worker; `inspect` and non-persistent modes always use a
   disposable worker. Worker errors/timeouts remove the live worker for that mode.
@@ -161,7 +166,10 @@ probes the worker's `Prompt` exchange once and caches instructions (+ jobs text)
   -s` with `LC_ALL=C`; executes `-lc` on Unix / `-c` on Windows with the `rg` fallback prelude
   prepended. Shell order: `DOT_CODE_BASH`, `DOT_CODE_NIU`, bundled `shell/niu(.exe)`, then
   discovered Bash/Git Bash (WSL stubs rejected). Linux worker reaps background children with
-  `waitpid(WNOHANG)` between calls; the host kills the process group on cleanup.
+  `waitpid(WNOHANG)` between calls; the host kills the process group on cleanup. During execute
+  it starts a loopback relay with a random token, exports `DOT_CODE_BASH_JOB_{ADDR,TOKEN,CLIENT}`
+  and prepends `jobs.bash`, which defines `job` as `dot-code-bash --job-client ...` (one request
+  per invocation; default timeout 120s, `--session` opts into a suspended session job).
 - **Images**: `images::prepare` validates PNG/JPEG/GIF/WEBP, resizes/re-encodes to the 4 MB output budget (20 MB input, 40 MP limit); TUI `ComposerImage` attachments (native clipboard via `wl-paste`/`xclip`/`pngpaste`/PowerShell, or pasted image file paths) flow through `Session::run_turn` / `Agent::run_turn` as canonical `input_image` data URLs (`user_message_with_images`), are summarized in `AgentEvent::UserMessage`/`ImageSummary` (width/height/bytes), validated by `context::validate` (8 per message, 64 per transcript), and rendered as chips in the composer and user card; providers transcode to Responses `input_image`, Chat `image_url`, Anthropic base64 image blocks.
 - **JavaScript**: embedded V8 (v8 158.1.0) + `oxc` 0.163 cell parsing and prelude helpers;
   `history` keeps lexical binding layers for stack/pop without replay; failed cells roll back new

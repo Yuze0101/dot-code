@@ -1127,3 +1127,49 @@ fn field_spawn_timeout_cancels_spawned_worker() {
         );
     }
 }
+
+#[test]
+fn bash_managed_jobs_round_trip_through_host_supervisor() {
+    let provider = start_fake_provider();
+    let env = TestEnv::new(&provider);
+    let result = env.run(&[
+        "exec",
+        "--model",
+        "fake-model",
+        "--tool",
+        "bash",
+        "bash jobs task",
+    ]);
+    assert!(
+        result.status.success(),
+        "bash jobs exec failed: {}",
+        String::from_utf8_lossy(&result.stderr)
+    );
+    assert_eq!(
+        String::from_utf8_lossy(&result.stdout).trim(),
+        "Bash jobs done."
+    );
+    let job_id = fs::read_to_string(env.work.join("job-id.txt")).unwrap();
+    assert!(!job_id.trim().is_empty(), "job id missing");
+    let listed = fs::read_to_string(env.work.join("job-list.json")).unwrap();
+    let jobs: Value = serde_json::from_str(&listed).unwrap();
+    let job = jobs
+        .as_array()
+        .and_then(|rows| rows.first())
+        .expect("job list entry");
+    assert_eq!(job["state"], "exited", "{listed}");
+    assert_eq!(job["lifetime"], "session", "{listed}");
+    assert_eq!(job["exit_code"], 3, "{listed}");
+    let session = env.sessions().pop().unwrap();
+    let record: Value =
+        serde_json::from_str(&fs::read_to_string(session.join("jobs/j0001.json")).unwrap())
+            .unwrap();
+    assert_eq!(record["state"], "exited");
+    assert_eq!(record["lifetime"], "session");
+    let events = fs::read_to_string(session.join("jobs/events.jsonl")).unwrap();
+    assert!(events.contains("\"event\":\"started\""), "{events}");
+    assert!(events.contains("\"event\":\"exited\""), "{events}");
+    let transcript = env.latest_transcript();
+    assert!(transcript.contains("from-bash-job"), "{transcript}");
+    assert!(transcript.contains("wait-rc=3"), "{transcript}");
+}
