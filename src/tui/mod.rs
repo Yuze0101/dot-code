@@ -2,11 +2,14 @@ mod clipboard;
 mod commands;
 mod jobs;
 mod markdown;
+mod remote;
 mod render;
 mod state;
 mod welcome;
 mod widgets;
 
+use crate::app::host::{HostRequest, HostResponse};
+use crate::app::protocol::{EventEnvelope, SessionEvent, SessionSnapshot};
 #[cfg(test)]
 use crate::core::cancel::CancelToken;
 use crate::core::images::{ImageSummary, PreparedImage};
@@ -70,50 +73,75 @@ pub fn run(home: Home, config: Config, options: TuiOptions) -> Result<()> {
         Some(cwd) => cwd.clone(),
         None => std::env::current_dir()?,
     };
-    let mut session = match &options.session {
-        Some(id) => {
-            let full = crate::app::session::resolve_id(&home, id).map_err(anyhow::Error::msg)?;
-            crate::app::session::open(&home, &full).map_err(anyhow::Error::msg)?
-        }
-        None => crate::app::session::open_or_create(
-            &home,
-            &cwd,
-            None,
-            options.tool.as_deref().or(config.tool.as_deref()),
-            options.model.as_deref(),
-        )
-        .map_err(anyhow::Error::msg)?,
-    };
-    if let Some(tool) = &options.tool {
-        crate::app::session::set_tool(&mut session, tool).map_err(anyhow::Error::msg)?;
-    }
-    if let Some(model) = &options.model {
-        crate::app::session::set_model(&mut session, Some(model)).map_err(anyhow::Error::msg)?;
-    }
-    if options.name.is_some() || options.role.is_some() {
-        crate::app::session::set_identity(
-            &mut session,
-            options.name.as_deref(),
-            options.role.as_deref(),
-        )
-        .map_err(anyhow::Error::msg)?;
-    }
-    if let Some(effort) = &options.effort {
-        crate::app::session::set_effort(&mut session, Some(effort)).map_err(anyhow::Error::msg)?;
-    }
     let mode_warnings = crate::host::available_modes(&options.extra_dirs).warnings;
-    let handle = crate::app::session::build_handle(&home, &options.extra_dirs, session)
-        .map_err(anyhow::Error::msg)?;
     let (tx, rx) = channel::<TuiMessage>();
     let mut app = App::new(
-        home,
-        config,
-        options.extra_dirs,
+        home.clone(),
+        config.clone(),
+        options.extra_dirs.clone(),
         tx,
-        PathBuf::from(&handle.session.meta.cwd),
+        cwd.clone(),
     );
-    app.install_session(handle, true)
-        .map_err(anyhow::Error::msg)?;
+    let in_process = matches!(
+        std::env::var("DOT_CODE_TUI_INPROCESS").as_deref(),
+        Ok("1") | Ok("true")
+    );
+    if !in_process {
+        match remote::RemoteHandle::connect(&home, &options.extra_dirs) {
+            Ok(handle) => app.remote = Some(handle),
+            Err(error) => {
+                eprintln!("warning: session daemon unavailable ({error}); running in-process")
+            }
+        }
+    }
+    if app.is_remote() {
+        // Daemon-backed session: the daemon owns the handle, so another client
+        // (desktop, ACP, another TUI) can attach to the same live session.
+        let snapshot = open_remote_startup_session(&app, &options, &cwd)?;
+        app.open_remote_session_tab(&snapshot, true)
+            .map_err(anyhow::Error::msg)?;
+        app.subscribe_remote(&snapshot.session_id);
+    } else {
+        let mut session = match &options.session {
+            Some(id) => {
+                let full =
+                    crate::app::session::resolve_id(&home, id).map_err(anyhow::Error::msg)?;
+                crate::app::session::open(&home, &full).map_err(anyhow::Error::msg)?
+            }
+            None => crate::app::session::open_or_create(
+                &home,
+                &cwd,
+                None,
+                options.tool.as_deref().or(config.tool.as_deref()),
+                options.model.as_deref(),
+            )
+            .map_err(anyhow::Error::msg)?,
+        };
+        if let Some(tool) = &options.tool {
+            crate::app::session::set_tool(&mut session, tool).map_err(anyhow::Error::msg)?;
+        }
+        if let Some(model) = &options.model {
+            crate::app::session::set_model(&mut session, Some(model))
+                .map_err(anyhow::Error::msg)?;
+        }
+        if options.name.is_some() || options.role.is_some() {
+            crate::app::session::set_identity(
+                &mut session,
+                options.name.as_deref(),
+                options.role.as_deref(),
+            )
+            .map_err(anyhow::Error::msg)?;
+        }
+        if let Some(effort) = &options.effort {
+            crate::app::session::set_effort(&mut session, Some(effort))
+                .map_err(anyhow::Error::msg)?;
+        }
+        let handle = crate::app::session::build_handle(&home, &options.extra_dirs, session)
+            .map_err(anyhow::Error::msg)?;
+        app.cwd_for_new = PathBuf::from(&handle.session.meta.cwd);
+        app.install_session(handle, true)
+            .map_err(anyhow::Error::msg)?;
+    }
     for warning in mode_warnings {
         app.notice(format!("code mode warning: {warning}"));
     }
@@ -164,6 +192,103 @@ pub fn run(home: Home, config: Config, options: TuiOptions) -> Result<()> {
         println!("  dot-code tui --session {resume_session_id}");
     }
     result
+}
+
+/// Resolve the startup session through the daemon: open an existing session
+/// (unarchiving it), or reuse/create a workspace session, applying launch
+/// overrides.
+fn open_remote_startup_session(
+    app: &App,
+    options: &TuiOptions,
+    cwd: &std::path::Path,
+) -> Result<SessionSnapshot> {
+    match &options.session {
+        Some(id) => {
+            let response = app
+                .remote_request(HostRequest::OpenSession {
+                    session_id: id.clone(),
+                })
+                .map_err(anyhow::Error::msg)?;
+            let HostResponse::Snapshot { snapshot } = response else {
+                anyhow::bail!("unexpected open response: {response:?}");
+            };
+            if snapshot.archived {
+                let _ = app
+                    .remote_request(HostRequest::ArchiveSession {
+                        session_id: snapshot.session_id.clone(),
+                        archived: false,
+                    })
+                    .map_err(anyhow::Error::msg)?;
+            }
+            apply_remote_overrides(app, &snapshot.session_id, options)?;
+            snapshot_with(app, &snapshot.session_id)
+        }
+        None => {
+            let tool = options.tool.clone().or_else(|| app.config.tool.clone());
+            let response = app
+                .remote_request(HostRequest::OpenOrCreateSession {
+                    cwd: cwd.to_string_lossy().into_owned(),
+                    title: None,
+                    tool,
+                    model: options.model.clone(),
+                    effort: options.effort.clone(),
+                    name: options.name.clone(),
+                    role: options.role.clone(),
+                })
+                .map_err(anyhow::Error::msg)?;
+            let HostResponse::Snapshot { snapshot } = response else {
+                anyhow::bail!("unexpected open response: {response:?}");
+            };
+            Ok(snapshot)
+        }
+    }
+}
+
+/// Re-fetch a snapshot after launch overrides so the tab reflects them.
+fn snapshot_with(app: &App, session_id: &str) -> Result<SessionSnapshot, anyhow::Error> {
+    let response = app
+        .remote_request(HostRequest::Snapshot {
+            session_id: session_id.to_string(),
+        })
+        .map_err(anyhow::Error::msg)?;
+    match response {
+        HostResponse::Snapshot { snapshot } => Ok(snapshot),
+        other => anyhow::bail!("unexpected snapshot response: {other:?}"),
+    }
+}
+
+/// Apply explicit CLI launch overrides to a daemon-hosted session.
+fn apply_remote_overrides(app: &App, session_id: &str, options: &TuiOptions) -> Result<()> {
+    if let Some(tool) = &options.tool {
+        app.remote_request(HostRequest::SetTool {
+            session_id: session_id.to_string(),
+            tool: tool.clone(),
+        })
+        .map_err(anyhow::Error::msg)?;
+    }
+    if let Some(model) = &options.model {
+        app.remote_request(HostRequest::SetModel {
+            session_id: session_id.to_string(),
+            model: Some(model.clone()),
+        })
+        .map_err(anyhow::Error::msg)?;
+    }
+    if options.name.is_some() || options.role.is_some() {
+        app.remote_request(HostRequest::SetIdentity {
+            session_id: session_id.to_string(),
+            name: options.name.clone(),
+            role: options.role.clone(),
+        })
+        .map_err(anyhow::Error::msg)?;
+    }
+    if let Some(effort) = &options.effort {
+        app.remote_request(HostRequest::SetEffort {
+            session_id: session_id.to_string(),
+            effort: Some(effort.clone()),
+        })
+        .map_err(anyhow::Error::msg)?;
+    }
+    Ok(())
 }
 
 fn current_session_id(app: &App) -> String {
@@ -296,6 +421,9 @@ fn event_loop(
     app.composer.image_picker = detect_image_picker();
     drain_terminal_replies();
     loop {
+        if drain_remote(app) {
+            dirty = true;
+        }
         while let Ok(message) = rx.try_recv() {
             if is_stream_delta(&message) {
                 pending_stream.push(message);
@@ -461,6 +589,212 @@ fn rewind_cancelled_submission(tab: &mut crate::tui::state::SessionTab) -> bool 
         "turn cancelled · message returned to composer: {restored_text}"
     ));
     true
+}
+
+/// Drain messages from the daemon event thread and apply them to the tabs.
+fn drain_remote(app: &mut App) -> bool {
+    let mut messages = Vec::new();
+    let mut closed = None;
+    if let Some(remote) = app.remote.as_ref() {
+        loop {
+            match remote.try_recv() {
+                Ok(message) => messages.push(message),
+                Err(std::sync::mpsc::TryRecvError::Empty) => break,
+                Err(std::sync::mpsc::TryRecvError::Disconnected) => {
+                    closed = Some("session daemon connection closed".to_string());
+                    break;
+                }
+            }
+        }
+    }
+    if messages.is_empty() && closed.is_none() {
+        return false;
+    }
+    let mut changed = false;
+    for message in messages {
+        match message {
+            remote::RemoteMessage::Attached { attach } => {
+                let Some(index) = app.tab_index_by_session(&attach.session_id) else {
+                    continue;
+                };
+                if app.tabs[index].info.is_none() {
+                    let _ = app.install_remote_session(index, &attach.snapshot, true);
+                } else {
+                    app.refresh_tab_from_snapshot(index, &attach.snapshot);
+                }
+                for envelope in attach.replayed {
+                    handle_remote_event(app, envelope);
+                }
+                changed = true;
+            }
+            remote::RemoteMessage::Event(envelope) => {
+                handle_remote_event(app, envelope);
+                changed = true;
+            }
+            remote::RemoteMessage::Error { message } => {
+                app.notice(format!("session daemon: {message}"));
+                changed = true;
+            }
+            remote::RemoteMessage::Closed { error } => {
+                app.notice(format!("session daemon disconnected: {error}"));
+                changed = true;
+            }
+        }
+    }
+    if let Some(error) = closed {
+        app.notice(error);
+        changed = true;
+    }
+    changed
+}
+
+/// Apply one daemon session event to the matching tab. Mirrors
+/// `handle_message` for local worker events, minus local handle ownership.
+fn handle_remote_event(app: &mut App, envelope: EventEnvelope) {
+    let session_id = envelope.session_id;
+    let Some(index) = app.tab_index_by_session(&session_id) else {
+        return;
+    };
+    let active = index == app.active_tab;
+    match envelope.event {
+        SessionEvent::Agent { event } => {
+            if matches!(event, crate::core::agent::AgentEvent::TurnStarted { .. }) {
+                app.tabs[index].controller.note_remote_turn_started();
+            }
+            app.tabs[index].apply_event(event);
+        }
+        SessionEvent::TurnFinished {
+            status,
+            outcome,
+            error,
+        } => finish_remote_turn(app, index, status, outcome, error),
+        SessionEvent::UserCell { cell } => finish_remote_user_cell(app, index, cell),
+        SessionEvent::JobsChanged { .. } => {
+            let panel_changed = app.tabs[index].refresh_jobs_panel();
+            let overlay_changed = app.tabs[index].refresh_jobs_overlay();
+            if !panel_changed && !overlay_changed {
+                return;
+            }
+        }
+        SessionEvent::PeersChanged { .. } => {
+            let home = app.home.clone();
+            app.tabs[index].refresh_peers_with(&home);
+        }
+    }
+    if !active {
+        app.tabs[index].attention = true;
+    }
+}
+
+fn finish_remote_turn(
+    app: &mut App,
+    index: usize,
+    status: String,
+    outcome: Option<crate::core::agent::TurnOutcome>,
+    error: Option<String>,
+) {
+    let home = app.home.clone();
+    let session_id = app.tabs[index]
+        .info
+        .as_ref()
+        .map(|info| info.session_id.clone())
+        .unwrap_or_default();
+    let cancelled =
+        outcome.as_ref().is_some_and(|outcome| outcome.cancelled) || status == "cancelled";
+    let rewound = outcome
+        .as_ref()
+        .is_some_and(|outcome| outcome.cancelled && outcome.rewound_user_message);
+    let fallback_ms = app.tabs[index]
+        .controller
+        .turn_started()
+        .map(|started| started.elapsed().as_millis() as u64)
+        .unwrap_or(0);
+    {
+        let tab = &mut app.tabs[index];
+        if rewound && rewind_cancelled_submission(tab) {
+            // message returned to composer
+        } else {
+            tab.turn_submission = None;
+        }
+        tab.token_rate.end_request();
+        tab.finish_active_turn_with_fallback(
+            if cancelled { "cancelled" } else { "completed" },
+            fallback_ms,
+        );
+        tab.controller.note_remote_turn_finished();
+    }
+    // Refresh metadata (auto-filled title, counters) from the daemon.
+    if !session_id.is_empty()
+        && let Ok(snapshot) = snapshot_with(app, &session_id)
+    {
+        app.refresh_tab_from_snapshot(index, &snapshot);
+    }
+    let title = app.tabs[index]
+        .info
+        .as_ref()
+        .map(|info| info.title.clone())
+        .unwrap_or_else(|| session_id.chars().take(8).collect());
+    {
+        let tab = &mut app.tabs[index];
+        if let Some(error) = error {
+            tab.status = "error".to_string();
+            tab.items.push(Item::Error(error.clone()));
+            tab.notice(format!("turn failed: {error}"));
+        } else if cancelled {
+            tab.status = "cancelled".to_string();
+            if !rewound {
+                tab.notice("turn cancelled");
+            }
+        } else {
+            tab.status = "idle".to_string();
+        }
+        tab.refresh_peers_with(&home);
+    }
+    if index != app.active_tab {
+        app.tabs[index].attention = true;
+        let active = app.active_tab;
+        app.tabs[active].notice(format!("session {title} finished"));
+    }
+    if let Some(next) = app.tabs[index].followups.first().cloned() {
+        app.tabs[index].followups.remove(0);
+        start_turn_for_tab(app, index, next.text, next.images);
+    }
+}
+
+fn finish_remote_user_cell(app: &mut App, index: usize, cell: crate::runtime::UserCellResult) {
+    let home = app.home.clone();
+    let cell = crate::tui::state::adapter::cell_view_from_user_cell(cell);
+    {
+        let tab = &mut app.tabs[index];
+        tab.controller.note_remote_turn_finished();
+        tab.status = "idle".to_string();
+        let tool = cell.tool.clone();
+        let status = cell.status;
+        let call_id = cell.call_id.clone();
+        let position = tab
+            .items
+            .iter()
+            .rposition(|item| matches!(item, Item::Cell(existing) if existing.call_id == call_id));
+        if let Some(position) = position {
+            tab.items[position] = Item::Cell(cell);
+        } else {
+            tab.items.push(Item::Cell(cell));
+        }
+        tab.view.auto_scroll = true;
+        if status == 130 {
+            tab.notice(format!("user cell {tool} cancelled"));
+        } else {
+            tab.notice(format!("user cell {tool} finished with status {status}"));
+        }
+        tab.refresh_peers_with(&home);
+    }
+    if index != app.active_tab {
+        app.tabs[index].attention = true;
+    }
+    if let Some(next) = app.tabs[index].followups.first().cloned() {
+        app.tabs[index].followups.remove(0);
+        start_turn_for_tab(app, index, next.text, next.images);
+    }
 }
 
 fn handle_message(app: &mut App, message: TuiMessage) {

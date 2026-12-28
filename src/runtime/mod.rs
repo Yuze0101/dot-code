@@ -99,8 +99,19 @@ impl PeerInbox {
     /// Seed display baseline from already-read messages so a fresh view does
     /// not replay old history.
     pub fn seed_session(home: &Home, session: &Session) -> Self {
-        let seen = read_seen(&session.dir);
-        let inbox = read_inbox(home.root(), Path::new(&session.meta.cwd), &session.meta.id);
+        Self::seed_dir(
+            home,
+            &session.dir,
+            Path::new(&session.meta.cwd),
+            &session.meta.id,
+        )
+    }
+
+    /// Seed the display baseline for a session known only by its id/paths
+    /// (used by remote frontends that do not hold the session lock).
+    pub fn seed_dir(home: &Home, session_dir: &Path, workspace: &Path, session_id: &str) -> Self {
+        let seen = read_seen(session_dir);
+        let inbox = read_inbox(home.root(), workspace, session_id);
         let displayed = inbox
             .into_iter()
             .filter(|message| seen.message_read.contains(&message.id))

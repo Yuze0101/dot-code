@@ -7,9 +7,11 @@
 use crate::app::cell;
 use crate::app::context;
 use crate::app::history::{SessionHistory, load_session_history};
+use crate::app::host::{HostRequest, HostResponse};
 use crate::app::jobs::{JobMonitor, JobPoll};
-use crate::app::protocol::{SessionSnapshot, WireJob};
+use crate::app::protocol::{SessionSnapshot, WireImage, WireJob, WireSteer};
 use crate::app::session::{self, PendingApplyError, PendingSessionSettings};
+use crate::app::transport::HostTransport;
 use crate::core::code_mode::jobs::{JobControl, JobView};
 use crate::core::images::PreparedImage;
 use crate::core::steer::SteerMessage;
@@ -17,6 +19,7 @@ use crate::host::{Config, Home, SessionMeta};
 use crate::peering::Message;
 use crate::runtime::{self, Handle, PeerInbox, TurnTask, WorkerEvent};
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::sync::mpsc::Sender;
 use std::time::Instant;
 
@@ -27,6 +30,37 @@ pub struct JobPanelRefresh {
     pub changed: bool,
     /// Jobs that transitioned from running to finished (or appeared fresh).
     pub newly_finished: Vec<JobView>,
+}
+
+/// Convert prepared images into wire image payloads.
+fn wire_images(images: &[PreparedImage]) -> Vec<WireImage> {
+    images
+        .iter()
+        .enumerate()
+        .map(|(index, image)| WireImage::from_prepared(image, Some(format!("image-{}", index + 1))))
+        .collect()
+}
+
+/// Map a wire job projection back into the view model used by local polls.
+fn wire_job_to_view(job: &WireJob) -> JobView {
+    JobView {
+        id: job.id,
+        command: job.command.clone(),
+        state: match job.state.as_str() {
+            "running" => "running",
+            "exited" => "exited",
+            "timed_out" => "timed_out",
+            "cancelled" => "cancelled",
+            "lost" => "lost",
+            _ => "lost",
+        },
+        lifetime: job.lifetime,
+        exit_code: job.exit_code,
+        pid: job.pid,
+        elapsed_s: job.elapsed_s,
+        finished_at_ms: job.finished_at_ms,
+        output_path: PathBuf::from(&job.output_path),
+    }
 }
 
 #[derive(Default)]
@@ -43,6 +77,11 @@ pub struct SessionController {
     jobs_running: Vec<JobView>,
     peer_inbox: PeerInbox,
     peer_alerts: Vec<String>,
+    /// When set, session mutations and turn lifecycle go through a host
+    /// transport (daemon) instead of a locally held `Handle`.
+    transport: Option<Arc<dyn HostTransport>>,
+    /// Start time of the remote turn tracked through the transport.
+    remote_started: Option<Instant>,
 }
 
 impl SessionController {
@@ -53,20 +92,28 @@ impl SessionController {
     // ---- handle / turn lifecycle ----
 
     pub fn has_handle(&self) -> bool {
-        self.handle.is_some()
+        self.handle.is_some() || self.transport.is_some()
     }
 
     /// True when a session is installed (idle handle or a turn/user cell in flight).
     pub fn has_live_session(&self) -> bool {
-        self.handle.is_some() || self.turn.is_some()
+        self.handle.is_some() || self.turn.is_some() || self.transport.is_some()
+    }
+
+    /// True when this controller drives a daemon-hosted session.
+    pub fn is_remote(&self) -> bool {
+        self.transport.is_some()
     }
 
     pub fn is_running(&self) -> bool {
-        self.turn.is_some()
+        self.turn.is_some() || self.remote_started.is_some()
     }
 
     pub fn turn_started(&self) -> Option<Instant> {
-        self.turn.as_ref().map(|turn| turn.started)
+        self.turn
+            .as_ref()
+            .map(|turn| turn.started)
+            .or(self.remote_started)
     }
 
     pub fn session_id(&self) -> Option<&str> {
@@ -74,13 +121,17 @@ impl SessionController {
     }
 
     pub fn session_meta(&self) -> Option<&SessionMeta> {
-        self.handle.as_ref().map(|handle| &handle.session.meta)
+        self.handle
+            .as_ref()
+            .map(|handle| &handle.session.meta)
+            .or(self.cached_meta.as_ref())
     }
 
     pub fn session_dir(&self) -> Option<&Path> {
         self.handle
             .as_ref()
             .map(|handle| handle.session.dir.as_path())
+            .or(self.cached_dir.as_deref())
     }
 
     pub fn cached_session_dir(&self) -> Option<PathBuf> {
@@ -92,15 +143,16 @@ impl SessionController {
     }
 
     pub fn session_workspace(&self) -> Option<&Path> {
-        self.handle
-            .as_ref()
-            .map(|handle| Path::new(&handle.session.meta.cwd))
+        self.session_meta().map(|meta| Path::new(&meta.cwd))
     }
 
     pub fn identity(&self) -> Option<(Option<String>, Option<String>)> {
-        self.handle
+        if let Some(handle) = self.handle.as_ref() {
+            return Some(session::identity(&handle.session));
+        }
+        self.cached_meta
             .as_ref()
-            .map(|handle| session::identity(&handle.session))
+            .map(|meta| (meta.name.clone(), meta.role.clone()))
     }
 
     /// Serializable snapshot for a transport client (works even while the
@@ -143,6 +195,124 @@ impl SessionController {
         }
     }
 
+    /// Install a daemon-hosted session snapshot. Mutations and turns go
+    /// through `transport`; read-only views (jobs/peers/context/history) still
+    /// use the local session directory because the daemon shares the same home.
+    pub fn install_remote(
+        &mut self,
+        snapshot: &SessionSnapshot,
+        home: &Home,
+        transport: Arc<dyn HostTransport>,
+        seed_peers: bool,
+    ) {
+        let id = snapshot.session_id.clone();
+        let changed = self.session_id.as_deref() != Some(id.as_str());
+        let dir = home.session_dir(&id);
+        self.cached_meta = Some(SessionMeta {
+            id: id.clone(),
+            title: snapshot.title.clone(),
+            cwd: snapshot.cwd.clone(),
+            name: snapshot.name.clone(),
+            role: snapshot.role.clone(),
+            created_at_ms: 0,
+            updated_at_ms: 0,
+            tool: snapshot.tool.clone(),
+            model: snapshot.model.clone(),
+            reasoning_effort: snapshot.effort.clone(),
+            context_window_override: snapshot.context_window_override,
+            turns: 0,
+            calls: 0,
+            archived: snapshot.archived,
+            title_auto: false,
+        });
+        self.cached_dir = Some(dir.clone());
+        self.cached_tools = snapshot.tools.clone();
+        self.jobs_running = snapshot.jobs_running.iter().map(wire_job_to_view).collect();
+        self.peer_alerts = snapshot.peer_alerts.clone();
+        if changed {
+            self.job_monitor.reset();
+        }
+        self.session_id = Some(id.clone());
+        if seed_peers {
+            self.peer_inbox = PeerInbox::seed_dir(home, &dir, Path::new(&snapshot.cwd), &id);
+        }
+        self.transport = Some(transport);
+        self.remote_started = if snapshot.running {
+            Some(Instant::now())
+        } else {
+            None
+        };
+    }
+
+    /// Apply a fresh snapshot (for example after another client changed the
+    /// session or after a reconnect) without dropping the transport.
+    pub fn apply_remote_snapshot(&mut self, snapshot: &SessionSnapshot) {
+        if let Some(meta) = self.cached_meta.as_mut() {
+            meta.title = snapshot.title.clone();
+            meta.tool = snapshot.tool.clone();
+            meta.model = snapshot.model.clone();
+            meta.reasoning_effort = snapshot.effort.clone();
+            meta.name = snapshot.name.clone();
+            meta.role = snapshot.role.clone();
+            meta.context_window_override = snapshot.context_window_override;
+            meta.archived = snapshot.archived;
+        }
+        self.cached_tools = snapshot.tools.clone();
+        self.jobs_running = snapshot.jobs_running.iter().map(wire_job_to_view).collect();
+        self.peer_alerts = snapshot.peer_alerts.clone();
+        if snapshot.running && self.remote_started.is_none() {
+            self.remote_started = Some(Instant::now());
+        } else if !snapshot.running {
+            self.remote_started = None;
+        }
+    }
+
+    /// Mark a remote turn as started (our submit or another client's
+    /// `TurnStarted` event).
+    pub fn note_remote_turn_started(&mut self) {
+        if self.transport.is_some() && self.remote_started.is_none() {
+            self.remote_started = Some(Instant::now());
+        }
+    }
+
+    /// Mark a remote turn as finished.
+    pub fn note_remote_turn_finished(&mut self) {
+        self.remote_started = None;
+    }
+
+    /// Replace the remote jobs list from a `JobsChanged` event.
+    pub fn set_remote_jobs(&mut self, running: &[WireJob]) {
+        self.jobs_running = running.iter().map(wire_job_to_view).collect();
+    }
+
+    fn require_session_id(&self) -> Result<String, String> {
+        self.session_id
+            .clone()
+            .ok_or_else(|| "No active session".to_string())
+    }
+
+    fn require_session_dir(&self) -> Result<PathBuf, String> {
+        self.cached_dir
+            .clone()
+            .or_else(|| self.session_dir().map(Path::to_path_buf))
+            .ok_or_else(|| "No active session".to_string())
+    }
+
+    fn remote_request(&self, request: HostRequest) -> Result<HostResponse, String> {
+        let Some(transport) = self.transport.as_ref() else {
+            return Err("No active session".to_string());
+        };
+        transport.request(request)
+    }
+
+    fn remote_snapshot_request(&mut self, request: HostRequest) -> Result<(), String> {
+        let response = self.remote_request(request)?;
+        if let HostResponse::Snapshot { snapshot } = response {
+            self.apply_remote_snapshot(&snapshot);
+        }
+        Ok(())
+    }
+
     pub fn install_handle(
         &mut self,
         mut handle: Handle,
@@ -177,6 +347,8 @@ impl SessionController {
         self.cached_meta = None;
         self.cached_dir = None;
         self.cached_tools.clear();
+        self.transport = None;
+        self.remote_started = None;
         self.handle.take()
     }
 
@@ -187,10 +359,75 @@ impl SessionController {
     pub fn cancel_turn(&self) {
         if let Some(turn) = &self.turn {
             turn.cancel.cancel();
+            return;
+        }
+        if let (Some(transport), Some(session_id)) =
+            (self.transport.as_ref(), self.session_id.as_ref())
+        {
+            let _ = transport.request(HostRequest::CancelTurn {
+                session_id: session_id.clone(),
+            });
         }
     }
 
+    #[allow(clippy::too_many_arguments)]
     pub fn start_turn(
+        &mut self,
+        home: &Home,
+        config: &Config,
+        text: String,
+        images: Vec<PreparedImage>,
+        pending_steers: Vec<SteerMessage>,
+        queued: Vec<SteerMessage>,
+        tx: Sender<WorkerEvent>,
+    ) -> Result<(), String> {
+        if let Some(transport) = self.transport.clone() {
+            let session_id = self
+                .session_id
+                .clone()
+                .ok_or_else(|| "No active session".to_string())?;
+            let mut wire_images = Vec::with_capacity(images.len());
+            for (index, image) in images.iter().enumerate() {
+                wire_images.push(WireImage::from_prepared(
+                    image,
+                    Some(format!("image-{}", index + 1)),
+                ));
+            }
+            let mut steers = Vec::new();
+            for message in pending_steers.into_iter().chain(queued) {
+                let mut wire_images = Vec::with_capacity(message.images.len());
+                for (index, image) in message.images.iter().enumerate() {
+                    wire_images.push(WireImage::from_prepared(
+                        &image,
+                        Some(format!("image-{}", index + 1)),
+                    ));
+                }
+                steers.push(WireSteer {
+                    text: message.text,
+                    images: wire_images,
+                });
+            }
+            let response = transport.request(HostRequest::SubmitTurn {
+                session_id,
+                text,
+                images: wire_images,
+                steers,
+            })?;
+            match response {
+                HostResponse::TurnSubmitted { ahead } => {
+                    if ahead == 0 {
+                        self.remote_started = Some(Instant::now());
+                    }
+                    Ok(())
+                }
+                other => Err(format!("unexpected submit response: {other:?}")),
+            }
+        } else {
+            self.start_local_turn(home, config, text, images, pending_steers, queued, tx)
+        }
+    }
+
+    fn start_local_turn(
         &mut self,
         home: &Home,
         config: &Config,
@@ -218,9 +455,13 @@ impl SessionController {
     }
 
     pub fn supports_tool(&self, tool: &str) -> bool {
-        self.handle
-            .as_ref()
-            .is_some_and(|handle| cell::supports_tool(handle, tool))
+        if let Some(handle) = self.handle.as_ref() {
+            return cell::supports_tool(handle, tool);
+        }
+        if self.transport.is_some() {
+            return tool == "auto" || self.cached_tools.iter().any(|name| name == tool);
+        }
+        false
     }
 
     /// Start `/run <tool> <code>` in a background thread owned by the controller.
@@ -231,6 +472,20 @@ impl SessionController {
         call_id: String,
         tx: Sender<WorkerEvent>,
     ) -> Result<(), String> {
+        if let Some(transport) = self.transport.clone() {
+            let session_id = self
+                .session_id
+                .clone()
+                .ok_or_else(|| "No active session".to_string())?;
+            transport.request(HostRequest::RunCell {
+                session_id,
+                tool,
+                code,
+                call_id,
+            })?;
+            self.remote_started = Some(Instant::now());
+            return Ok(());
+        }
         let Some(mut handle) = self.handle.take() else {
             return Err("No active session".to_string());
         };
@@ -259,15 +514,34 @@ impl SessionController {
     pub fn queue_message(&self, message: SteerMessage) -> bool {
         if let Some(queue) = self.turn.as_ref().and_then(|turn| turn.queue.clone()) {
             queue.push(message);
-            true
-        } else {
-            false
+            return true;
         }
+        if let Some(transport) = self.transport.as_ref()
+            && let Some(session_id) = self.session_id.clone()
+        {
+            let images = wire_images(&message.images);
+            return transport
+                .request(HostRequest::QueueMessage {
+                    session_id,
+                    text: message.text,
+                    images,
+                    id: message.id,
+                })
+                .ok()
+                .is_some_and(|response| matches!(response, HostResponse::Bool { value: true }));
+        }
+        false
     }
 
     pub fn remove_queued_id(&self, id: u64) {
         if let Some(queue) = self.turn.as_ref().and_then(|turn| turn.queue.clone()) {
             queue.remove_id(id);
+            return;
+        }
+        if let Some(transport) = self.transport.as_ref()
+            && let Some(session_id) = self.session_id.clone()
+        {
+            let _ = transport.request(HostRequest::RemoveQueued { session_id, id });
         }
     }
 
@@ -280,16 +554,31 @@ impl SessionController {
     }
 
     pub fn can_steer(&self) -> bool {
-        self.turn.as_ref().is_some_and(|turn| turn.steer.is_some())
+        if self.turn.is_some() {
+            return self.turn.as_ref().is_some_and(|turn| turn.steer.is_some());
+        }
+        self.transport.is_some() && self.is_running()
     }
 
     pub fn push_steer(&self, message: SteerMessage) -> bool {
         if let Some(steer) = self.turn.as_ref().and_then(|turn| turn.steer.clone()) {
             steer.push(message);
-            true
-        } else {
-            false
+            return true;
         }
+        if let Some(transport) = self.transport.as_ref()
+            && let Some(session_id) = self.session_id.clone()
+        {
+            let images = wire_images(&message.images);
+            return transport
+                .request(HostRequest::SteerMessage {
+                    session_id,
+                    text: message.text,
+                    images,
+                })
+                .ok()
+                .is_some_and(|response| matches!(response, HostResponse::Bool { value: true }));
+        }
+        false
     }
 
     // ---- settings (immediate when idle, deferred while a turn runs) ----
@@ -303,6 +592,13 @@ impl SessionController {
             session::set_model(&mut handle.session, model)?;
             self.sync_cached_meta();
             Ok(true)
+        } else if self.transport.is_some() {
+            let session_id = self.require_session_id()?;
+            self.remote_snapshot_request(HostRequest::SetModel {
+                session_id,
+                model: model.map(ToString::to_string),
+            })?;
+            Ok(!self.is_running())
         } else {
             self.pending.model = Some(model.map(ToString::to_string));
             Ok(false)
@@ -318,6 +614,16 @@ impl SessionController {
             session::set_effort(&mut handle.session, effort)?;
             self.sync_cached_meta();
             Ok(true)
+        } else if self.transport.is_some() {
+            let session_id = self.require_session_id()?;
+            self.remote_snapshot_request(HostRequest::SetEffort {
+                session_id,
+                effort: effort.map(ToString::to_string),
+            })?;
+            if let Some(dir) = session_dir {
+                session::clear_effort_file(dir);
+            }
+            Ok(!self.is_running())
         } else {
             self.pending.effort = Some(effort.map(ToString::to_string));
             if let Some(dir) = session_dir {
@@ -332,6 +638,13 @@ impl SessionController {
             session::set_tool(&mut handle.session, tool)?;
             self.sync_cached_meta();
             Ok(true)
+        } else if self.transport.is_some() {
+            let session_id = self.require_session_id()?;
+            self.remote_snapshot_request(HostRequest::SetTool {
+                session_id,
+                tool: tool.to_string(),
+            })?;
+            Ok(!self.is_running())
         } else {
             self.pending.tool = Some(tool.to_string());
             Ok(false)
@@ -339,12 +652,20 @@ impl SessionController {
     }
 
     pub fn set_identity(&mut self, name: Option<&str>, role: Option<&str>) -> Result<(), String> {
-        let Some(handle) = self.handle.as_mut() else {
-            return Err("No active session".to_string());
-        };
-        session::set_identity(&mut handle.session, name, role)?;
-        self.sync_cached_meta();
-        Ok(())
+        if let Some(handle) = self.handle.as_mut() {
+            session::set_identity(&mut handle.session, name, role)?;
+            self.sync_cached_meta();
+            return Ok(());
+        }
+        if self.transport.is_some() {
+            let session_id = self.require_session_id()?;
+            return self.remote_snapshot_request(HostRequest::SetIdentity {
+                session_id,
+                name: name.map(ToString::to_string),
+                role: role.map(ToString::to_string),
+            });
+        }
+        Err("No active session".to_string())
     }
 
     pub fn set_context_window(&mut self, window: Option<u64>) -> Result<bool, String> {
@@ -352,6 +673,10 @@ impl SessionController {
             session::set_context_window(&mut handle.session, window)?;
             self.sync_cached_meta();
             Ok(true)
+        } else if self.transport.is_some() {
+            let session_id = self.require_session_id()?;
+            self.remote_snapshot_request(HostRequest::SetContextWindow { session_id, window })?;
+            Ok(!self.is_running())
         } else {
             self.pending.window = Some(window);
             Ok(false)
@@ -359,21 +684,38 @@ impl SessionController {
     }
 
     pub fn rename(&mut self, title: &str) -> Result<(), String> {
-        let Some(handle) = self.handle.as_mut() else {
-            return Err("No active session".to_string());
-        };
-        session::rename(&mut handle.session, title)?;
-        self.sync_cached_meta();
-        Ok(())
+        if let Some(handle) = self.handle.as_mut() {
+            session::rename(&mut handle.session, title)?;
+            self.sync_cached_meta();
+            return Ok(());
+        }
+        if self.transport.is_some() {
+            let session_id = self.require_session_id()?;
+            return self.remote_snapshot_request(HostRequest::Rename {
+                session_id,
+                title: title.to_string(),
+            });
+        }
+        Err("No active session".to_string())
     }
 
     pub fn archive_current(&mut self, archived: bool) -> Result<(), String> {
-        let Some(handle) = self.handle.as_mut() else {
-            return Err("Wait for the current turn to finish".to_string());
-        };
-        session::archive_current(&mut handle.session, archived)?;
-        self.sync_cached_meta();
-        Ok(())
+        if let Some(handle) = self.handle.as_mut() {
+            session::archive_current(&mut handle.session, archived)?;
+            self.sync_cached_meta();
+            return Ok(());
+        }
+        if self.transport.is_some() {
+            if self.is_running() {
+                return Err("Wait for the current turn to finish".to_string());
+            }
+            let session_id = self.require_session_id()?;
+            return self.remote_snapshot_request(HostRequest::ArchiveSession {
+                session_id,
+                archived,
+            });
+        }
+        Err("Wait for the current turn to finish".to_string())
     }
 
     // ---- context operations ----
@@ -386,25 +728,55 @@ impl SessionController {
     }
 
     pub fn drop_context_item(&mut self, index: usize) -> Result<(), String> {
-        let Some(handle) = self.handle.as_mut() else {
-            return Err("Wait for the current turn to finish before editing context".to_string());
-        };
-        context::drop_item(&mut handle.session, index)
+        if let Some(handle) = self.handle.as_mut() {
+            return context::drop_item(&mut handle.session, index);
+        }
+        if self.transport.is_some() {
+            if self.is_running() {
+                return Err(
+                    "Wait for the current turn to finish before editing context".to_string()
+                );
+            }
+            let session_id = self.require_session_id()?;
+            return self
+                .remote_snapshot_request(HostRequest::DropContextItem { session_id, index });
+        }
+        Err("Wait for the current turn to finish before editing context".to_string())
     }
 
     pub fn restore_context(&mut self) -> Result<SessionHistory, String> {
-        let Some(handle) = self.handle.as_mut() else {
-            return Err("Wait for the current turn to finish before restoring context".to_string());
-        };
-        context::restore(&mut handle.session)?;
-        Ok(load_session_history(&handle.session.dir))
+        if let Some(handle) = self.handle.as_mut() {
+            context::restore(&mut handle.session)?;
+            return Ok(load_session_history(&handle.session.dir));
+        }
+        if self.transport.is_some() {
+            if self.is_running() {
+                return Err(
+                    "Wait for the current turn to finish before restoring context".to_string(),
+                );
+            }
+            let session_id = self.require_session_id()?;
+            self.remote_snapshot_request(HostRequest::RestoreContext { session_id })?;
+            let dir = self.require_session_dir()?;
+            return Ok(load_session_history(&dir));
+        }
+        Err("Wait for the current turn to finish before restoring context".to_string())
     }
 
     pub fn clear_context(&mut self) -> Result<(), String> {
-        let Some(handle) = self.handle.as_mut() else {
-            return Err("Wait for the current turn to finish before clearing context".to_string());
-        };
-        context::clear(&mut handle.session)
+        if let Some(handle) = self.handle.as_mut() {
+            return context::clear(&mut handle.session);
+        }
+        if self.transport.is_some() {
+            if self.is_running() {
+                return Err(
+                    "Wait for the current turn to finish before clearing context".to_string(),
+                );
+            }
+            let session_id = self.require_session_id()?;
+            return self.remote_snapshot_request(HostRequest::ClearContext { session_id });
+        }
+        Err("Wait for the current turn to finish before clearing context".to_string())
     }
 
     // ---- jobs ----
@@ -448,11 +820,22 @@ impl SessionController {
     }
 
     pub fn cancel_job(&self, id: u64) -> bool {
-        let Some(control) = self.jobs_control.clone() else {
-            return false;
-        };
-        crate::app::jobs::cancel(&control, id);
-        true
+        if let Some(control) = self.jobs_control.clone() {
+            crate::app::jobs::cancel(&control, id);
+            return true;
+        }
+        if let Some(transport) = self.transport.as_ref()
+            && let Some(session_id) = self.session_id.clone()
+        {
+            return transport
+                .request(HostRequest::CancelJob {
+                    session_id,
+                    job_id: id,
+                })
+                .ok()
+                .is_some_and(|response| matches!(response, HostResponse::Bool { value: true }));
+        }
+        false
     }
 
     // ---- peers ----

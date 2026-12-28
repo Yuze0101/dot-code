@@ -1,7 +1,10 @@
 use crate::app::context;
 use crate::app::controller::SessionController;
+use crate::app::host::{HostRequest, HostResponse};
+use crate::app::protocol::SessionSnapshot;
 use crate::app::session::{self, PendingSetting};
 use crate::app::stats::SessionStatsScope;
+use crate::app::transport::HostTransport;
 use crate::app::{models, peers, stats};
 use crate::core::agent::AgentEvent;
 use crate::core::images::{self, ImageSummary, PreparedImage};
@@ -20,6 +23,7 @@ use ratatui_image::protocol::StatefulProtocol as ImageProtocol;
 use std::hash::{Hash, Hasher};
 use std::ops::{Deref, DerefMut};
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::sync::mpsc::Sender;
 use std::time::Instant;
 
@@ -31,6 +35,7 @@ use crate::core::code_mode::CodeModeRuntime;
 use crate::core::edits::FileEdit;
 
 use self::adapter::*;
+use crate::tui::remote::RemoteHandle;
 
 pub use crate::model::{
     ActiveInfo, ActivityKind, ActivityView, CellView, Item, ItemList, ListOverlay, OverlayItem,
@@ -774,6 +779,8 @@ pub struct App {
     pub picker: Option<Picker>,
     pub pending_delete: Option<String>,
     pub ctrl_c_at: Option<Instant>,
+    /// Daemon-backed session runtime; `None` runs sessions in-process.
+    pub remote: Option<RemoteHandle>,
 }
 
 impl Deref for App {
@@ -1245,6 +1252,7 @@ impl App {
             picker: None,
             pending_delete: None,
             ctrl_c_at: None,
+            remote: None,
         }
     }
 
@@ -1625,6 +1633,9 @@ impl App {
         let mut tab = self.tabs.remove(index);
         tab.controller.cancel_turn();
         let _ = tab.controller.take_turn();
+        if let (Some(remote), Some(info)) = (self.remote.as_ref(), tab.info.as_ref()) {
+            remote.detach(&info.session_id);
+        }
         drop(tab);
         if self.tabs.is_empty() {
             self.tabs.push(SessionTab::default());
@@ -1633,6 +1644,198 @@ impl App {
             self.active_tab = self.tabs.len() - 1;
         } else if index < self.active_tab {
             self.active_tab -= 1;
+        }
+    }
+
+    /// True when sessions are driven through the local daemon.
+    pub fn is_remote(&self) -> bool {
+        self.remote.is_some()
+    }
+
+    fn remote_transport(&self) -> Option<Arc<dyn HostTransport>> {
+        self.remote.as_ref().map(RemoteHandle::transport)
+    }
+
+    /// Send a blocking host request on the shared daemon connection.
+    pub fn remote_request(&self, request: HostRequest) -> Result<HostResponse, String> {
+        let Some(remote) = self.remote.as_ref() else {
+            return Err("not connected to the session daemon".to_string());
+        };
+        remote.request(request)
+    }
+
+    /// Ask the event thread to subscribe to a session.
+    pub fn subscribe_remote(&self, session_id: &str) {
+        if let Some(remote) = self.remote.as_ref() {
+            remote.attach(session_id, None, true);
+        }
+    }
+
+    /// Install a daemon-hosted session snapshot into a tab (same layout rules
+    /// as a local handle install).
+    pub fn install_remote_session(
+        &mut self,
+        index: usize,
+        snapshot: &SessionSnapshot,
+        reload_history: bool,
+    ) -> Result<(), String> {
+        let Some(transport) = self.remote_transport() else {
+            return Err("not connected to the session daemon".to_string());
+        };
+        let home = self.home.clone();
+        let meta = SessionMeta {
+            id: snapshot.session_id.clone(),
+            title: snapshot.title.clone(),
+            cwd: snapshot.cwd.clone(),
+            name: snapshot.name.clone(),
+            role: snapshot.role.clone(),
+            created_at_ms: 0,
+            updated_at_ms: 0,
+            tool: snapshot.tool.clone(),
+            model: snapshot.model.clone(),
+            reasoning_effort: snapshot.effort.clone(),
+            context_window_override: snapshot.context_window_override,
+            turns: 0,
+            calls: 0,
+            archived: snapshot.archived,
+            title_auto: false,
+        };
+        let session_dir = home.session_dir(&meta.id);
+        let history = if reload_history {
+            snapshot
+                .history
+                .as_ref()
+                .map(crate::model::history::history_from_snapshot)
+        } else {
+            None
+        };
+        let available_tools = snapshot.tools.clone();
+        let previous_dir = self.tabs[index].info.as_ref().map(|info| info.dir.clone());
+        self.tabs[index]
+            .controller
+            .install_remote(snapshot, &home, transport, reload_history);
+        if reload_history || previous_dir.as_ref() != Some(&session_dir) {
+            self.tabs[index].controller.reset_jobs();
+        }
+        {
+            let tab = &mut self.tabs[index];
+            tab.info = Some(ActiveInfo {
+                session_id: meta.id.clone(),
+                title: meta.title.clone(),
+                name: snapshot.name.clone(),
+                role: snapshot.role.clone(),
+                cwd: PathBuf::from(&meta.cwd),
+                tool: meta.tool.clone(),
+                model: meta.model.clone(),
+                effort: meta.reasoning_effort.clone(),
+                context_window_override: meta.context_window_override,
+                dir: session_dir.clone(),
+            });
+            if reload_history || previous_dir.as_ref() != Some(&session_dir) {
+                tab.jobs_toasts.clear();
+                tab.jobs_overlay = None;
+            }
+            if reload_history {
+                if let Some(items) = history {
+                    tab.items.replace(items);
+                    seed_history(&mut tab.composer.history, &tab.items);
+                }
+                tab.composer.history_index = None;
+                tab.composer.history_draft.clear();
+                tab.view.scroll = 0;
+                tab.view.auto_scroll = true;
+                tab.view.unseen_lines = 0;
+                tab.view.last_total_lines = 0;
+                tab.view.cache = RenderCache::default();
+                tab.peers_overlay = None;
+                tab.stats_overlay = None;
+                tab.help_overlay = None;
+                tab.jobs_overlay = None;
+                tab.search = None;
+                tab.pointer.range = None;
+                tab.context_tokens = 0;
+                tab.context_window = None;
+                tab.output_tokens = 0;
+                tab.input_tokens = 0;
+                tab.cached_tokens = 0;
+                tab.token_rate.reset();
+                tab.cost_usd = None;
+            }
+        }
+        if index == self.active_tab {
+            self.cwd_for_new = PathBuf::from(&meta.cwd);
+        }
+        self.available_tools = available_tools;
+        self.tabs[index].refresh_context();
+        self.tabs[index].refresh_jobs_panel();
+        self.tabs[index].last_jobs_refresh = Instant::now();
+        if reload_history {
+            self.restore_usage_into(index);
+        }
+        self.tabs[index].refresh_peers_with(&home);
+        if index == self.active_tab {
+            self.tabs[index].attention = false;
+        }
+        self.refresh_sessions();
+        Ok(())
+    }
+
+    /// Open a daemon session snapshot in a tab, reusing the placeholder or an
+    /// existing tab for the same id.
+    pub fn open_remote_session_tab(
+        &mut self,
+        snapshot: &SessionSnapshot,
+        reload_history: bool,
+    ) -> Result<(), String> {
+        let id = snapshot.session_id.clone();
+        if let Some(index) = self.tab_index_by_session(&id) {
+            self.switch_tab(index);
+            return Ok(());
+        }
+        let reuse_placeholder = self.tabs.len() == 1 && self.tabs[0].is_placeholder();
+        let index = if reuse_placeholder {
+            0
+        } else {
+            self.tabs.push(SessionTab::default());
+            self.tabs.len() - 1
+        };
+        self.install_remote_session(index, snapshot, reload_history)?;
+        self.tabs[index].attention = false;
+        self.active_tab = index;
+        self.picker = None;
+        self.pending_delete = None;
+        Ok(())
+    }
+
+    /// Refresh one tab's metadata from a daemon snapshot (for example after
+    /// another client changed settings or after a reconnect).
+    pub fn refresh_tab_from_snapshot(&mut self, index: usize, snapshot: &SessionSnapshot) {
+        let session_id = snapshot.session_id.clone();
+        if self.tabs[index].controller.session_id() != Some(session_id.as_str()) {
+            return;
+        }
+        let was_running = self.tabs[index].controller.is_running();
+        self.tabs[index].controller.apply_remote_snapshot(snapshot);
+        if let Some(info) = self.tabs[index].info.as_mut() {
+            info.title = snapshot.title.clone();
+            info.name = snapshot.name.clone();
+            info.role = snapshot.role.clone();
+            info.tool = snapshot.tool.clone();
+            info.model = snapshot.model.clone();
+            info.effort = snapshot.effort.clone();
+            info.context_window_override = snapshot.context_window_override;
+        }
+        self.tabs[index].refresh_jobs_panel();
+        self.tabs[index].refresh_peers_with(&self.home.clone());
+        if snapshot.running {
+            self.tabs[index].controller.note_remote_turn_started();
+            if !was_running {
+                self.tabs[index].status = "thinking".to_string();
+            }
+        } else if was_running {
+            self.tabs[index].controller.note_remote_turn_finished();
+            self.tabs[index].finish_active_turn("completed");
+            self.tabs[index].status = "idle".to_string();
         }
     }
 
@@ -1671,6 +1874,34 @@ impl App {
             self.switch_tab(index);
             return Ok(format!(
                 "switched to {title} ({})",
+                value.chars().take(8).collect::<String>()
+            ));
+        }
+        if self.remote.is_some() {
+            let response = self
+                .remote_request(HostRequest::OpenSession {
+                    session_id: value.to_string(),
+                })
+                .map_err(|error| format!("cannot open session: {error}"))?;
+            let HostResponse::Snapshot { snapshot } = response else {
+                return Err(format!("unexpected open response: {response:?}"));
+            };
+            let snapshot = if snapshot.archived {
+                match self.remote_request(HostRequest::ArchiveSession {
+                    session_id: snapshot.session_id.clone(),
+                    archived: false,
+                }) {
+                    Ok(HostResponse::Snapshot { snapshot }) => snapshot,
+                    Ok(_) | Err(_) => snapshot,
+                }
+            } else {
+                snapshot
+            };
+            let title = snapshot.title.clone();
+            self.open_remote_session_tab(&snapshot, true)?;
+            self.subscribe_remote(&snapshot.session_id);
+            return Ok(format!(
+                "resumed {title} ({})",
                 value.chars().take(8).collect::<String>()
             ));
         }
@@ -2529,6 +2760,33 @@ last edit: {}",
     pub fn archive_session(&mut self, id: &str, archived: bool) -> Result<String, String> {
         let short = id.chars().take(8).collect::<String>();
         let is_current = self.info.as_ref().is_some_and(|info| info.session_id == id);
+        if self.remote.is_some() {
+            if is_current && self.controller.is_running() {
+                return Err("Wait for the current turn to finish".to_string());
+            }
+            let snapshot = self
+                .remote_request(HostRequest::ArchiveSession {
+                    session_id: id.to_string(),
+                    archived,
+                })
+                .map_err(|error| format!("archive failed: {error}"))?;
+            if let HostResponse::Snapshot { snapshot } = snapshot
+                && is_current
+            {
+                let mut snapshot = Some(snapshot);
+                if let Some(index) = self.tab_index_by_session(id) {
+                    if let Some(snapshot) = snapshot.take() {
+                        self.refresh_tab_from_snapshot(index, &snapshot);
+                    }
+                }
+            }
+            self.refresh_sessions();
+            return Ok(format!(
+                "{} {short}{}",
+                if archived { "archived" } else { "unarchived" },
+                if is_current { " (current)" } else { "" }
+            ));
+        }
         if is_current {
             self.controller.archive_current(archived).map_err(|error| {
                 if error == "Wait for the current turn to finish" {
@@ -2563,7 +2821,14 @@ last edit: {}",
             .find(|meta| meta.id == id)
             .map(|meta| meta.title.clone())
             .unwrap_or_else(|| "session".to_string());
-        session::remove(&self.home, id).map_err(|error| format!("delete failed: {error}"))?;
+        if self.remote.is_some() {
+            self.remote_request(HostRequest::RemoveSession {
+                session_id: id.to_string(),
+            })
+            .map_err(|error| format!("delete failed: {error}"))?;
+        } else {
+            session::remove(&self.home, id).map_err(|error| format!("delete failed: {error}"))?;
+        }
         self.refresh_sessions();
         Ok(format!(
             "deleted {title} ({})",
@@ -2643,6 +2908,29 @@ last edit: {}",
     }
 
     pub fn refresh_models(&mut self) {
+        if self.remote.is_some() {
+            match self.remote_request(HostRequest::ListModels) {
+                Ok(HostResponse::Models { models }) => {
+                    self.models = models;
+                    self.model_error = None;
+                    self.last_models_refresh = Some(Instant::now());
+                    if let Some(window) = self.context_window_override() {
+                        self.context_window = Some(window);
+                    } else if self.context_window.is_none() {
+                        self.context_window = self
+                            .current_model_info()
+                            .and_then(|info| info.context_window);
+                    }
+                    return;
+                }
+                Err(error) => {
+                    self.model_error = Some(error);
+                    self.models.clear();
+                    return;
+                }
+                _ => {}
+            }
+        }
         match models::list_models(&self.config) {
             Ok(models) => {
                 self.models = models;
@@ -2664,6 +2952,15 @@ last edit: {}",
     }
 
     pub fn refresh_sessions(&mut self) {
+        if self.remote.is_some() {
+            match self.remote_request(HostRequest::ListSessions) {
+                Ok(HostResponse::Sessions { sessions }) => {
+                    self.sessions = sessions;
+                    return;
+                }
+                _ => {}
+            }
+        }
         self.sessions = session::list(&self.home);
     }
 

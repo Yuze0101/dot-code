@@ -124,6 +124,26 @@ fn start_new_session(app: &mut App, title: Option<&str>) -> Result<String, Strin
                 .unwrap_or_else(|| "auto".to_string())
         });
     let effort = app.current_effort();
+    if app.is_remote() {
+        let response = app
+            .remote_request(crate::app::host::HostRequest::CreateSession {
+                cwd: cwd.to_string_lossy().into_owned(),
+                title: title.map(ToString::to_string),
+                tool: Some(tool),
+                model: current_model,
+                effort,
+                name: None,
+                role: None,
+            })
+            .map_err(|error| format!("cannot create session: {error}"))?;
+        let crate::app::host::HostResponse::Snapshot { snapshot } = response else {
+            return Err(format!("unexpected create response: {response:?}"));
+        };
+        let id = snapshot.session_id.clone();
+        app.open_remote_session_tab(&snapshot, true)?;
+        app.subscribe_remote(&id);
+        return Ok(id);
+    }
     let session = session::create(
         &app.home,
         &cwd,
@@ -373,6 +393,24 @@ fn cmd_drop(app: &mut App, rest: &str) {
     let old_id = info.session_id;
     let old_short: String = old_id.chars().take(8).collect();
     let tab_index = app.active_tab;
+    if app.is_remote() {
+        if let Some(remote) = app.remote.as_ref() {
+            remote.detach(&old_id);
+        }
+        if let Err(error) = app.remote_request(crate::app::host::HostRequest::RemoveSession {
+            session_id: old_id.clone(),
+        }) {
+            app.notice(format!("drop failed: {error}"));
+            return;
+        }
+        app.remove_tab(tab_index);
+        let title = (!rest.is_empty()).then_some(rest);
+        match start_new_session(app, title) {
+            Ok(id) => app.notice(format!("dropped session {old_short}; new session {id}")),
+            Err(error) => app.notice(format!("dropped session {old_short}, but {error}")),
+        }
+        return;
+    }
     // Release the session lock and peering lease before deleting the session
     // directory; Session::remove also clears the deleted session's member entry.
     drop(app.tabs[tab_index].controller.take_handle());

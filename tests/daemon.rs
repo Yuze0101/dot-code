@@ -477,3 +477,259 @@ fn two_clients_share_one_live_turn_and_stats_models_over_daemon() {
     writer.shutdown().expect("shutdown");
     handle.join().unwrap().unwrap();
 }
+
+#[test]
+fn remote_controller_drives_daemon_hosted_session_like_the_tui() {
+    use dot_code::app::controller::SessionController;
+    use dot_code::app::transport::HostTransport;
+    use dot_code::server::client::SharedClient;
+    use std::sync::Arc;
+
+    let provider = start_fake_provider();
+    let env = TestEnv::new(&provider);
+    let home = Home::at(&env.home);
+    let config = Config {
+        default_model: Some("fake-model".to_string()),
+        gateway: Some(env.gateway.clone()),
+        ..Config::default()
+    };
+    home.ensure().unwrap();
+    let handle = {
+        let home = home.clone();
+        let modes = env.modes.clone();
+        std::thread::spawn(move || daemon::serve(home, config, vec![modes]))
+    };
+    wait_for_daemon(&home);
+
+    // Request connection (like App::remote_request) and an event subscription
+    // (like the TUI's background event thread).
+    let request_client = Client::connect(&home).expect("connect request");
+    let shared = Arc::new(SharedClient::new(request_client));
+    let mut events_client = Client::connect(&home).expect("connect events");
+
+    let created = shared
+        .request(HostRequest::CreateSession {
+            cwd: env.work.to_string_lossy().into_owned(),
+            title: Some("remote-ctrl".to_string()),
+            tool: Some("bash".to_string()),
+            model: Some("fake-model".to_string()),
+            effort: None,
+            name: None,
+            role: None,
+        })
+        .expect("create");
+    let HostResponse::Snapshot { snapshot } = created else {
+        panic!("expected snapshot");
+    };
+    let id = snapshot.session_id.clone();
+    let attach = events_client
+        .attach(AttachRequest {
+            session_id: id.clone(),
+            cursor: None,
+            writer: true,
+        })
+        .expect("attach events");
+    assert!(attach.snapshot.history.is_some());
+
+    // The UI installs a remote snapshot into a controller (what the TUI does
+    // once it receives Attached).
+    let transport: Arc<dyn HostTransport> = shared.clone();
+    let mut controller = SessionController::new();
+    controller.install_remote(&attach.snapshot, &home, transport, true);
+    assert!(controller.has_handle(), "remote install counts as a handle");
+    assert!(controller.is_remote());
+    assert_eq!(controller.session_id(), Some(id.as_str()));
+    assert_eq!(
+        controller.session_meta().map(|meta| meta.title.as_str()),
+        Some("remote-ctrl")
+    );
+    assert!(!controller.is_running());
+
+    // Remote setting changes hit the daemon and update the cached meta.
+    controller.set_model(Some("fake-model")).expect("set model");
+    assert_eq!(
+        controller
+            .session_meta()
+            .and_then(|meta| meta.model.clone())
+            .as_deref(),
+        Some("fake-model")
+    );
+    controller.set_tool("bash").expect("set tool");
+    controller
+        .set_effort(Some("high"), None)
+        .expect("set effort");
+    controller
+        .set_context_window(Some(128_000))
+        .expect("set window");
+    controller.rename("renamed-remote").expect("rename");
+    assert_eq!(
+        controller.session_meta().map(|meta| meta.title.as_str()),
+        Some("renamed-remote")
+    );
+
+    // Starting a turn goes through the transport; events arrive on the
+    // subscription connection and mark the controller running.
+    controller
+        .start_turn(
+            &home,
+            &Config::default(),
+            "bash task".to_string(),
+            Vec::new(),
+            Vec::new(),
+            Vec::new(),
+            std::sync::mpsc::channel().0,
+        )
+        .expect("remote start turn");
+    assert!(
+        controller.is_running(),
+        "remote turn starts the running state"
+    );
+
+    let deadline = std::time::Instant::now() + Duration::from_secs(30);
+    let mut saw_turn_started = false;
+    let mut saw_agent_output = false;
+    let mut finished = None;
+    while std::time::Instant::now() < deadline && finished.is_none() {
+        match events_client
+            .next_event_for(&id, Some(Duration::from_millis(500)))
+            .unwrap()
+        {
+            Some(envelope) => match envelope.event {
+                SessionEvent::Agent {
+                    event: AgentEvent::TurnStarted { .. },
+                } => saw_turn_started = true,
+                SessionEvent::Agent {
+                    event: AgentEvent::TextDelta { .. } | AgentEvent::ToolFinished { .. },
+                } => saw_agent_output = true,
+                SessionEvent::TurnFinished { status, error, .. } => {
+                    finished = Some((status, error));
+                }
+                _ => {}
+            },
+            None => {}
+        }
+    }
+    assert!(saw_turn_started, "saw TurnStarted");
+    let (status, error) = finished.expect("turn finished event");
+    assert_eq!(status, "completed", "error: {error:?}");
+    assert!(error.is_none());
+    assert!(saw_agent_output, "saw agent streaming/tool events");
+    controller.note_remote_turn_finished();
+    assert!(!controller.is_running());
+
+    // The real tool ran inside the daemon's turn.
+    assert_eq!(
+        std::fs::read_to_string(env.work.join("out.txt")).unwrap(),
+        "hello-from-bash\n"
+    );
+
+    // Context operations work remotely too: drop one transcript item through
+    // the daemon, then clear the context and see it empty on disk.
+    let dir = controller.cached_session_dir().unwrap();
+    let before = controller.refresh_context_items(&dir).unwrap().len();
+    assert!(before > 0, "turn recorded transcript items");
+    controller.drop_context_item(0).expect("drop context item");
+    let after_drop = controller.refresh_context_items(&dir).unwrap().len();
+    assert_eq!(after_drop, before - 1, "one item dropped through daemon");
+    controller.clear_context().expect("clear context");
+    assert_eq!(
+        controller.refresh_context_items(&dir).unwrap().len(),
+        0,
+        "context cleared through the daemon"
+    );
+
+    // Detach + remove through the transport, as /drop does.
+    controller
+        .archive_current(true)
+        .expect("archive through daemon");
+    events_client.detach(&id).expect("detach");
+    shared
+        .request(HostRequest::RemoveSession {
+            session_id: id.clone(),
+        })
+        .expect("remove");
+    let list = shared.request(HostRequest::ListSessions).expect("list");
+    let HostResponse::Sessions { sessions } = list else {
+        panic!("expected sessions");
+    };
+    assert!(sessions.is_empty(), "session removed");
+
+    events_client.shutdown().expect("shutdown");
+    handle.join().unwrap().unwrap();
+}
+
+#[test]
+fn cli_exec_uses_a_running_daemon_and_shares_the_session() {
+    let provider = start_fake_provider();
+    let env = TestEnv::new(&provider);
+    let home = Home::at(&env.home);
+    let config = Config {
+        default_model: Some("fake-model".to_string()),
+        gateway: Some(env.gateway.clone()),
+        ..Config::default()
+    };
+    home.ensure().unwrap();
+    let handle = {
+        let home = home.clone();
+        let modes = env.modes.clone();
+        std::thread::spawn(move || daemon::serve(home, config, vec![modes]))
+    };
+    wait_for_daemon(&home);
+
+    // First exec creates a session through the daemon.
+    let first = env.run(&[
+        "exec",
+        "--model",
+        "fake-model",
+        "--tool",
+        "bash",
+        "bash task",
+    ]);
+    assert!(
+        first.status.success(),
+        "exec via daemon failed: {}",
+        String::from_utf8_lossy(&first.stderr)
+    );
+    assert_eq!(String::from_utf8_lossy(&first.stdout).trim(), "Bash done.");
+    assert_eq!(
+        std::fs::read_to_string(env.work.join("out.txt")).unwrap(),
+        "hello-from-bash\n"
+    );
+    let sessions = env.sessions();
+    assert_eq!(sessions.len(), 1, "one session created through the daemon");
+    let id = sessions[0]
+        .file_name()
+        .unwrap()
+        .to_string_lossy()
+        .into_owned();
+
+    // The daemon still hosts that session; a second exec targeting it shares
+    // the same transcript instead of opening a second lock.
+    let second = env.run(&[
+        "exec",
+        "--session",
+        &id,
+        "--model",
+        "fake-model",
+        "bash task",
+    ]);
+    assert!(
+        second.status.success(),
+        "second exec via daemon failed: {}",
+        String::from_utf8_lossy(&second.stderr)
+    );
+    assert_eq!(String::from_utf8_lossy(&second.stdout).trim(), "Bash done.");
+    assert_eq!(env.sessions().len(), 1, "still the same session");
+
+    let journal = std::fs::read_to_string(sessions[0].join("journal.jsonl")).unwrap();
+    let turns = journal
+        .lines()
+        .filter(|line| line.contains("\"turn_finished\""))
+        .count();
+    assert_eq!(turns, 2, "both exec turns recorded in the same session");
+
+    // Shut the daemon down through the socket so the test exits.
+    let mut client = Client::connect(&home).expect("connect");
+    client.shutdown().expect("shutdown");
+    handle.join().unwrap().unwrap();
+}

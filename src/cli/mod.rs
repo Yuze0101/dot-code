@@ -5,6 +5,8 @@ mod web;
 
 use crate::acp::{AcpDefaults, serve};
 use crate::app;
+use crate::app::host::{HostRequest, HostResponse};
+use crate::app::protocol::{AttachRequest, SessionEvent};
 use crate::core::agent::{AgentEvent, TurnOutcome};
 use crate::core::cancel::CancelToken;
 use crate::core::code_mode::worker::WorkerProcess;
@@ -293,12 +295,124 @@ fn run(cli: Cli) -> Result<i32> {
     }
 }
 
+/// Streams/prints exec events in text or JSON mode.
+struct ExecPrinter {
+    json: bool,
+}
+
+impl ExecPrinter {
+    fn event(&self, event: &AgentEvent, printed_text: &mut bool, streamed: &mut bool) {
+        if self.json {
+            println!("{}", event_json(event));
+            return;
+        }
+        match event {
+            AgentEvent::TextDelta { delta } => {
+                *streamed = true;
+                print!("{delta}");
+                let _ = std::io::stdout().flush();
+            }
+            AgentEvent::AssistantMessage { text } => {
+                if !*streamed && !text.is_empty() {
+                    print!("{text}");
+                    let _ = std::io::stdout().flush();
+                }
+                *streamed = false;
+                *printed_text = true;
+            }
+            AgentEvent::ReasoningDelta { .. } => {}
+            AgentEvent::ToolStarted {
+                tool,
+                action,
+                description,
+                ..
+            } => {
+                *streamed = false;
+                if description.trim().is_empty() {
+                    eprintln!("[{tool} · {action}]");
+                } else {
+                    eprintln!("[{tool} · {action}] {description}");
+                }
+            }
+            AgentEvent::ToolFinished {
+                tool,
+                action,
+                status,
+                duration_ms,
+                conflict,
+                ..
+            } => {
+                *streamed = false;
+                eprintln!(
+                    "[{tool} · {action}] status {status} · {duration_ms}ms{}",
+                    if *conflict { " · conflict" } else { "" }
+                );
+            }
+            AgentEvent::Notice { message } => eprintln!("[notice] {message}"),
+            AgentEvent::EffortChanged { effort } => {
+                eprintln!(
+                    "[effort] {}",
+                    effort.clone().unwrap_or_else(|| "auto".to_string())
+                )
+            }
+            AgentEvent::ContextEdited {
+                accepted, error, ..
+            } => {
+                if !*accepted {
+                    eprintln!(
+                        "[context] {}",
+                        error.clone().unwrap_or_else(|| "edit rejected".to_string())
+                    );
+                }
+            }
+            AgentEvent::PeerConflict { message } => {
+                if !message.starts_with("[conflict]") && !message.starts_with("[peer conflict]") {
+                    eprintln!("{message}");
+                }
+            }
+            AgentEvent::Error { message } => eprintln!("[error] {message}"),
+            AgentEvent::TurnFinished { .. } => {
+                if *printed_text || !self.json {
+                    println!();
+                }
+            }
+            AgentEvent::TurnStarted { .. }
+            | AgentEvent::UserMessage { .. }
+            | AgentEvent::Steer { .. }
+            | AgentEvent::Queued { .. }
+            | AgentEvent::UsageUpdated { .. } => {}
+        }
+    }
+}
+
 fn run_exec(home: Home, config: Config, args: ExecArgs) -> Result<i32> {
     let text = args.prompt.join(" ");
     if text.trim().is_empty() {
         bail!("No prompt provided; usage: dot-code exec \"your task\"");
     }
     let cwd = args.cwd.clone().unwrap_or(std::env::current_dir()?);
+    // When a session daemon is already running, run the turn through it so a
+    // live TUI/desktop session can share the same session. Otherwise run
+    // headless in-process as before.
+    if let Ok(client) = crate::server::client::Client::connect(&home) {
+        return run_exec_via_daemon(client, &home, &args, &cwd, &text);
+    }
+    let cancel = CancelToken::new();
+    let cancel_handler = cancel.clone();
+    let _ = ctrlc::set_handler(move || cancel_handler.cancel());
+    if let Some(secs) = args.timeout_secs.filter(|secs| *secs > 0) {
+        let budget = cancel.clone();
+        std::thread::spawn(move || {
+            std::thread::sleep(std::time::Duration::from_secs(secs));
+            budget.cancel();
+        });
+    }
+    let printer = ExecPrinter { json: args.json };
+    let mut printed_text = false;
+    let mut streamed = false;
+    let mut emit = |event: AgentEvent| {
+        printer.event(&event, &mut printed_text, &mut streamed);
+    };
     let mut handle = match &args.session {
         Some(id) => {
             let full = resolve_session_id(&home, id)?;
@@ -335,98 +449,6 @@ fn run_exec(home: Home, config: Config, args: ExecArgs) -> Result<i32> {
             ))?
         }
     };
-    let cancel = CancelToken::new();
-    let cancel_handler = cancel.clone();
-    let _ = ctrlc::set_handler(move || cancel_handler.cancel());
-    if let Some(secs) = args.timeout_secs.filter(|secs| *secs > 0) {
-        let budget = cancel.clone();
-        std::thread::spawn(move || {
-            std::thread::sleep(std::time::Duration::from_secs(secs));
-            budget.cancel();
-        });
-    }
-
-    let mut printed_text = false;
-    let mut streamed = false;
-    let mut emit = |event: AgentEvent| {
-        if args.json {
-            println!("{}", event_json(&event));
-            return;
-        }
-        match event {
-            AgentEvent::TextDelta { delta } => {
-                streamed = true;
-                print!("{delta}");
-                let _ = std::io::stdout().flush();
-            }
-            AgentEvent::AssistantMessage { text } => {
-                if !streamed && !text.is_empty() {
-                    print!("{text}");
-                    let _ = std::io::stdout().flush();
-                }
-                streamed = false;
-                printed_text = true;
-            }
-            AgentEvent::ReasoningDelta { .. } => {}
-            AgentEvent::ToolStarted {
-                tool,
-                action,
-                description,
-                ..
-            } => {
-                streamed = false;
-                if description.trim().is_empty() {
-                    eprintln!("[{tool} · {action}]");
-                } else {
-                    eprintln!("[{tool} · {action}] {description}");
-                }
-            }
-            AgentEvent::ToolFinished {
-                tool,
-                action,
-                status,
-                duration_ms,
-                conflict,
-                ..
-            } => {
-                streamed = false;
-                eprintln!(
-                    "[{tool} · {action}] status {status} · {duration_ms}ms{}",
-                    if conflict { " · conflict" } else { "" }
-                );
-            }
-            AgentEvent::Notice { message } => eprintln!("[notice] {message}"),
-            AgentEvent::EffortChanged { effort } => {
-                eprintln!("[effort] {}", effort.unwrap_or_else(|| "auto".to_string()))
-            }
-            AgentEvent::ContextEdited {
-                accepted, error, ..
-            } => {
-                if !accepted {
-                    eprintln!(
-                        "[context] {}",
-                        error.unwrap_or_else(|| "edit rejected".to_string())
-                    );
-                }
-            }
-            AgentEvent::PeerConflict { message } => {
-                if !message.starts_with("[conflict]") && !message.starts_with("[peer conflict]") {
-                    eprintln!("{message}");
-                }
-            }
-            AgentEvent::Error { message } => eprintln!("[error] {message}"),
-            AgentEvent::TurnFinished { .. } => {
-                if printed_text || !args.json {
-                    println!();
-                }
-            }
-            AgentEvent::TurnStarted { .. }
-            | AgentEvent::UserMessage { .. }
-            | AgentEvent::Steer { .. }
-            | AgentEvent::Queued { .. }
-            | AgentEvent::UsageUpdated { .. } => {}
-        }
-    };
     let result = handle.session.run_turn(
         &home,
         &mut handle.runtime,
@@ -452,6 +474,158 @@ fn run_exec(home: Home, config: Config, args: ExecArgs) -> Result<i32> {
             Ok(1)
         }
     }
+}
+
+/// Run one headless turn through an already-running session daemon.
+fn run_exec_via_daemon(
+    mut client: crate::server::client::Client,
+    home: &Home,
+    args: &ExecArgs,
+    cwd: &std::path::Path,
+    text: &str,
+) -> Result<i32> {
+    let created = match &args.session {
+        Some(id) => {
+            let session_id = resolve_session_id(home, id)?;
+            let response = client
+                .request(HostRequest::OpenSession {
+                    session_id: session_id.clone(),
+                })
+                .map_err(|error| anyhow::anyhow!(error.message))?;
+            let HostResponse::Snapshot { snapshot } = response else {
+                bail!("unexpected open response: {response:?}");
+            };
+            let mut snapshot = snapshot;
+            let mut apply = |request: HostRequest| -> Result<()> {
+                if let HostResponse::Snapshot { snapshot: next } = client
+                    .request(request)
+                    .map_err(|error| anyhow::anyhow!(error.message))?
+                {
+                    snapshot = next;
+                }
+                Ok(())
+            };
+            if let Some(tool) = &args.tool {
+                apply(HostRequest::SetTool {
+                    session_id: session_id.clone(),
+                    tool: tool.clone(),
+                })?;
+            }
+            if let Some(model) = &args.model {
+                apply(HostRequest::SetModel {
+                    session_id: session_id.clone(),
+                    model: Some(model.clone()),
+                })?;
+            }
+            if args.name.is_some() || args.role.is_some() {
+                apply(HostRequest::SetIdentity {
+                    session_id: session_id.clone(),
+                    name: args.name.clone(),
+                    role: args.role.clone(),
+                })?;
+            }
+            if let Some(effort) = &args.effort {
+                apply(HostRequest::SetEffort {
+                    session_id: session_id.clone(),
+                    effort: Some(effort.clone()),
+                })?;
+            }
+            snapshot
+        }
+        None => {
+            let response = client
+                .request(HostRequest::CreateSession {
+                    cwd: cwd.to_string_lossy().into_owned(),
+                    title: args.title.clone(),
+                    tool: args.tool.clone(),
+                    model: args.model.clone(),
+                    effort: args.effort.clone(),
+                    name: args.name.clone(),
+                    role: args.role.clone(),
+                })
+                .map_err(|error| anyhow::anyhow!(error.message))?;
+            let HostResponse::Snapshot { snapshot } = response else {
+                bail!("unexpected create response: {response:?}");
+            };
+            snapshot
+        }
+    };
+    let session_id = created.session_id.clone();
+
+    let timeout_secs = args.timeout_secs.filter(|secs| *secs > 0);
+    if let Some(secs) = timeout_secs {
+        let socket_home = home.clone();
+        let budget_session = session_id.clone();
+        std::thread::spawn(move || {
+            std::thread::sleep(std::time::Duration::from_secs(secs));
+            if let Ok(mut watchdog) = crate::server::client::Client::connect(&socket_home) {
+                let _ = watchdog.request(HostRequest::CancelTurn {
+                    session_id: budget_session,
+                });
+            }
+        });
+    }
+
+    // Subscribe before submitting so no streamed event can be missed.
+    client
+        .attach(AttachRequest {
+            session_id: session_id.clone(),
+            cursor: None,
+            writer: true,
+        })
+        .map_err(|error| anyhow::anyhow!(error.message))?;
+    let submitted = client
+        .request(HostRequest::SubmitTurn {
+            session_id: session_id.clone(),
+            text: text.to_string(),
+            images: Vec::new(),
+            steers: Vec::new(),
+        })
+        .map_err(|error| anyhow::anyhow!(error.message))?;
+    let ahead = match submitted {
+        HostResponse::TurnSubmitted { ahead } => ahead,
+        other => bail!("unexpected submit response: {other:?}"),
+    };
+    let printer = ExecPrinter { json: args.json };
+    let mut printed_text = false;
+    let mut streamed = false;
+    let mut remaining = ahead;
+    let mut cancelled = false;
+    loop {
+        match client.next_event_for(&session_id, Some(std::time::Duration::from_millis(200))) {
+            Ok(Some(envelope)) => match envelope.event {
+                SessionEvent::Agent { event } => {
+                    printer.event(&event, &mut printed_text, &mut streamed);
+                }
+                SessionEvent::TurnFinished { status, error, .. } => {
+                    if remaining > 0 {
+                        remaining -= 1;
+                        continue;
+                    }
+                    let _ = client.detach(&session_id);
+                    if let Some(error) = error {
+                        if !args.json {
+                            eprintln!("dot-code: {error}");
+                        }
+                        return Ok(1);
+                    }
+                    if status == "cancelled" {
+                        cancelled = true;
+                    }
+                    break;
+                }
+                _ => {}
+            },
+            Ok(None) => continue,
+            Err(error) => {
+                if !args.json {
+                    eprintln!("dot-code: daemon connection lost: {error}");
+                }
+                return Ok(1);
+            }
+        }
+    }
+    Ok(if cancelled { 130 } else { 0 })
 }
 
 fn event_json(event: &AgentEvent) -> Value {

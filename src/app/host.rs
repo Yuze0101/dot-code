@@ -48,6 +48,23 @@ pub enum HostRequest {
     OpenSession {
         session_id: String,
     },
+    /// Reuse an empty unarchived session for the workspace, or create a new
+    /// one; launch overrides are applied and the snapshot is returned.
+    OpenOrCreateSession {
+        cwd: String,
+        #[serde(default)]
+        title: Option<String>,
+        #[serde(default)]
+        tool: Option<String>,
+        #[serde(default)]
+        model: Option<String>,
+        #[serde(default)]
+        effort: Option<String>,
+        #[serde(default)]
+        name: Option<String>,
+        #[serde(default)]
+        role: Option<String>,
+    },
     CloseSession {
         session_id: String,
     },
@@ -339,6 +356,70 @@ impl SessionHost {
     ) -> Result<SessionSnapshot, String> {
         let handle = session::create_configured(&self.home, cwd, &self.extra_dirs, &spec)?;
         self.install_handle(handle)
+    }
+
+    /// Reuse an empty unarchived session for the workspace (the same rule as
+    /// the in-process TUI launch), or create one, applying launch overrides.
+    pub fn open_or_create_session(
+        &mut self,
+        cwd: &Path,
+        spec: SessionSpec<'_>,
+    ) -> Result<SessionSnapshot, String> {
+        let canonical = std::fs::canonicalize(cwd)
+            .map_err(|error| format!("Workspace not found: {}: {error}", cwd.display()))?;
+        if !canonical.is_dir() {
+            return Err(format!(
+                "Workspace is not a directory: {}",
+                canonical.display()
+            ));
+        }
+        let cwd_text = canonical.to_string_lossy().into_owned();
+        for meta in session::list(&self.home) {
+            if meta.archived || meta.cwd != cwd_text || meta.turns != 0 || meta.calls != 0 {
+                continue;
+            }
+            if self.controllers.contains_key(&meta.id) {
+                self.open_session(&meta.id)?;
+                self.apply_spec(&meta.id, &spec)?;
+                return self.refresh_snapshot(&meta.id);
+            }
+            let overview = match session::overview(&self.home, &meta.id) {
+                Ok(overview) => overview,
+                Err(_) => continue,
+            };
+            if overview.items != 0 {
+                continue;
+            }
+            if self.open_session(&meta.id).is_ok() {
+                self.apply_spec(&meta.id, &spec)?;
+                return self.refresh_snapshot(&meta.id);
+            }
+        }
+        let handle = session::create_configured(&self.home, &canonical, &self.extra_dirs, &spec)?;
+        self.install_handle(handle)
+    }
+
+    fn apply_spec(&mut self, id: &str, spec: &SessionSpec<'_>) -> Result<(), String> {
+        if let Some(tool) = spec.tool {
+            self.set_tool(id, tool)?;
+        }
+        if let Some(model) = spec.model {
+            self.set_model(id, Some(model))?;
+        }
+        if spec.name.is_some() || spec.role.is_some() {
+            {
+                let controller = self
+                    .controllers
+                    .get_mut(id)
+                    .ok_or_else(|| format!("session {id} is not hosted"))?;
+                controller.set_identity(spec.name, spec.role)?;
+            }
+            self.refresh_snapshot(id)?;
+        }
+        if let Some(effort) = spec.effort {
+            self.set_effort(id, Some(effort))?;
+        }
+        Ok(())
     }
 
     /// Open (by id or prefix) an existing session, reusing an already hosted
@@ -874,6 +955,27 @@ impl SessionHost {
             },
             HostRequest::OpenSession { session_id } => HostResponse::Snapshot {
                 snapshot: self.open_session(&session_id)?,
+            },
+            HostRequest::OpenOrCreateSession {
+                cwd,
+                title,
+                tool,
+                model,
+                effort,
+                name,
+                role,
+            } => HostResponse::Snapshot {
+                snapshot: self.open_or_create_session(
+                    Path::new(&cwd),
+                    SessionSpec {
+                        title: title.as_deref(),
+                        tool: tool.as_deref(),
+                        model: model.as_deref(),
+                        effort: effort.as_deref(),
+                        name: name.as_deref(),
+                        role: role.as_deref(),
+                    },
+                )?,
             },
             HostRequest::CloseSession { session_id } => {
                 self.close_session(&session_id)?;

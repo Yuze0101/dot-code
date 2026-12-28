@@ -17,6 +17,42 @@ use std::path::Path;
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
+/// Thread-safe wrapper around one `Client` connection, implementing
+/// `app::transport::HostTransport` so frontends can share a connection across
+/// session tabs and a background event reader.
+pub struct SharedClient {
+    inner: std::sync::Mutex<Client>,
+}
+
+impl SharedClient {
+    /// Wrap an existing client connection.
+    pub fn new(client: Client) -> Self {
+        Self {
+            inner: std::sync::Mutex::new(client),
+        }
+    }
+
+    /// Run a closure with exclusive access to the underlying client (used by
+    /// the background event reader).
+    pub fn with_client<T>(&self, f: impl FnOnce(&mut Client) -> T) -> T {
+        let mut client = self
+            .inner
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner());
+        f(&mut client)
+    }
+}
+
+impl crate::app::transport::HostTransport for SharedClient {
+    fn request(
+        &self,
+        request: crate::app::host::HostRequest,
+    ) -> Result<crate::app::host::HostResponse, String> {
+        self.with_client(|client| client.request(request))
+            .map_err(|error| error.message)
+    }
+}
+
 /// Connected client to the local session daemon.
 pub struct Client {
     writer: UnixStream,

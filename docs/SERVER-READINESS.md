@@ -2,8 +2,9 @@
 
 This document records the local session daemon (so desktop, TUI, CLI and ACP clients can attach
 to the same live session) and the boundary work that made it possible. Status: the transport,
-writer leases, JSON-RPC framing and client library are implemented and tested; TUI/ACP/CLI are
-still in-process frontends and can migrate to the client incrementally.
+writer leases, JSON-RPC framing, client library and the frontend migration are implemented and
+tested. ACP, the TUI and `dot-code exec` all drive the daemon; TUI/exec fall back to the
+in-process path when no daemon is available.
 
 ## Current foundation
 
@@ -35,12 +36,14 @@ still in-process frontends and can migrate to the client incrementally.
 
 - One process/host owns a session at a time: the existing `host::Session` `.lock` stays the
   cross-process authority; inside the host, `SessionHost.controllers` is the single owner.
-- `SessionHost` tracks a single-writer lease per session (`writers: session -> client id`).
-  `AttachRequest.writer = true` claims it when free; `AttachResponse.writer/writer_client`
-  reports the outcome (a second writer attach is downgraded to read-only). Mutating
-  `HostRequest`s from a non-owner client are rejected with a JSON-RPC session error; read-only
-  attaches and observers are always allowed. `HostRequest::Detach`, close/remove and client
-  disconnect release the lease.
+- `SessionHost` tracks an advisory single-writer lease per session (`writers: session -> client
+  id`). `AttachRequest.writer = true` claims it when free; `AttachResponse.writer/writer_client`
+  reports the outcome (a second writer attach is reported as read-only). The lease is
+  advisory: the host serializes all client commands, so any attached client can send messages,
+  change settings or submit a turn; a submit while another turn runs is queued and started at
+  the next turn boundary (`HostResponse::TurnSubmitted { ahead }`). `HostRequest::Detach`,
+  close/remove and client disconnect release the lease; when the last attachment detaches and
+  no turn is running the host closes the session to release its `.lock`.
 - Attach flow: client sends `AttachRequest` with last processed `cursor`; host returns snapshot
   + replay (if cursor is inside the replay window) + a live receiver for envelopes `> cursor`.
   If `truncated`, the client resets local state from the snapshot and continues from `cursor`.
@@ -88,10 +91,23 @@ No extra dependencies were added (standard library Unix sockets + `fs2` + `serde
 
 ## Remaining work
 
-- [ ] Migrate TUI/ACP/CLI from in-process handling to `server::client::Client` (they already
-      call the same `app` layer, so this is incremental and can start with ACP/CLI).
-      Integration tests exercise two clients sharing one live turn through the daemon
-      (`tests/daemon.rs::two_clients_share_one_live_turn_and_stats_models_over_daemon`).
+- [x] Migrate TUI/ACP/CLI from in-process handling to `server::client::Client`
+      (they already call the same `app` layer, so this was incremental):
+      - ACP (`src/acp.rs`): control commands go through the daemon client; each prompt opens
+        its own signed connection so live `session/update` events stream while other ACP
+        requests continue. The ACP server no longer takes session locks itself, so a TUI or
+        desktop client attached to the same daemon sees the same live session.
+      - CLI (`src/cli/mod.rs::run_exec`): if a daemon is already listening for the home, `exec`
+        opens/creates the session and submits the turn through it (sharing a live TUI session);
+        otherwise it keeps the in-process headless path (so no extra long-lived process is
+        started for ordinary one-shot runs).
+      - TUI (`src/tui/remote.rs`, `src/tui/state`, `src/tui/mod.rs`): connects via
+        `RemoteHandle` (a `SharedClient` request connection + a dedicated event thread that
+        attaches/reattaches and fans out `EventEnvelope`s), installs remote snapshots through
+        `SessionController::install_remote` and drives settings/context/turns/jobs/steers over
+        `HostTransport`. Read-only views (history/jobs/peers/context) still read the shared
+        session directory. Set `DOT_CODE_TUI_INPROCESS=1` to force the old in-process mode; if
+        the daemon cannot be reached the TUI warns and falls back to in-process.
 - [ ] Consider a Cargo feature gate for server-only code and a Windows named-pipe transport;
       the daemon is Unix-only for now (`server::client`/`server::daemon` compile as stubs
       elsewhere).
