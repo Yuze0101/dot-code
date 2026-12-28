@@ -1,13 +1,18 @@
+use crate::app::context;
+use crate::app::jobs::JobMonitor;
+use crate::app::session::{self, PendingSessionSettings, PendingSetting};
+use crate::app::stats::SessionStatsScope;
+use crate::app::{jobs, models, peers, stats};
 use crate::core::agent::AgentEvent;
-use crate::core::context::{self, ContextFile};
+use crate::core::code_mode::jobs::JobView;
 use crate::core::images::{self, ImageSummary, PreparedImage};
-use crate::core::metrics::{StatsSummary, aggregate, format_duration, read_session_metrics};
+use crate::core::metrics::StatsSummary;
 use crate::core::provider::ModelInfo;
-use crate::core::session::TranscriptStore;
 use crate::core::steer::SteerMessage;
 use crate::core::usage::Usage;
 use crate::host::{Config, Home, Session, SessionMeta};
-use crate::peering::{MemberInfo, Message, PeerSession, peers_root};
+use crate::peering::Message;
+use crate::present::format_duration;
 use base64::Engine as _;
 use ratatui::layout::Rect;
 use ratatui::text::Line;
@@ -19,7 +24,7 @@ use std::path::PathBuf;
 use std::sync::mpsc::Sender;
 use std::time::Instant;
 
-mod adapter;
+pub(crate) mod adapter;
 
 #[cfg(test)]
 use crate::core::code_mode::CodeModeRuntime;
@@ -30,8 +35,9 @@ use self::adapter::*;
 
 pub use crate::model::{
     ActiveInfo, ActivityKind, ActivityView, CellView, Item, ItemList, ListOverlay, OverlayItem,
-    OverlayKind, TokenRateTracker, TurnView, WorkItem, peer_message_label,
+    OverlayKind, TokenRateTracker, TurnView, WorkItem,
 };
+pub use crate::present::peer_message_label;
 pub use crate::runtime::{Handle, PeerInbox, TurnTask as RunningState, WorkerEvent as TuiMessage};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -612,11 +618,8 @@ pub struct SessionTab {
     pub active: Option<Handle>,
     pub info: Option<ActiveInfo>,
     pub running: Option<RunningState>,
-    /// Session meta changes made while a turn owns the Handle; applied when it returns.
-    pub pending_session_model: Option<Option<String>>,
-    pub pending_session_effort: Option<Option<String>>,
-    pub pending_session_tool: Option<String>,
-    pub pending_session_window: Option<Option<u64>>,
+    /// Settings requested while a turn owns the `Handle`; applied when it returns.
+    pub pending_settings: PendingSessionSettings,
     pub items: ItemList,
     pub composer: Composer,
     pub view: ViewState,
@@ -633,11 +636,11 @@ pub struct SessionTab {
     /// Cloneable job control kept across turns while the Handle is in a turn thread.
     pub jobs_control: Option<crate::core::code_mode::jobs::JobControl>,
     /// Running jobs shown by the fixed strip above the composer.
-    pub jobs_running: Vec<crate::core::code_mode::jobs::JobView>,
+    pub jobs_running: Vec<JobView>,
     /// Recently finished jobs shown briefly as strip toasts.
     pub jobs_toasts: Vec<JobToast>,
-    /// Last observed state per job id, used to detect running -> terminal transitions.
-    pub jobs_known: std::collections::HashMap<u64, String>,
+    /// Poll-to-poll job state tracker, used to detect running -> terminal transitions.
+    pub job_monitor: JobMonitor,
     pub search: Option<SearchState>,
     pub context_items: Vec<serde_json::Value>,
     pub context_error: Option<String>,
@@ -676,10 +679,7 @@ impl Default for SessionTab {
             active: None,
             info: None,
             running: None,
-            pending_session_model: None,
-            pending_session_effort: None,
-            pending_session_tool: None,
-            pending_session_window: None,
+            pending_settings: PendingSessionSettings::default(),
             items: ItemList::default(),
             composer: Composer::default(),
             view: ViewState::default(),
@@ -696,7 +696,7 @@ impl Default for SessionTab {
             jobs_control: None,
             jobs_running: Vec::new(),
             jobs_toasts: Vec::new(),
-            jobs_known: std::collections::HashMap::new(),
+            job_monitor: JobMonitor::default(),
             search: None,
             context_items: Vec::new(),
             context_error: None,
@@ -1039,21 +1039,16 @@ impl SessionTab {
             self.context_items.clear();
             return;
         };
-        let path = info.dir.join("transcript.json");
-        match std::fs::read(&path)
-            .ok()
-            .map(|bytes| ContextFile::parse(&bytes))
-        {
-            Some(Ok(context)) => {
-                self.context_items = context.items;
+        match context::read_items(&info.dir) {
+            Ok(items) => {
+                self.context_items = items;
                 self.context_error = None;
             }
-            Some(Err(error)) => {
+            Err(error) => {
+                if error == "transcript.json has not been written yet" {
+                    self.context_items.clear();
+                }
                 self.context_error = Some(error);
-            }
-            None => {
-                self.context_items.clear();
-                self.context_error = Some("transcript.json has not been written yet".to_string());
             }
         }
     }
@@ -1062,7 +1057,7 @@ impl SessionTab {
         let Some(info) = self.info.as_ref() else {
             return Err("No active session".to_string());
         };
-        let items = crate::model::jobs::job_overlay_items(&info.dir);
+        let items = crate::tui::jobs::job_overlay_items(&info.dir);
         if items.is_empty() {
             return Err("No managed jobs in this session".to_string());
         }
@@ -1081,7 +1076,7 @@ impl SessionTab {
         };
         let query = existing.query.clone();
         let selected_label = existing.selected_item().map(|item| item.label.clone());
-        let items = crate::model::jobs::job_overlay_items(&dir);
+        let items = crate::tui::jobs::job_overlay_items(&dir);
         let mut overlay = ListOverlay::new(OverlayKind::Jobs, items);
         overlay.query = query;
         overlay.refilter();
@@ -1126,10 +1121,9 @@ impl SessionTab {
             let changed = !self.jobs_running.is_empty() || !self.jobs_toasts.is_empty();
             self.jobs_running.clear();
             self.jobs_toasts.clear();
-            self.jobs_known.clear();
+            self.job_monitor.reset();
             return changed;
         };
-        let jobs = crate::core::code_mode::jobs::list_jobs(&dir);
         let now_ms = crate::peering::now_ms();
         let now = Instant::now();
         let mut changed = false;
@@ -1139,30 +1133,12 @@ impl SessionTab {
         if self.jobs_toasts.len() != before_toasts {
             changed = true;
         }
-        let mut new_running = Vec::new();
-        let mut newly_finished = Vec::new();
-        let mut known = std::collections::HashMap::new();
-        for job in jobs {
-            known.insert(job.id, job.state.to_string());
-            if job.state == "running" {
-                new_running.push(job);
-            } else {
-                let previous = self.jobs_known.get(&job.id).map(String::as_str);
-                let transition = previous == Some("running");
-                let fresh = previous.is_none()
-                    && job
-                        .finished_at_ms
-                        .is_some_and(|finished| now_ms.saturating_sub(finished) < 2_000);
-                if transition || fresh {
-                    newly_finished.push(job);
-                }
-            }
-        }
-        if self.jobs_running.len() != new_running.len()
+        let poll = self.job_monitor.refresh(&dir, now_ms);
+        if self.jobs_running.len() != poll.running.len()
             || self
                 .jobs_running
                 .iter()
-                .zip(&new_running)
+                .zip(&poll.running)
                 .any(|(old, new)| {
                     old.id != new.id
                         || old.state != new.state
@@ -1173,12 +1149,11 @@ impl SessionTab {
         {
             changed = true;
         }
-        self.jobs_running = new_running;
-        self.jobs_known = known;
-        if !newly_finished.is_empty() {
+        self.jobs_running = poll.running;
+        if !poll.newly_finished.is_empty() {
             changed = true;
             let mut notices = Vec::new();
-            for job in newly_finished {
+            for job in poll.newly_finished {
                 if !self.jobs_toasts.iter().any(|toast| toast.job.id == job.id) {
                     self.jobs_toasts.push(JobToast {
                         job: job.clone(),
@@ -1193,7 +1168,7 @@ impl SessionTab {
                     } else {
                         "stopped"
                     },
-                    crate::model::jobs::job_status_text(&job)
+                    crate::tui::jobs::job_status_text(&job)
                 ));
             }
             if self.jobs_toasts.len() > 4 {
@@ -1241,7 +1216,7 @@ impl SessionTab {
             self.notice("Job control unavailable");
             return false;
         };
-        control.cancel(id);
+        jobs::cancel(&control, id);
         self.notice(format!("cancel requested for job j{id:04}"));
         self.refresh_jobs_overlay();
         true
@@ -1742,28 +1717,15 @@ impl App {
                 value.chars().take(8).collect::<String>()
             ));
         }
-        let mut session = Session::open(&self.home, value)
+        let mut session = session::open(&self.home, value)
             .map_err(|error| format!("cannot open session: {error}"))?;
         if session.meta.archived {
-            session
-                .set_archived(false)
+            session::archive_current(&mut session, false)
                 .map_err(|error| format!("unarchive failed: {error}"))?;
         }
-        let runtime = session
-            .runtime(&self.extra_dirs)
-            .map_err(|error| format!("cannot start runtime: {error}"))?;
-        let peer = session
-            .open_peer(&self.home)
-            .map_err(|error| format!("cannot join peers: {error}"))?;
         let title = session.meta.title.clone();
-        self.open_session_tab(
-            Handle {
-                session,
-                runtime,
-                peer,
-            },
-            true,
-        )?;
+        let handle = session::build_handle(&self.home, &self.extra_dirs, session)?;
+        self.open_session_tab(handle, true)?;
         Ok(format!(
             "resumed {title} ({})",
             value.chars().take(8).collect::<String>()
@@ -1781,38 +1743,22 @@ impl App {
         mut handle: Handle,
         reload_history: bool,
     ) -> Result<(), String> {
-        let mut notes = Vec::new();
-        {
-            let tab = &mut self.tabs[index];
-            if let Some(model) = tab.pending_session_model.take()
-                && let Err(error) = handle.session.set_model(model.as_deref())
-            {
-                notes.push(format!("pending model change failed: {error}"));
-            }
-            if let Some(effort) = tab.pending_session_effort.take()
-                && let Err(error) = handle.session.set_reasoning_effort(effort.as_deref())
-            {
-                notes.push(format!("pending effort change failed: {error}"));
-            }
-            if let Some(tool) = tab.pending_session_tool.take()
-                && let Err(error) = handle.session.set_tool(&tool)
-            {
-                notes.push(format!("pending tool change failed: {error}"));
-            }
-            if let Some(window) = tab.pending_session_window.take() {
-                if let Err(error) = handle.session.set_context_window_override(window) {
-                    notes.push(format!("pending window change failed: {error}"));
-                } else {
-                    handle.session.journal(serde_json::json!({
-                        "event": "context_window_override",
-                        "window": window,
-                    }));
-                }
-            }
-        }
+        let pending_errors = self.tabs[index].pending_settings.apply(&mut handle.session);
+        let notes: Vec<String> = pending_errors
+            .into_iter()
+            .map(|error| {
+                let name = match error.setting {
+                    PendingSetting::Model => "model",
+                    PendingSetting::Effort => "effort",
+                    PendingSetting::Tool => "tool",
+                    PendingSetting::Window => "window",
+                };
+                format!("pending {name} change failed: {}", error.message)
+            })
+            .collect();
         let home = self.home.clone();
         let meta = handle.session.meta.clone();
-        let profile = crate::peering::read_profile(&handle.session.dir);
+        let (identity_name, identity_role) = session::identity(&handle.session);
         let session_dir = handle.session.dir.clone();
         let available_tools: Vec<String> = handle.runtime.manifests().keys().cloned().collect();
         let jobs_control = handle.runtime.jobs_control();
@@ -1827,8 +1773,8 @@ impl App {
             tab.info = Some(ActiveInfo {
                 session_id: meta.id.clone(),
                 title: meta.title.clone(),
-                name: profile.name.or_else(|| meta.name.clone()),
-                role: profile.role.or_else(|| meta.role.clone()),
+                name: identity_name,
+                role: identity_role,
                 cwd: PathBuf::from(&meta.cwd),
                 tool: meta.tool.clone(),
                 model: meta.model.clone(),
@@ -1839,7 +1785,7 @@ impl App {
             if reload_history || previous_dir.as_ref() != Some(&session_dir) {
                 tab.jobs_running.clear();
                 tab.jobs_toasts.clear();
-                tab.jobs_known.clear();
+                tab.job_monitor.reset();
                 tab.jobs_overlay = None;
             }
             if reload_history {
@@ -1914,35 +1860,22 @@ impl App {
             .info
             .as_ref()
             .and_then(|info| info.context_window_override);
-        let records = read_session_metrics(&dir);
+        let usage = stats::restore_session_usage(&dir, model_window, override_window);
+        let context_items = &self.tabs[index].context_items;
+        let fallback_tokens = if context_items.is_empty() {
+            0
+        } else {
+            context::estimate_tokens(context_items)
+        };
         let tab = &mut self.tabs[index];
-        if let Some(last) = records.last() {
-            tab.context_tokens = last.context_tokens;
-            tab.context_window = last.context_window;
-            tab.output_tokens = last.usage.output_tokens;
-            tab.input_tokens = last.usage.input_tokens;
-            tab.cached_tokens = last.usage.cached_tokens;
-            tab.cost_usd = last.cost_usd;
-        }
-        if tab.input_tokens == 0
-            && let Some(record) = records
-                .iter()
-                .rev()
-                .find(|record| record.usage.input_tokens > 0)
-        {
-            tab.output_tokens = record.usage.output_tokens;
-            tab.input_tokens = record.usage.input_tokens;
-            tab.cached_tokens = record.usage.cached_tokens;
-            tab.cost_usd = record.cost_usd;
-        }
+        tab.context_tokens = usage.context_tokens;
+        tab.context_window = usage.context_window;
+        tab.output_tokens = usage.output_tokens;
+        tab.input_tokens = usage.input_tokens;
+        tab.cached_tokens = usage.cached_tokens;
+        tab.cost_usd = usage.cost_usd;
         if tab.context_tokens == 0 && !tab.context_items.is_empty() {
-            tab.context_tokens = context::estimate_tokens(&tab.context_items);
-        }
-        if tab.context_window.is_none() {
-            tab.context_window = model_window;
-        }
-        if let Some(window) = override_window {
-            tab.context_window = Some(window);
+            tab.context_tokens = fallback_tokens;
         }
     }
 
@@ -1962,12 +1895,12 @@ impl App {
     pub fn sync_info_from_active(&mut self) {
         if let Some(handle) = &self.active {
             let meta = &handle.session.meta;
-            let profile = crate::peering::read_profile(&handle.session.dir);
+            let (name, role) = session::identity(&handle.session);
             self.info = Some(ActiveInfo {
                 session_id: meta.id.clone(),
                 title: meta.title.clone(),
-                name: profile.name.or_else(|| meta.name.clone()),
-                role: profile.role.or_else(|| meta.role.clone()),
+                name,
+                role,
                 cwd: PathBuf::from(&meta.cwd),
                 tool: meta.tool.clone(),
                 model: meta.model.clone(),
@@ -2241,24 +2174,20 @@ impl App {
 
     pub fn open_peers_overlay(&mut self) -> Result<(), String> {
         self.refresh_peers();
-        let now = crate::peering::now_ms();
-        let self_id = self.info.as_ref().map(|info| info.session_id.clone());
+        let info = self.info.clone();
+        let snapshot = peers::snapshot(
+            &self.home,
+            info.as_ref().map(|info| info.cwd.as_path()),
+            info.as_ref().map(|info| info.session_id.as_str()),
+            info.as_ref().map(|info| info.dir.as_path()),
+            &self.peer_inbox.members,
+            &self.peer_inbox.messages,
+            &self.peer_alerts,
+        );
+        let now = snapshot.now_ms;
         let mut items = Vec::new();
-        let mut peers: Vec<&MemberInfo> = self
-            .peer_inbox
-            .members
-            .iter()
-            .filter(|member| Some(&member.session_id) != self_id.as_ref())
-            .collect();
-        peers.sort_by(|a, b| {
-            let online = |member: &MemberInfo| !PeerSession::online(member, now);
-            online(a)
-                .cmp(&online(b))
-                .then_with(|| b.updated_at_ms.cmp(&a.updated_at_ms))
-                .then_with(|| a.session_id.cmp(&b.session_id))
-        });
-        for member in peers {
-            let online = PeerSession::online(member, now);
+        for member in &snapshot.members {
+            let online = crate::peering::PeerSession::online(member, now);
             let label_name = crate::peering::member_label(member);
             let short: String = member.session_id.chars().take(8).collect();
             let mut label = format!("{label_name} ({short})");
@@ -2318,78 +2247,65 @@ last edit: {}",
                 peer_online: Some(online),
             });
         }
-        if let Some(info) = &self.info {
-            let root = peers_root(self.home.root(), &info.cwd);
-            let events = crate::peering::query_events(
-                &root,
-                &crate::peering::EventQuery {
-                    since: None,
-                    limit: 40,
-                    kind: None,
-                    from: None,
-                },
-            );
-            for event in events.into_iter().rev() {
-                let from = if event.from_name.trim().is_empty() {
+        for event in snapshot.events.iter().rev() {
+            let from = if event.from_name.trim().is_empty() {
+                event.from.chars().take(8).collect::<String>()
+            } else {
+                format!(
+                    "{} ({})",
+                    event.from_name,
                     event.from.chars().take(8).collect::<String>()
-                } else {
-                    format!(
-                        "{} ({})",
-                        event.from_name,
-                        event.from.chars().take(8).collect::<String>()
-                    )
-                };
-                let summary = crate::peering::summarize_event(&event);
-                items.push(OverlayItem {
-                    section: "Events",
-                    label: format!("{from} · {summary}"),
-                    detail: format!(
-                        "id: {}\ntime_ms: {}\nfrom: {}\nkind: {}\nto: {}\nsummary: {}\ndata:\n{}",
-                        event.id,
-                        event.ts_ms,
-                        from,
-                        event.kind,
-                        event.to.unwrap_or_default(),
-                        summary,
-                        serde_json::to_string_pretty(&event.data).unwrap_or_default()
-                    ),
-                    badge: event.kind.clone(),
-                    summary: String::new(),
-                    timestamp_ms: Some(event.ts_ms),
-                    peer_online: None,
-                });
-            }
-            let seen = crate::peering::read_seen(&info.dir);
-            for message in self.peer_inbox.messages.iter().rev().take(40) {
-                let from = if message.from_name.trim().is_empty() {
-                    message.from.chars().take(8).collect::<String>()
-                } else {
-                    format!(
-                        "{} ({})",
-                        message.from_name,
-                        message.from.chars().take(8).collect::<String>()
-                    )
-                };
-                let unread = !seen.message_read.contains(&message.id);
-                items.push(OverlayItem {
-                    section: "Messages",
-                    label: format!("from {from}"),
-                    detail: format!(
-                        "id: {}\nfrom: {}\nto: {}\ntime_ms: {}\n\n{}",
-                        message.id, from, message.to, message.timestamp_ms, message.text
-                    ),
-                    badge: if unread {
-                        "✉ unread".into()
-                    } else {
-                        "✉".into()
-                    },
-                    summary: truncate_inline(&message.text, 80),
-                    timestamp_ms: Some(message.timestamp_ms),
-                    peer_online: None,
-                });
-            }
+                )
+            };
+            let summary = crate::peering::summarize_event(event);
+            items.push(OverlayItem {
+                section: "Events",
+                label: format!("{from} · {summary}"),
+                detail: format!(
+                    "id: {}\ntime_ms: {}\nfrom: {}\nkind: {}\nto: {}\nsummary: {}\ndata:\n{}",
+                    event.id,
+                    event.ts_ms,
+                    from,
+                    event.kind,
+                    event.to.clone().unwrap_or_default(),
+                    summary,
+                    serde_json::to_string_pretty(&event.data).unwrap_or_default()
+                ),
+                badge: event.kind.clone(),
+                summary: String::new(),
+                timestamp_ms: Some(event.ts_ms),
+                peer_online: None,
+            });
         }
-        for (index, alert) in self.peer_alerts.iter().rev().enumerate() {
+        for entry in &snapshot.messages {
+            let message = &entry.message;
+            let from = if message.from_name.trim().is_empty() {
+                message.from.chars().take(8).collect::<String>()
+            } else {
+                format!(
+                    "{} ({})",
+                    message.from_name,
+                    message.from.chars().take(8).collect::<String>()
+                )
+            };
+            items.push(OverlayItem {
+                section: "Messages",
+                label: format!("from {from}"),
+                detail: format!(
+                    "id: {}\nfrom: {}\nto: {}\ntime_ms: {}\n\n{}",
+                    message.id, from, message.to, message.timestamp_ms, message.text
+                ),
+                badge: if entry.unread {
+                    "✉ unread".into()
+                } else {
+                    "✉".into()
+                },
+                summary: truncate_inline(&message.text, 80),
+                timestamp_ms: Some(message.timestamp_ms),
+                peer_online: None,
+            });
+        }
+        for (index, alert) in snapshot.alerts.iter().rev().enumerate() {
             items.push(OverlayItem {
                 section: "Alerts",
                 label: format!("conflict alert #{}", index + 1),
@@ -2414,7 +2330,7 @@ last edit: {}",
             return Err("No active session".to_string());
         };
         let (all_summary, scopes) =
-            collect_stats_scopes(&self.home, &info.session_id, &info.title, &info.dir);
+            stats::collect_scopes(&self.home, &info.session_id, &info.title, &info.dir);
         if scopes.is_empty() {
             return Err("No harness metrics recorded yet".to_string());
         }
@@ -2655,15 +2571,12 @@ last edit: {}",
                 .active
                 .as_mut()
                 .ok_or_else(|| "Wait for the current turn to finish".to_string())?;
-            handle
-                .session
-                .set_archived(archived)
+            session::archive_current(&mut handle.session, archived)
                 .map_err(|error| format!("archive failed: {error}"))?;
         } else {
-            let mut session = Session::open(&self.home, id)
+            let mut saved = session::open(&self.home, id)
                 .map_err(|error| format!("cannot open session: {error}"))?;
-            session
-                .set_archived(archived)
+            session::archive_current(&mut saved, archived)
                 .map_err(|error| format!("archive failed: {error}"))?;
         }
         self.refresh_sessions();
@@ -2686,7 +2599,7 @@ last edit: {}",
             .find(|meta| meta.id == id)
             .map(|meta| meta.title.clone())
             .unwrap_or_else(|| "session".to_string());
-        Session::remove(&self.home, id).map_err(|error| format!("delete failed: {error}"))?;
+        session::remove(&self.home, id).map_err(|error| format!("delete failed: {error}"))?;
         self.refresh_sessions();
         Ok(format!(
             "deleted {title} ({})",
@@ -2699,22 +2612,18 @@ last edit: {}",
             PickerKind::Model => {
                 let model = value.trim();
                 if let Some(handle) = self.active.as_mut() {
-                    handle
-                        .session
-                        .set_model(Some(model))
+                    session::set_model(&mut handle.session, Some(model))
                         .map_err(|error| format!("model change failed: {error}"))?;
                 } else {
-                    self.pending_session_model = Some(Some(model.to_string()));
+                    self.pending_settings.model = Some(Some(model.to_string()));
                     if let Some(info) = self.info.as_mut() {
                         info.model = Some(model.to_string());
                     }
                 }
-                let mut config = self.config.clone();
-                config.default_model = Some(model.to_string());
-                config.save(&self.home).map_err(|error| {
-                    format!("model set for this session, but saving default failed: {error}")
-                })?;
-                self.config = config;
+                self.config = session::save_default_model(&self.home, &self.config, model)
+                    .map_err(|error| {
+                        format!("model set for this session, but saving default failed: {error}")
+                    })?;
                 self.sync_info_from_active();
                 Ok(format!("model set to {model} (saved as default)"))
             }
@@ -2725,25 +2634,21 @@ last edit: {}",
                     Some(value.trim())
                 };
                 if let Some(handle) = self.active.as_mut() {
-                    handle
-                        .session
-                        .set_reasoning_effort(effort)
+                    session::set_effort(&mut handle.session, effort)
                         .map_err(|error| format!("effort change failed: {error}"))?;
                 } else {
-                    self.pending_session_effort = Some(effort.map(ToString::to_string));
+                    self.pending_settings.effort = Some(effort.map(ToString::to_string));
                     if let Some(dir) = self.info.as_ref().map(|info| info.dir.clone()) {
-                        let _ = std::fs::remove_file(dir.join("effort"));
+                        session::clear_effort_file(&dir);
                     }
                     if let Some(info) = self.info.as_mut() {
                         info.effort = effort.map(ToString::to_string);
                     }
                 }
-                let mut config = self.config.clone();
-                config.reasoning_effort = effort.map(ToString::to_string);
-                config.save(&self.home).map_err(|error| {
-                    format!("effort set for this session, but saving default failed: {error}")
-                })?;
-                self.config = config;
+                self.config = session::save_default_effort(&self.home, &self.config, effort)
+                    .map_err(|error| {
+                        format!("effort set for this session, but saving default failed: {error}")
+                    })?;
                 self.model_effort = None;
                 self.sync_info_from_active();
                 Ok(match effort {
@@ -2756,12 +2661,10 @@ last edit: {}",
                     return Err(format!("Unknown code mode {value}"));
                 }
                 if let Some(handle) = self.active.as_mut() {
-                    handle
-                        .session
-                        .set_tool(value)
+                    session::set_tool(&mut handle.session, value)
                         .map_err(|error| format!("tool change failed: {error}"))?;
                 } else {
-                    self.pending_session_tool = Some(value.to_string());
+                    self.pending_settings.tool = Some(value.to_string());
                     if let Some(info) = self.info.as_mut() {
                         info.tool = value.to_string();
                     }
@@ -2784,7 +2687,7 @@ last edit: {}",
     }
 
     pub fn refresh_models(&mut self) {
-        match crate::host::provider::list_models(&self.config) {
+        match models::list_models(&self.config) {
             Ok(models) => {
                 self.models = models;
                 self.model_error = None;
@@ -2798,14 +2701,14 @@ last edit: {}",
                 }
             }
             Err(error) => {
-                self.model_error = Some(error.clone());
+                self.model_error = Some(error);
                 self.models.clear();
             }
         }
     }
 
     pub fn refresh_sessions(&mut self) {
-        self.sessions = Session::list(&self.home).unwrap_or_default();
+        self.sessions = session::list(&self.home);
     }
 
     pub fn current_model(&self) -> Option<String> {
@@ -2840,22 +2743,16 @@ last edit: {}",
         let message = match window {
             Some(window) => format!(
                 "context window set to {} (manual; shown in the meter and footer)",
-                crate::tui::render::format_tokens(window)
+                crate::present::format_tokens(window)
             ),
             None => "context window override cleared; using the model window".to_string(),
         };
         if let Some(handle) = self.active.as_mut() {
-            handle
-                .session
-                .set_context_window_override(window)
+            session::set_context_window(&mut handle.session, window)
                 .map_err(|error| format!("context window change failed: {error}"))?;
-            handle.session.journal(serde_json::json!({
-                "event": "context_window_override",
-                "window": window,
-            }));
             self.sync_info_from_active();
         } else {
-            self.pending_session_window = Some(window);
+            self.pending_settings.window = Some(window);
             if let Some(info) = self.info.as_mut() {
                 info.context_window_override = window;
             }
@@ -2916,18 +2813,7 @@ last edit: {}",
         let Some(handle) = self.active.as_mut() else {
             return Err("Wait for the current turn to finish before editing context".to_string());
         };
-        let mut transcript = handle.session.store.load()?;
-        if index >= transcript.items.len() {
-            return Err(format!("No transcript item at index {}", index + 1));
-        }
-        let removed = transcript.items.remove(index);
-        transcript.validate()?;
-        handle.session.store.save(&transcript)?;
-        handle.session.journal(serde_json::json!({
-            "event": "context_item_removed",
-            "index": index,
-            "type": removed.get("type").and_then(|value| value.as_str()),
-        }));
+        context::drop_item(&mut handle.session, index)?;
         self.refresh_context();
         Ok(())
     }
@@ -2936,7 +2822,7 @@ last edit: {}",
         let Some(handle) = self.active.as_mut() else {
             return Err("Wait for the current turn to finish before restoring context".to_string());
         };
-        handle.session.store.restore_last_good()?;
+        context::restore(&mut handle.session)?;
         let history = history_from_session(&handle.session);
         self.items.replace(history);
         self.refresh_context();
@@ -2947,13 +2833,7 @@ last edit: {}",
         let Some(handle) = self.active.as_mut() else {
             return Err("Wait for the current turn to finish before clearing context".to_string());
         };
-        // Reset both transcript and last_good baseline so a later provider
-        // rejection/rollback cannot resurrect the cleared context.
-        handle.session.store.save(&ContextFile::empty())?;
-        handle.session.store.clear_pending()?;
-        handle
-            .session
-            .journal(serde_json::json!({ "event": "context_cleared" }));
+        context::clear(&mut handle.session)?;
         self.items.clear();
         self.view.scroll = 0;
         self.view.max_scroll = 0;
@@ -2971,61 +2851,6 @@ last edit: {}",
         Ok(())
     }
 }
-pub(super) struct StatsScope {
-    pub(super) id: String,
-    pub(super) title: String,
-    pub(super) is_current: bool,
-    pub(super) summary: StatsSummary,
-}
-
-/// Gather per-session metric scopes (current session first) and the aggregate
-/// across every session that has recorded metrics.
-pub(super) fn collect_stats_scopes(
-    home: &Home,
-    current_id: &str,
-    current_title: &str,
-    current_dir: &std::path::Path,
-) -> (StatsSummary, Vec<StatsScope>) {
-    let mut sessions: Vec<(String, String, std::path::PathBuf)> = Vec::new();
-    let mut seen_current = false;
-    for meta in Session::list(home).unwrap_or_default() {
-        let dir = if meta.id == current_id {
-            seen_current = true;
-            current_dir.to_path_buf()
-        } else {
-            home.session_dir(&meta.id)
-        };
-        sessions.push((meta.id, meta.title, dir));
-    }
-    if !seen_current {
-        sessions.insert(
-            0,
-            (
-                current_id.to_string(),
-                current_title.to_string(),
-                current_dir.to_path_buf(),
-            ),
-        );
-    }
-    let mut all_records = Vec::new();
-    let mut scopes: Vec<StatsScope> = Vec::new();
-    for (id, title, dir) in sessions {
-        let records = read_session_metrics(&dir);
-        if records.is_empty() {
-            continue;
-        }
-        all_records.extend(records.iter().cloned());
-        scopes.push(StatsScope {
-            is_current: id == current_id,
-            summary: aggregate(&records),
-            id,
-            title,
-        });
-    }
-    scopes.sort_by(|a, b| b.is_current.cmp(&a.is_current));
-    (aggregate(&all_records), scopes)
-}
-
 fn stats_item_summary(summary: &StatsSummary) -> String {
     format!(
         "tokens {} · cost {} · time {}",
@@ -3044,7 +2869,7 @@ fn stats_item_summary(summary: &StatsSummary) -> String {
 pub(super) fn stats_scope_detail(
     scope: &str,
     summary: &StatsSummary,
-    sessions: Option<&[StatsScope]>,
+    sessions: Option<&[SessionStatsScope]>,
 ) -> String {
     let mut detail = String::new();
     detail.push_str(&format!("scope    {scope}\n"));
@@ -3168,6 +2993,7 @@ pub(super) fn stats_scope_detail(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::core::session::TranscriptStore;
 
     fn picker() -> Picker {
         Picker::new(
@@ -3233,7 +3059,8 @@ mod tests {
 #[cfg(test)]
 mod slash_tests {
     use super::*;
-    use crate::model::history::{conflict_ui_alert, conflict_ui_output};
+    use crate::core::session::TranscriptStore;
+    use crate::present::{conflict_ui_alert, conflict_ui_output};
     use std::sync::mpsc::channel;
 
     fn app() -> App {

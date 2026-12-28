@@ -1,4 +1,4 @@
-//! Edited-file summaries for the agent/TUI: declared-edit diffs, fallback
+//! Edited-file summaries for the agent and frontends: declared-edit diffs, fallback
 //! parsing of unified diff output, and per-session sidecar persistence.
 use crate::core::session::write_atomic;
 use crate::peering::DeclaredEdit;
@@ -243,7 +243,7 @@ pub fn read_session_edits(session_dir: &Path) -> BTreeMap<String, Vec<FileEdit>>
     serde_json::from_str(&text).unwrap_or_default()
 }
 
-/// Persist edits for one tool call so TUI history restore can show them.
+/// Persist edits for one tool call so session history restore can show them.
 pub fn record_session_edits(
     session_dir: &Path,
     call_id: &str,

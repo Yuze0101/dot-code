@@ -52,13 +52,26 @@ path = "src/bin/dot-code-javascript.rs"
 name = "dot-code-sql"
 path = "src/bin/dot-code-sql.rs"
 
+[features]
+default = ["tui"]
+# Terminal UI dependencies (Ratatui/Crossterm, markdown and syntax rendering).
+# Frontends other than the TUI can depend on dot-code-cli with
+# `default-features = false` to avoid them.
+tui = [
+    "dep:crossterm",
+    "dep:ratatui",
+    "dep:ratatui-image",
+    "dep:syntect",
+    "dep:tui-markdown",
+]
+
 [dependencies]
 anyhow = "1"
 arrow = { version = "60", default-features = false, features = ["chrono-tz"] }
 base64 = "0.22"
 chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
 clap = { version = "4", features = ["derive"] }
-crossterm = "0.29"
+crossterm = { version = "0.29", optional = true }
 ctrlc = "3.4"
 dom_smoothie = "0.20"
 duckdb = { version = "=1.20001.0", default-features = false, features = ["bundled-icu", "json", "parquet"] }
@@ -75,8 +88,8 @@ oxc_ast_visit = "0.163"
 oxc_parser = "0.163"
 oxc_span = "0.163"
 pulldown-cmark = "0.13"
-ratatui = "0.30"
-ratatui-image = { version = "12", default-features = false, features = ["crossterm"] }
+ratatui = { version = "0.30", optional = true }
+ratatui-image = { version = "12", default-features = false, features = ["crossterm"], optional = true }
 regex = "1"
 schemars = "1"
 serde = { version = "1", features = ["derive"] }
@@ -84,9 +97,9 @@ serde_json = "1"
 sha2 = "0.10"
 simdutf8 = "0.1"
 similar = "2"
-syntect = "5"
+syntect = { version = "5", optional = true }
 toml = "1"
-tui-markdown = "0.3.15"
+tui-markdown = { version = "0.3.15", optional = true }
 unicode-width = "0.2"
 ureq = { version = "2.12", features = ["tls", "native-certs"] }
 uuid = { version = "1", features = ["v4"] }

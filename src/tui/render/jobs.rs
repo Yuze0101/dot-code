@@ -1,7 +1,7 @@
 //! Fixed jobs strip between the transcript and the composer.
 use super::{dim_style, error_style, success_style, truncate_display, warn_style};
 use crate::core::code_mode::jobs::JobView;
-use crate::model::jobs::{job_glyph, job_status_text};
+use crate::tui::jobs::{job_glyph, job_status_text};
 use crate::tui::state::{App, ClickAction, ClickRegion, JOB_TOAST_TTL};
 use ratatui::Frame;
 use ratatui::layout::Rect;

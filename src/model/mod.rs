@@ -2,11 +2,9 @@
 //! Pure data plus small helpers; no terminal/ratatui/crossterm dependencies.
 pub mod event;
 pub mod history;
-pub mod jobs;
 use crate::core::edits::{FileEdit, edit_totals, merge_file_edits};
 use crate::core::images::ImageSummary;
 use crate::core::metrics::StatsSummary;
-use crate::peering::Message;
 use std::collections::BTreeSet;
 use std::ops::{Deref, DerefMut};
 use std::path::PathBuf;
@@ -331,14 +329,6 @@ pub enum Item {
         accepted: bool,
         text: String,
     },
-}
-
-pub fn peer_message_label(message: &Message) -> String {
-    if message.from_name.trim().is_empty() {
-        message.from.chars().take(8).collect()
-    } else {
-        message.from_name.trim().to_string()
-    }
 }
 
 #[derive(Clone, Debug)]

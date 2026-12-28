@@ -195,8 +195,12 @@ src/workers/{bash,javascript,sql}/  worker implementations, embedded manifests a
 src/core/                   agent loop, SELF transcript, providers, code-mode host, metrics
 src/host/                   sessions, config, magpie discovery
 src/peering/                event field, members, messages, digest, conflicts
+src/app/                    UI-agnostic application services (sessions, context, history, jobs, peers, stats)
+src/model/                  shared view-model data + AgentEvent reducer (no I/O)
+src/present.rs              shared pure formatting helpers (durations, summaries, tokens)
+src/runtime/                UI-agnostic worker/turn orchestration
 src/acp.rs                  ACP v1 stdio server
-src/tui/                    Ratatui TUI (state / render / commands / welcome)
+src/tui/                    Ratatui TUI (state / render / commands / welcome; `tui` Cargo feature)
 src/cli/                    `dot-code` command implementation
 src/bin/                    `dot-code` and `dot-code-{bash,javascript,sql}` binaries
 crates/xtask/               private staging and release bundle helper
@@ -212,6 +216,7 @@ docs/PIXEL-UI-NOTES.md      pixel/dither UI technique notes
 cargo fmt --all -- --check
 cargo build --workspace
 cargo test --workspace
+cargo check --lib --no-default-features   # shared engine/app layers without terminal UI deps
 ```
 
 End-to-end tests in `tests/` start an in-process fake magpie server and drive the real

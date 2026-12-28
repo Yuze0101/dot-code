@@ -1,5 +1,6 @@
 mod clipboard;
 mod commands;
+mod jobs;
 mod markdown;
 mod render;
 mod state;
@@ -12,12 +13,12 @@ use crate::core::images::{ImageSummary, PreparedImage};
 use crate::core::steer::SteerMessage;
 #[cfg(test)]
 use crate::core::steer::SteerQueue;
-use crate::host::{Config, Home, Session};
+use crate::host::{Config, Home};
 use crate::tui::commands::handle_command;
 #[cfg(test)]
 use crate::tui::state::RunningState;
 use crate::tui::state::{
-    App, ClickAction, ComposerImage, Handle, Item, PickerKind, QueuedMessage, Selection, TuiMessage,
+    App, ClickAction, ComposerImage, Item, PickerKind, QueuedMessage, Selection, TuiMessage,
 };
 use anyhow::Result;
 use crossterm::event::{
@@ -73,37 +74,38 @@ pub fn run(home: Home, config: Config, options: TuiOptions) -> Result<()> {
     };
     let mut session = match &options.session {
         Some(id) => {
-            let full = crate::host::session::resolve_session_id(&home, id)?;
-            Session::open(&home, &full)?
+            let full = crate::app::session::resolve_id(&home, id).map_err(anyhow::Error::msg)?;
+            crate::app::session::open(&home, &full).map_err(anyhow::Error::msg)?
         }
-        None => Session::open_or_create_for_workspace(
+        None => crate::app::session::open_or_create(
             &home,
             &cwd,
             None,
             options.tool.as_deref().or(config.tool.as_deref()),
             options.model.as_deref(),
-        )?,
+        )
+        .map_err(anyhow::Error::msg)?,
     };
     if let Some(tool) = &options.tool {
-        session.set_tool(tool)?;
+        crate::app::session::set_tool(&mut session, tool).map_err(anyhow::Error::msg)?;
     }
     if let Some(model) = &options.model {
-        session.set_model(Some(model))?;
+        crate::app::session::set_model(&mut session, Some(model)).map_err(anyhow::Error::msg)?;
     }
     if options.name.is_some() || options.role.is_some() {
-        session.set_identity(options.name.as_deref(), options.role.as_deref())?;
+        crate::app::session::set_identity(
+            &mut session,
+            options.name.as_deref(),
+            options.role.as_deref(),
+        )
+        .map_err(anyhow::Error::msg)?;
     }
     if let Some(effort) = &options.effort {
-        session.set_reasoning_effort(Some(effort))?;
+        crate::app::session::set_effort(&mut session, Some(effort)).map_err(anyhow::Error::msg)?;
     }
     let mode_warnings = crate::host::available_modes(&options.extra_dirs).warnings;
-    let runtime = session.runtime(&options.extra_dirs)?;
-    let peer = session.open_peer(&home)?;
-    let handle = Handle {
-        session,
-        runtime,
-        peer,
-    };
+    let handle = crate::app::session::build_handle(&home, &options.extra_dirs, session)
+        .map_err(anyhow::Error::msg)?;
     let (tx, rx) = channel::<TuiMessage>();
     let mut app = App::new(
         home,
@@ -576,6 +578,7 @@ fn handle_message(app: &mut App, message: TuiMessage) {
                 return;
             };
             let home = app.home.clone();
+            let cell = crate::tui::state::adapter::cell_view_from_user_cell(*cell);
             {
                 let tab = &mut app.tabs[index];
                 tab.running = None;
@@ -587,9 +590,9 @@ fn handle_message(app: &mut App, message: TuiMessage) {
                     |item| matches!(item, Item::Cell(existing) if existing.call_id == call_id),
                 );
                 if let Some(position) = position {
-                    tab.items[position] = Item::Cell(*cell);
+                    tab.items[position] = Item::Cell(cell);
                 } else {
-                    tab.items.push(Item::Cell(*cell));
+                    tab.items.push(Item::Cell(cell));
                 }
                 tab.view.auto_scroll = true;
                 if status == 130 {

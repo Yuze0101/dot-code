@@ -7,8 +7,10 @@ use crate::acp::{AcpDefaults, serve};
 use crate::core::agent::{AgentEvent, TurnOutcome};
 use crate::core::cancel::CancelToken;
 use crate::core::code_mode::worker::WorkerProcess;
-use crate::core::metrics::{aggregate, format_visual_summary, read_session_metrics};
+use crate::core::metrics::{aggregate, read_session_metrics};
 use crate::host::{Config, Home, Session, SessionMeta};
+use crate::present::format_visual_summary;
+#[cfg(feature = "tui")]
 use crate::tui::TuiOptions;
 use anyhow::{Context, Result, bail};
 use clap::{Args, Parser, Subcommand};
@@ -24,6 +26,7 @@ use std::sync::Arc;
     about = "Freehand-style coding agent with pluggable code modes and lock-free peering"
 )]
 struct Cli {
+    #[cfg(feature = "tui")]
     #[command(flatten)]
     tui: TuiArgs,
     #[command(subcommand)]
@@ -33,6 +36,7 @@ struct Cli {
 #[derive(Subcommand)]
 enum Command {
     /// Open the Claude-Code-style TUI (default).
+    #[cfg(feature = "tui")]
     Tui(TuiArgs),
     /// Run one headless turn and print the answer.
     Exec(ExecArgs),
@@ -71,6 +75,7 @@ struct StatsArgs {
     json: bool,
 }
 
+#[cfg(feature = "tui")]
 #[derive(Args, Clone, Debug, Default)]
 struct TuiArgs {
     /// Resume a saved session (full ID or unique prefix).
@@ -219,8 +224,18 @@ fn run(cli: Cli) -> Result<i32> {
     let home = Home::discover()?;
     home.ensure()?;
     let config = Config::load(&home)?;
-    let Cli { tui, command } = cli;
-    match command.unwrap_or(Command::Tui(tui)) {
+    #[cfg(feature = "tui")]
+    let command = {
+        let Cli { tui, command } = cli;
+        command.unwrap_or(Command::Tui(tui))
+    };
+    #[cfg(not(feature = "tui"))]
+    let command = match cli.command {
+        Some(command) => command,
+        None => bail!("This build has no TUI feature; pass a subcommand (try --help)"),
+    };
+    match command {
+        #[cfg(feature = "tui")]
         Command::Tui(args) => {
             crate::tui::run(
                 home,
@@ -705,6 +720,7 @@ fn _keep_arc(_: Arc<()>) {}
 mod tests {
     use super::*;
 
+    #[cfg(feature = "tui")]
     #[test]
     fn top_level_session_argument_defaults_to_tui() {
         let cli = Cli::try_parse_from(["dot-code", "--session", "abc", "--tool", "bash"]).unwrap();

@@ -16,7 +16,11 @@ src/workers/sql            persistent DuckDB notebook (Arrow preview, table cach
 src/core                   agent loop, transcript type, provider clients, code-mode runtime, metrics
 src/host                   home/config, session metadata + lock, magpie discovery, mode choice
 src/peering                immutable workspace event field, member projections, digest, optimistic conflict checks
-src/model                  UI-agnostic view-model types (Item/TurnView/CellView/overlays/ActiveInfo)
+src/app                    UI-agnostic application services: sessions/settings, context edits, history loading,
+                           jobs tracking/overlay data, peer snapshots, stats aggregation, user cells, model catalog
+src/model                  UI-agnostic view-model types (Item/TurnView/CellView/overlays/ActiveInfo) and pure
+                           history/event projection (no disk I/O, no host/session dependency)
+src/present                shared pure formatting helpers (durations, token counts, stats text, conflict labels)
 src/runtime                UI-agnostic worker runtime: Handle, WorkerEvent, PeerInbox, turn spawning
 src/acp.rs                 ACP v1 JSON-RPC server over stdio
 src/tui                    Ratatui/Crossterm Claude-style TUI
@@ -25,23 +29,44 @@ src/bin                    `dot-code` and `dot-code-{bash,javascript,sql}` binar
 crates/xtask               private staging/release bundle helper (publish = false)
 ```
 
-Module direction: `protocol` ← workers; `core` → protocol, peering; `host` → core; `model`/`runtime`
-→ core/host/peering; `acp`, `tui`, `cli` → host/core/peering/model/runtime. No UI code lives in
-the engine; the TUI and ACP server both call the same `Session::run_turn` → `Agent::run_turn`
-path.
+Module direction: `protocol` ← workers; `core` → protocol, peering; `host` → core; `app` →
+core/host/peering/runtime; `model` → core/app/present; `runtime` → core/host/peering (no model);
+`acp`, `tui`, `cli` → host/core/peering/app/model/runtime/present. No UI code lives in the engine;
+the TUI and ACP server both call the same `Session::run_turn` → `Agent::run_turn` path.
+
+Boundary rules enforced by `tests/architecture.rs`:
+- `core`, `host`, `peering`, `app`, `model`, `runtime`, `present` never reference terminal
+  libraries or `crate::tui`; `core`/`host`/`peering` never reference `app`/`model`/`present`.
+- `app` owns session/config/context/history/jobs/peers/stats/model-catalog use cases and disk
+  access. TUI production code calls `app` services instead of `Session::*`, `Config::*` or
+  `std::fs::*` directly.
+- `model` is pure view data + `AgentEvent` projection (no I/O, no `host`/`runtime` dependency);
+  `present` is pure formatting.
+- The TUI is behind the default Cargo feature `tui`. Building `--no-default-features` compiles
+  the shared engine/application layers without Ratatui/Crossterm/markdown/syntax dependencies,
+  so other frontends (desktop, ACP clients, CLI tools) can link them without terminal UI code.
 
 ### Frontend boundary
 
+- `src/app` owns UI-agnostic application services and filesystem use cases: session
+  open/create/archive/delete and settings, deferred settings applied when a turn returns,
+  context drop/restore/clear, session history artifact loading, job tracking/overlay data,
+  peer snapshots, stats aggregation, model catalog retrieval, and user-cell execution.
+  Frontends consume these services; they do not manipulate `Session`, config files, or
+  session directories directly.
 - `src/model` holds pure view-model data (`Item`, `TurnView`, `CellView`, overlay models,
-  `ActiveInfo`), the `AgentEvent` -> view-model reducer (`model::event`), and session
-  history reconstruction (`model::history`). No terminal dependencies; shared by TUI and
-  future desktop frontends.
+  `ActiveInfo`) and the `AgentEvent` -> view-model reducer (`model::event`). History
+  reconstruction (`model::history`) is a pure projection over `app::history::SessionHistory`.
+  No terminal, disk, or host dependencies; shared by TUI and future desktop frontends.
+- `src/present` holds shared pure formatting (durations, token counts, stats text, conflict
+  labels); presentation never lives in `core`.
 - `src/runtime` holds the UI-agnostic `Handle` (session + code-mode runtime + optional peer),
-  `WorkerEvent` channel messages, `PeerInbox` polling/auto-wake/budget state and `spawn_turn`
-  thread orchestration.
-- `src/tui` is an adapter: it owns UI state (composer, scroll, pointer, render caches), maps
-  `WorkerEvent`/`AgentEvent` into the view model and renders it. Desktop/ACP fronts can reuse
-  `model` + `runtime` instead of depending on TUI types.
+  `WorkerEvent` channel messages (including the structured `UserCellResult`), `PeerInbox`
+  polling/auto-wake/budget state and `spawn_turn` thread orchestration.
+- `src/tui` is a terminal adapter: it owns TUI-local interaction state (composer, scroll,
+  pointer, folds, render caches) and rendering, calls `app` services for use cases, maps
+  `WorkerEvent`/`AgentEvent` into the view model, and formats overlays/notices. It is compiled
+  only with the `tui` Cargo feature (enabled by default).
 
 ## Provider layer
 

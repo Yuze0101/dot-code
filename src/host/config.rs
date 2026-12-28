@@ -22,7 +22,7 @@ pub struct Config {
     /// Open-web page fetch configuration.
     #[serde(default)]
     pub web: crate::core::web::WebConfig,
-    /// Check GitHub releases for a newer version on TUI startup (default true).
+    /// Check GitHub releases for a newer version on frontend startup (default true).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub check_updates: Option<bool>,
     /// Spawn budget for isomorphic workers (`dot-code field spawn`).
@@ -72,7 +72,7 @@ pub struct WorkersConfig {
     /// Wall-clock budget for one spawned worker in seconds; 0 means unlimited (default 900).
     #[serde(default = "default_timeout_secs")]
     pub timeout_secs: u64,
-    /// Maximum consecutive auto-woken TUI turns between user inputs; 0 disables (default 4).
+    /// Maximum consecutive auto-woken peer turns between user inputs; 0 disables (default 4).
     #[serde(default = "default_auto_wake_max_turns")]
     pub auto_wake_max_turns: u32,
 }

@@ -1,12 +1,12 @@
 //! Slash command implementations and their dispatcher.
 
 use super::{require_idle, resolve_session_id};
+use crate::app::{cell, session, stats};
 use crate::core::cancel::CancelToken;
-use crate::core::code_mode::{CellAction, CellArgs};
-use crate::host::Session;
+use crate::present::format_tokens;
 use crate::tui::state::{
-    App, CellView, Handle, Item, PickerKind, RunningState, SLASH_COMMANDS, SlashCommand,
-    TuiMessage, collect_stats_scopes, find_slash_command, stats_scope_detail,
+    App, Item, PickerKind, RunningState, SLASH_COMMANDS, SlashCommand, TuiMessage,
+    find_slash_command, stats_scope_detail,
 };
 use std::time::Instant;
 
@@ -128,33 +128,19 @@ fn start_new_session(app: &mut App, title: Option<&str>) -> Result<String, Strin
                 .clone()
                 .unwrap_or_else(|| "auto".to_string())
         });
-    let session = Session::create(
+    let effort = app.current_effort();
+    let session = session::create(
         &app.home,
         &cwd,
         title,
         Some(&tool),
         current_model.as_deref(),
+        effort.as_deref(),
     )
     .map_err(|error| format!("cannot create session: {error}"))?;
-    let mut session = session;
-    if let Some(effort) = app.current_effort() {
-        let _ = session.set_reasoning_effort(Some(&effort));
-    }
-    let runtime = session
-        .runtime(&app.extra_dirs)
-        .map_err(|error| format!("cannot start runtime: {error}"))?;
-    let peer = session
-        .open_peer(&app.home)
-        .map_err(|error| format!("cannot join peers: {error}"))?;
     let id = session.meta.id.clone();
-    app.open_session_tab(
-        Handle {
-            session,
-            runtime,
-            peer,
-        },
-        true,
-    )?;
+    let handle = session::build_handle(&app.home, &app.extra_dirs, session)?;
+    app.open_session_tab(handle, true)?;
     Ok(id)
 }
 
@@ -193,7 +179,7 @@ fn cmd_rename(app: &mut App, rest: &str) {
         return;
     }
     if let Some(handle) = app.active.as_mut() {
-        match handle.session.set_title(rest) {
+        match session::rename(&mut handle.session, rest) {
             Ok(()) => {
                 app.sync_info_from_active();
                 app.refresh_sessions();
@@ -321,7 +307,7 @@ fn cmd_window(app: &mut App, rest: &str) {
         match app.context_window_override() {
             Some(window) => app.notice(format!(
                 "context window is manually set to {}; use /window off to restore the model window",
-                super::render::format_tokens(window)
+                format_tokens(window)
             )),
             None => app.notice("Usage: /window <size|off> (e.g. 200k, 1m, or a token count)"),
         }
@@ -395,21 +381,12 @@ fn cmd_drop(app: &mut App, rest: &str) {
     // Release the session lock and peering lease before deleting the session
     // directory; Session::remove also clears the deleted session's member entry.
     drop(app.tabs[tab_index].active.take());
-    if let Err(error) = Session::remove(&app.home, &old_id) {
+    if let Err(error) = session::remove(&app.home, &old_id) {
         app.notice(format!("drop failed: {error}"));
-        if let Ok(session) = Session::open(&app.home, &old_id) {
-            let runtime = session.runtime(&app.extra_dirs);
-            let peer = session.open_peer(&app.home);
-            if let (Ok(runtime), Ok(peer)) = (runtime, peer) {
-                let _ = app.install_session(
-                    Handle {
-                        session,
-                        runtime,
-                        peer,
-                    },
-                    false,
-                );
-            }
+        if let Ok(session) = session::open(&app.home, &old_id)
+            && let Ok(handle) = session::build_handle(&app.home, &app.extra_dirs, session)
+        {
+            let _ = app.install_session(handle, false);
         }
         return;
     }
@@ -456,11 +433,10 @@ fn cmd_run(app: &mut App, rest: &str) {
         app.notice("Usage: /run <tool> <code>");
         return;
     }
-    if app
+    if !app
         .active
         .as_ref()
-        .and_then(|handle| handle.runtime.manifest(tool))
-        .is_none()
+        .is_some_and(|handle| cell::supports_tool(handle, tool))
     {
         app.notice(format!("Unknown code mode {tool}"));
         return;
@@ -470,13 +446,6 @@ fn cmd_run(app: &mut App, rest: &str) {
     };
     let tool = tool.to_string();
     let code = code.to_string();
-    let args = CellArgs {
-        action: CellAction::Eval,
-        code: code.clone(),
-        description: "user cell".to_string(),
-        editing: Vec::new(),
-        timeout_s: None,
-    };
     let call_id = format!("user-{}", app.tick);
     let cancel = CancelToken::new();
     let cancel_thread = cancel.clone();
@@ -485,65 +454,21 @@ fn cmd_run(app: &mut App, rest: &str) {
     let code_thread = code.clone();
     let call_id_thread = call_id.clone();
     let join = std::thread::spawn(move || {
-        let outcome = handle.runtime.execute(&tool_thread, &args, &cancel_thread);
-        handle.session.journal(serde_json::json!({
-            "event": "user_cell",
-            "tool": tool_thread.as_str(),
-            "status": outcome.status,
-            "duration_ms": outcome.duration_ms,
-        }));
-        let output_preview = if outcome.output.chars().count() > 4000 {
-            let mut preview: String = outcome.output.chars().take(4000).collect();
-            preview.push_str("\n[truncated]");
-            preview
-        } else {
-            outcome.output.clone()
-        };
-        let cell = CellView {
-            call_id: call_id_thread,
-            tool: tool_thread,
-            action: "eval".to_string(),
-            description: "user cell".to_string(),
-            code: code_thread,
-            editing: Vec::new(),
-            edits: Vec::new(),
-            running: false,
-            status: outcome.status,
-            output: output_preview,
-            output_path: outcome.output_path.display().to_string(),
-            duration_ms: outcome.duration_ms,
-            bindings: outcome.bindings,
-            table: outcome.table,
-            conflict: false,
-            expanded: true,
-            output_expanded: false,
-            expanded_diffs: Default::default(),
-        };
+        let cell = cell::execute_user_cell(
+            &mut handle,
+            &tool_thread,
+            &code_thread,
+            &call_id_thread,
+            &cancel_thread,
+        );
         let _ = tx.send(TuiMessage::UserCell {
             handle: Box::new(handle),
             cell: Box::new(cell),
         });
     });
-    app.items.push(Item::Cell(CellView {
-        call_id,
-        tool: tool.clone(),
-        action: "eval".to_string(),
-        description: "user cell".to_string(),
-        code,
-        editing: Vec::new(),
-        edits: Vec::new(),
-        running: true,
-        status: 0,
-        output: String::new(),
-        output_path: String::new(),
-        duration_ms: 0,
-        bindings: Vec::new(),
-        table: None,
-        conflict: false,
-        expanded: true,
-        output_expanded: false,
-        expanded_diffs: Default::default(),
-    }));
+    app.items.push(Item::Cell(
+        crate::tui::state::adapter::running_user_cell_view(call_id, tool.clone(), code),
+    ));
     app.view.auto_scroll = true;
     app.status = "running".to_string();
     app.notice(format!(
@@ -565,7 +490,7 @@ fn cmd_stats(app: &mut App, rest: &str) {
             return;
         };
         let (all_summary, scopes) =
-            collect_stats_scopes(&app.home, &info.session_id, &info.title, &info.dir);
+            stats::collect_scopes(&app.home, &info.session_id, &info.title, &info.dir);
         if scopes.is_empty() {
             app.notice("No harness metrics recorded yet");
             return;
@@ -1115,9 +1040,9 @@ mod tests {
         });
         handle_command(&mut app, "/window 200k");
         assert_eq!(app.context_window, Some(200_000));
-        assert_eq!(app.pending_session_window, Some(Some(200_000)));
+        assert_eq!(app.pending_settings.window, Some(Some(200_000)));
         handle_command(&mut app, "/effort high");
-        assert_eq!(app.pending_session_effort, Some(Some("high".to_string())));
+        assert_eq!(app.pending_settings.effort, Some(Some("high".to_string())));
         assert_eq!(app.current_effort().as_deref(), Some("high"));
         handle_command(&mut app, "/swarm 做一件事");
         assert_eq!(app.followups.len(), 1);

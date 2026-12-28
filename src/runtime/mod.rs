@@ -8,7 +8,6 @@ use crate::core::code_mode::CodeModeRuntime;
 use crate::core::images::PreparedImage;
 use crate::core::steer::{SteerMessage, SteerQueue};
 use crate::host::{Config, Home, Session};
-use crate::model::CellView;
 use crate::peering::{
     MemberInfo, Message, PeerSession, peers_root, read_inbox, read_inbox_since, read_members_in,
     read_seen,
@@ -26,6 +25,21 @@ pub struct Handle {
     pub peer: PeerSession,
 }
 
+/// Structured outcome of a direct `/run` user cell, independent of any
+/// frontend view model.
+#[derive(Clone, Debug)]
+pub struct UserCellResult {
+    pub call_id: String,
+    pub tool: String,
+    pub code: String,
+    pub status: i32,
+    pub output: String,
+    pub output_path: String,
+    pub duration_ms: u64,
+    pub bindings: Vec<crate::protocol::Binding>,
+    pub table: Option<crate::protocol::TablePreview>,
+}
+
 pub enum WorkerEvent {
     Agent {
         session_id: String,
@@ -37,7 +51,7 @@ pub enum WorkerEvent {
     },
     UserCell {
         handle: Box<Handle>,
-        cell: Box<CellView>,
+        cell: Box<UserCellResult>,
     },
     UpdateAvailable {
         version: String,

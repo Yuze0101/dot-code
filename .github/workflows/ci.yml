@@ -43,6 +43,8 @@ jobs:
       - uses: Swatinem/rust-cache@v2
       - name: Format check
         run: cargo fmt --all -- --check
+      - name: Check shared layers without the TUI feature
+        run: cargo check --lib --no-default-features --locked
       - name: Build workspace (workers + binaries)
         run: cargo build --workspace --locked
       - name: Stage code-mode manifests

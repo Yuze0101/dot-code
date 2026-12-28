@@ -1,60 +1,12 @@
-//! Domain session history -> view-model reconstruction (UI-agnostic).
-use crate::core::context::{self, ContextFile};
-use crate::core::edits::{parse_diff_edits, read_session_edits};
+//! Persisted session history -> view-model reconstruction (pure, no I/O).
+use crate::app::history::SessionHistory;
+use crate::core::context;
+use crate::core::edits::parse_diff_edits;
 use crate::core::images::{self, ImageSummary};
-use crate::core::metrics::read_session_metrics;
-use crate::core::thinking::{ThinkingBlock, read_session_thinking};
-use crate::host::Session;
+use crate::core::thinking::ThinkingBlock;
 use crate::model::{CellView, Item, TurnView, WorkItem};
+use crate::present::conflict_ui_output;
 use std::collections::BTreeSet;
-
-/// Conflict tool output carries model-directed guidance ("Re-read before
-/// editing."). Keep only the diff tail (if any) for UI display; the full
-/// message stays in transcript.json for the model.
-pub fn conflict_ui_output(output: &str) -> String {
-    if !output.starts_with("[conflict]") {
-        return output.to_string();
-    }
-    output
-        .lines()
-        .skip(1)
-        .collect::<Vec<_>>()
-        .join("\n")
-        .trim()
-        .to_string()
-}
-
-/// Compact conflict text for diagnostics such as /peers alerts, without the
-/// model-directed retry guidance.
-pub fn conflict_ui_alert(message: &str) -> String {
-    let first = message.lines().next().unwrap_or("");
-    let mut paths: Vec<&str> = Vec::new();
-    if let Some(rest) = first.strip_prefix("[conflict] ") {
-        if let Some(rest) = rest.strip_prefix("Changed on disk since you last saw them: ")
-            && let Some((list, _)) = rest.split_once(". Re-read before editing.")
-        {
-            paths.extend(list.split(", "));
-        }
-        if let Some(rest) = rest.split("A peer changed ").nth(1)
-            && let Some((list, _)) = rest.split_once(". Re-read before editing.")
-        {
-            paths.extend(list.split(", "));
-        }
-    }
-    if !paths.is_empty() {
-        return format!("edit conflict: {}", paths.join(", "));
-    }
-    first
-        .replace("[conflict]", "")
-        .replace("[peer conflict]", "")
-        .replace("Re-read before editing.", "")
-        .replace("Re-read the current file.", "")
-        .split_whitespace()
-        .collect::<Vec<_>>()
-        .join(" ")
-        .trim()
-        .to_string()
-}
 
 pub fn user_message_images(item: &serde_json::Value) -> Vec<ImageSummary> {
     let Some(parts) = item.get("content").and_then(serde_json::Value::as_array) else {
@@ -138,19 +90,10 @@ pub fn parse_peer_prompt(text: &str) -> Option<(String, String)> {
     Some((from.to_string(), body.to_string()))
 }
 
-pub fn history_from_session(session: &Session) -> Vec<Item> {
-    let text = match std::fs::read_to_string(session.dir.join("transcript.json")) {
-        Ok(text) => text,
-        Err(_) => return Vec::new(),
-    };
-    let Ok(context) = serde_json::from_str::<ContextFile>(&text) else {
-        return Vec::new();
-    };
-    let edits_map = read_session_edits(&session.dir);
-    let metrics = read_session_metrics(&session.dir);
-    let thinking = read_session_thinking(&session.dir);
+pub fn history_from_snapshot(snapshot: &SessionHistory) -> Vec<Item> {
+    let edits_map = &snapshot.edits;
     let mut entries: Vec<ParsedEntry> = Vec::new();
-    for item in &context.items {
+    for item in &snapshot.transcript_items {
         let kind = item
             .get("type")
             .and_then(|value| value.as_str())
@@ -276,7 +219,7 @@ pub fn history_from_session(session: &Session) -> Vec<Item> {
             _ => {}
         }
     }
-    build_history_items(entries, &metrics, &thinking)
+    build_history_items(entries, &snapshot.metrics, &snapshot.thinking)
 }
 
 fn build_history_items(

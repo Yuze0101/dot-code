@@ -1,8 +1,63 @@
-//! Domain -> view-model adapters: session history and picker rows.
+//! Domain -> view-model adapters and small TUI view helpers.
 
 use super::*;
+use crate::model::history::history_from_snapshot;
+use crate::runtime::UserCellResult;
 
-pub use crate::model::history::history_from_session;
+pub use crate::present::{compact_count, truncate_inline};
+
+/// Rebuild the TUI view history from a session's persisted files.
+pub fn history_from_session(session: &Session) -> Vec<Item> {
+    history_from_snapshot(&crate::app::history::load_session_history(&session.dir))
+}
+
+/// Convert a completed user cell (`/run`) into the transcript view model.
+pub(crate) fn cell_view_from_user_cell(cell: UserCellResult) -> CellView {
+    CellView {
+        call_id: cell.call_id,
+        tool: cell.tool,
+        action: "eval".to_string(),
+        description: "user cell".to_string(),
+        code: cell.code,
+        editing: Vec::new(),
+        edits: Vec::new(),
+        running: false,
+        status: cell.status,
+        output: cell.output,
+        output_path: cell.output_path,
+        duration_ms: cell.duration_ms,
+        bindings: cell.bindings,
+        table: cell.table,
+        conflict: false,
+        expanded: true,
+        output_expanded: false,
+        expanded_diffs: Default::default(),
+    }
+}
+
+/// Initial running row shown immediately when `/run` starts a cell.
+pub(crate) fn running_user_cell_view(call_id: String, tool: String, code: String) -> CellView {
+    CellView {
+        call_id,
+        tool,
+        action: "eval".to_string(),
+        description: "user cell".to_string(),
+        code,
+        editing: Vec::new(),
+        edits: Vec::new(),
+        running: true,
+        status: 0,
+        output: String::new(),
+        output_path: String::new(),
+        duration_ms: 0,
+        bindings: Vec::new(),
+        table: None,
+        conflict: false,
+        expanded: true,
+        output_expanded: false,
+        expanded_diffs: Default::default(),
+    }
+}
 
 /// Annotate session picker rows with live tab state (open / running / unseen).
 pub(super) fn annotate_session_items(
@@ -81,7 +136,7 @@ pub(super) fn context_picker_items(context_items: &[serde_json::Value]) -> Vec<P
                 other => format!("#{} {other}", index + 1),
             };
             let preview = if kind == "message" {
-                context::item_text(item)
+                crate::app::context::item_text(item)
             } else if kind == "function_call" {
                 item.get("arguments")
                     .and_then(|value| value.as_str())
@@ -93,7 +148,7 @@ pub(super) fn context_picker_items(context_items: &[serde_json::Value]) -> Vec<P
                     .unwrap_or("")
                     .to_string()
             };
-            let tokens = context::estimate_tokens(std::slice::from_ref(item));
+            let tokens = crate::app::context::estimate_tokens(std::slice::from_ref(item));
             PickerItem {
                 value: index.to_string(),
                 label,
@@ -106,9 +161,7 @@ pub(super) fn context_picker_items(context_items: &[serde_json::Value]) -> Vec<P
 pub(super) fn session_picker_item(meta: &SessionMeta, home: &Home) -> PickerItem {
     let short = meta.id.chars().take(8).collect::<String>();
     let mut detail = format!("{short}");
-    let profile = crate::peering::read_profile(&home.session_dir(&meta.id));
-    let name = profile.name.or_else(|| meta.name.clone());
-    let role = profile.role.or_else(|| meta.role.clone());
+    let (name, role) = crate::app::session::saved_identity(home, meta);
     if let Some(name) = name
         .as_deref()
         .map(str::trim)
@@ -137,37 +190,5 @@ pub(super) fn session_picker_item(meta: &SessionMeta, home: &Home) -> PickerItem
         value: meta.id.clone(),
         label: meta.title.clone(),
         detail,
-    }
-}
-
-pub(super) fn compact_count(value: u64) -> String {
-    if value < 1000 {
-        return value.to_string();
-    }
-    if value < 1_000_000 {
-        let scaled = value as f64 / 1000.0;
-        if (scaled.fract() * 10.0).round() == 0.0 {
-            format!("{scaled:.0}k")
-        } else {
-            format!("{scaled:.1}k")
-        }
-    } else {
-        let scaled = value as f64 / 1_000_000.0;
-        if (scaled.fract() * 10.0).round() == 0.0 {
-            format!("{scaled:.0}M")
-        } else {
-            format!("{scaled:.1}M")
-        }
-    }
-}
-
-pub(super) fn truncate_inline(text: &str, max_chars: usize) -> String {
-    let line = text.split_whitespace().collect::<Vec<_>>().join(" ");
-    if line.chars().count() <= max_chars {
-        line
-    } else {
-        let mut out: String = line.chars().take(max_chars).collect();
-        out.push('…');
-        out
     }
 }

@@ -7,7 +7,7 @@ use std::sync::{Arc, Mutex};
 
 #[derive(Clone, Debug)]
 pub struct SteerMessage {
-    /// Queue-managed messages carry the TUI follow-up id so delivery/removal can be synced.
+    /// Queue-managed messages carry the frontend follow-up id so delivery/removal can be synced.
     pub id: Option<u64>,
     pub text: String,
     pub images: Vec<PreparedImage>,

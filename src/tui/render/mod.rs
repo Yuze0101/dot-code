@@ -1,6 +1,6 @@
 use crate::core::edits::{FileEdit, edit_totals, merge_file_edits};
 use crate::core::images::ImageSummary;
-use crate::core::metrics::{format_duration, progress_bar};
+use crate::present::{format_duration, progress_bar};
 use crate::tui::markdown::render_markdown;
 use crate::tui::state::{
     ActivityKind, ActivityView, App, CachedRender, CellView, ClickAction, ClickRegion, Composer,
@@ -191,26 +191,7 @@ fn fit_spans(parts: Vec<(String, Style)>, max_width: usize) -> Vec<Span<'static>
     spans
 }
 
-pub(super) fn format_tokens(tokens: u64) -> String {
-    if tokens < 1000 {
-        return tokens.to_string();
-    }
-    if tokens < 1_000_000 {
-        let value = tokens as f64 / 1000.0;
-        if (value.fract() * 10.0).round() == 0.0 {
-            format!("{value:.0}k")
-        } else {
-            format!("{value:.1}k")
-        }
-    } else {
-        let value = tokens as f64 / 1_000_000.0;
-        if (value.fract() * 10.0).round() == 0.0 {
-            format!("{value:.0}M")
-        } else {
-            format!("{value:.1}M")
-        }
-    }
-}
+pub(super) use crate::present::format_tokens;
 
 fn line_text(line: &Line<'_>) -> String {
     line.spans

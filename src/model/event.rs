@@ -4,8 +4,8 @@
 //! event semantics live here so TUI and desktop share the same reducer.
 use crate::core::agent::AgentEvent;
 use crate::core::usage::Usage;
-use crate::model::history::{conflict_ui_alert, conflict_ui_output};
 use crate::model::{CellView, Item, ItemList, TokenRateTracker, TurnView, WorkItem};
+use crate::present::{conflict_ui_alert, conflict_ui_output};
 use std::collections::BTreeSet;
 use std::time::Instant;
 

@@ -1,6 +1,6 @@
-//! Per-turn reasoning/thinking blocks persisted for TUI history restore.
+//! Per-turn reasoning/thinking blocks persisted for session history restore.
 //!
-//! Reasoning deltas are streamed to the TUI and shown inside the work trace,
+//! Reasoning deltas are streamed to frontends and shown inside the work trace,
 //! but they are not part of the model-visible transcript. This sidecar keeps
 //! them keyed by the turn's started_at_ms so resumed sessions can restore the
 //! collapsible thinking blocks without sending them back to the provider.
