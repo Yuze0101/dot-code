@@ -222,7 +222,13 @@ pub fn apply_event<S: EventSink + ?Sized>(sink: &mut S, event: AgentEvent) {
                             cell.conflict = conflict;
                             cell.action = action;
                             cell.tool = tool;
-                            cell.edits = edits;
+                            // `inspect` is read-only by protocol: ignore edits
+                            // even if an older/remote host sends them.
+                            cell.edits = if cell.action == "inspect" {
+                                Vec::new()
+                            } else {
+                                edits
+                            };
                             if failed || !cell.edits.is_empty() {
                                 cell.expanded = true;
                             }

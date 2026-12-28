@@ -71,6 +71,18 @@ struct DaemonArgs {
     /// Extra directory containing code mode manifests.
     #[arg(long = "code-modes-dir")]
     code_modes_dir: Vec<PathBuf>,
+    #[command(subcommand)]
+    command: Option<DaemonCommand>,
+}
+
+#[derive(Subcommand, Clone, Debug)]
+enum DaemonCommand {
+    /// Stop the running daemon (if any) and start a fresh one from this binary.
+    Restart,
+    /// Ask the running daemon to stop.
+    Stop,
+    /// Print whether the local session daemon is running.
+    Status,
 }
 
 #[derive(Args, Clone, Debug, Default)]
@@ -285,14 +297,51 @@ fn run(cli: Cli) -> Result<i32> {
             Ok(0)
         }
         Command::Daemon(args) => {
-            crate::server::daemon::serve(home, config, args.code_modes_dir)
-                .map_err(|error| anyhow::anyhow!(error))?;
+            run_daemon(home, config, args)?;
             Ok(0)
         }
         Command::CodeMode(args) => run_code_mode(args),
         Command::Web(args) => web::run(config.web, args),
         Command::Rg { args } => Ok(rg::run(&args)),
     }
+}
+
+fn run_daemon(home: Home, config: Config, args: DaemonArgs) -> Result<()> {
+    match args.command {
+        None => {
+            crate::server::daemon::serve(home, config, args.code_modes_dir)
+                .map_err(|error| anyhow::anyhow!(error))?;
+        }
+        Some(DaemonCommand::Restart) => {
+            crate::server::client::restart_daemon(&home, &args.code_modes_dir)
+                .map_err(|error| anyhow::anyhow!(error))?;
+            println!(
+                "daemon restarted ({})",
+                crate::server::daemon::socket_path(&home).display()
+            );
+        }
+        Some(DaemonCommand::Stop) => {
+            let running =
+                crate::server::client::stop_daemon(&home, std::time::Duration::from_secs(5))
+                    .map_err(|error| anyhow::anyhow!(error))?;
+            if running {
+                println!("daemon stopped");
+            } else {
+                println!("no daemon running");
+            }
+        }
+        Some(DaemonCommand::Status) => {
+            if crate::server::client::Client::connect(&home).is_ok() {
+                println!(
+                    "daemon running ({})",
+                    crate::server::daemon::socket_path(&home).display()
+                );
+            } else {
+                println!("daemon not running");
+            }
+        }
+    }
+    Ok(())
 }
 
 /// Streams/prints exec events in text or JSON mode.

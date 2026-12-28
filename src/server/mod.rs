@@ -63,6 +63,14 @@ pub mod client {
             Err("local daemon transport is only implemented on Unix".to_string())
         }
     }
+
+    pub fn stop_daemon(_home: &Home, _timeout: Duration) -> Result<bool, String> {
+        Err("local daemon transport is only implemented on Unix".to_string())
+    }
+
+    pub fn restart_daemon(_home: &Home, _extra_dirs: &[std::path::PathBuf]) -> Result<(), String> {
+        Err("local daemon transport is only implemented on Unix".to_string())
+    }
 }
 
 #[cfg(not(unix))]

@@ -1074,7 +1074,7 @@ impl<'a> Agent<'a> {
                 } else {
                     Vec::new()
                 };
-                if edits.is_empty() && !outcome_cells.output.trim().is_empty() {
+                if edits.is_empty() && editable && !outcome_cells.output.trim().is_empty() {
                     edits = parse_diff_edits(&outcome_cells.output);
                 }
                 let (edit_added, edit_removed) = edit_totals(&edits);

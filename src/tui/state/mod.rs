@@ -385,6 +385,13 @@ pub const SLASH_COMMANDS: &[SlashCommand] = &[
         takes_arg: false,
     },
     SlashCommand {
+        name: "restart",
+        aliases: &["restart-daemon"],
+        usage: "/restart",
+        description: "restart the session daemon and reattach (no manual kill)",
+        takes_arg: false,
+    },
+    SlashCommand {
         name: "quit",
         aliases: &["exit", "q"],
         usage: "/quit",
@@ -3706,7 +3713,10 @@ mod slash_tests {
             .into_iter()
             .map(|command| command.name)
             .collect();
-        assert_eq!(names, ["rename", "restore", "refresh", "sessions"]);
+        assert_eq!(
+            names,
+            ["rename", "restore", "refresh", "restart", "sessions"]
+        );
 
         app.clear_composer();
         app.insert_str("/delete");
@@ -4729,6 +4739,48 @@ mod slash_tests {
         assert!(matches!(app.items.last(), Some(Item::Turn(turn)) if !turn.collapsed));
         app.toggle_turn(0);
         assert!(matches!(app.items.last(), Some(Item::Turn(turn)) if turn.collapsed));
+    }
+
+    #[test]
+    fn inspect_tool_finished_ignores_edits() {
+        let mut app = app();
+        app.apply_event(AgentEvent::TurnStarted { started_at_ms: 0 });
+        app.apply_event(AgentEvent::ToolStarted {
+            call_id: "c1".into(),
+            tool: "bash".into(),
+            action: "inspect".into(),
+            description: "read repo".into(),
+            code: "ls -la".into(),
+            editing: Vec::new(),
+        });
+        app.apply_event(AgentEvent::ToolFinished {
+            call_id: "c1".into(),
+            tool: "bash".into(),
+            action: "inspect".into(),
+            status: 1,
+            duration_ms: 39,
+            output_path: String::new(),
+            output_preview: "--- ls ---\n-rw-r--r-- file\n".into(),
+            bindings: Vec::new(),
+            table: None,
+            conflict: false,
+            edits: vec![FileEdit {
+                path: "ls ---".into(),
+                status: "modified".into(),
+                added: 0,
+                removed: 1,
+                diff: "-rw-r--r-- file".into(),
+            }],
+        });
+        let turn = match app.items.last().unwrap() {
+            Item::Turn(turn) => turn,
+            other => panic!("expected turn, got {other:?}"),
+        };
+        assert!(turn.files.is_empty());
+        assert_eq!((turn.lines_added, turn.lines_removed), (0, 0));
+        let cells = cells_of_turn(turn);
+        assert_eq!(cells.len(), 1);
+        assert!(cells[0].edits.is_empty());
     }
 
     #[test]

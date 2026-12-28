@@ -43,6 +43,7 @@ pub fn handle_command(app: &mut App, line: &str) {
         "peers" => cmd_peers(app, rest),
         "jobs" => cmd_jobs(app, rest),
         "refresh" => cmd_refresh(app, rest),
+        "restart" => cmd_restart_daemon(app, rest),
         other => app.notice(unknown_slash_notice(other)),
     }
 }
@@ -560,6 +561,21 @@ fn cmd_peers(app: &mut App, _rest: &str) {
 fn cmd_jobs(app: &mut App, _rest: &str) {
     if let Err(error) = app.open_jobs_overlay() {
         app.notice(error);
+    }
+}
+
+fn cmd_restart_daemon(app: &mut App, _rest: &str) {
+    if !app.is_remote() {
+        app.notice("not using the session daemon (in-process mode)");
+        return;
+    }
+    if app.tabs.iter().any(|tab| tab.controller.is_running()) {
+        app.notice("Cannot restart the session daemon while a turn is running");
+        return;
+    }
+    match app.remote_request(crate::app::host::HostRequest::Shutdown) {
+        Ok(_) => app.notice("restarting session daemon…"),
+        Err(error) => app.notice(format!("daemon restart failed: {error}")),
     }
 }
 

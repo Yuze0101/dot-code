@@ -7,7 +7,7 @@ use dot_code::app::host::{HostRequest, HostResponse};
 use dot_code::app::protocol::{AttachRequest, SessionEvent};
 use dot_code::core::agent::AgentEvent;
 use dot_code::host::{Config, Home};
-use dot_code::server::client::Client;
+use dot_code::server::client::{self, Client};
 use dot_code::server::daemon;
 use std::time::Duration;
 
@@ -268,6 +268,26 @@ fn client_connect_or_spawn_starts_real_daemon_and_roundtrips() {
         !daemon::socket_exists(&home),
         "daemon socket cleaned up after shutdown"
     );
+}
+
+#[test]
+fn daemon_restart_replaces_the_running_process() {
+    let temp = tempfile::tempdir().unwrap();
+    let home = Home::at(temp.path().join("home"));
+    home.ensure().unwrap();
+    let daemon_bin = env!("CARGO_BIN_EXE_dot-code");
+    // SAFETY: the value is the same one the auto-spawn test sets; this test
+    // reads it synchronously through the restart below.
+    unsafe {
+        std::env::set_var("DOT_CODE_DAEMON_BIN", daemon_bin);
+    }
+    let mut client = Client::connect_or_spawn(&home).expect("auto-spawn daemon");
+    assert!(client.request(HostRequest::ListSessions).is_ok());
+    client::restart_daemon(&home, &[]).expect("restart daemon");
+    let mut fresh = Client::connect(&home).expect("connect after restart");
+    assert!(fresh.request(HostRequest::ListSessions).is_ok());
+    assert!(client::stop_daemon(&home, Duration::from_secs(5)).expect("stop"));
+    assert!(!client::stop_daemon(&home, Duration::from_secs(1)).expect("stop when stopped"));
 }
 
 #[test]

@@ -207,10 +207,16 @@ pub fn history_from_snapshot(snapshot: &SessionHistory) -> Vec<Item> {
                     cell.status = if failed { 1 } else { 0 };
                     cell.output = conflict_ui_output(&output);
                     cell.conflict = conflict;
-                    cell.edits = edits_map
-                        .get(call_id)
-                        .cloned()
-                        .unwrap_or_else(|| parse_diff_edits(&cell.output));
+                    // `inspect` is read-only by protocol; never attribute
+                    // stored or parsed edits to it.
+                    cell.edits = if cell.action == "inspect" {
+                        Vec::new()
+                    } else {
+                        edits_map
+                            .get(call_id)
+                            .cloned()
+                            .unwrap_or_else(|| parse_diff_edits(&cell.output))
+                    };
                     if failed || !cell.edits.is_empty() {
                         cell.expanded = true;
                     }
@@ -330,7 +336,11 @@ fn build_history_items(
 
 #[cfg(test)]
 mod tests {
-    use super::parse_peer_prompt;
+    use super::{history_from_snapshot, parse_peer_prompt};
+    use crate::app::history::SessionHistory;
+    use crate::core::edits::FileEdit;
+    use crate::model::{Item, WorkItem};
+    use std::collections::BTreeMap;
 
     #[test]
     fn peer_prompt_prefix_parses_from_and_body() {
@@ -339,5 +349,60 @@ mod tests {
         assert_eq!(body, "hello\nworld");
         assert!(parse_peer_prompt("normal user text").is_none());
         assert!(parse_peer_prompt("[peer message from ]\nbody").is_none());
+    }
+
+    #[test]
+    fn inspect_cells_never_get_edits_from_history() {
+        let fake = "--- history.rs 180-240 ---\n- bullet\n+plus\n";
+        let mut edits = BTreeMap::new();
+        edits.insert(
+            "call_1".to_string(),
+            vec![FileEdit {
+                path: "fake.rs".into(),
+                status: "modified".into(),
+                added: 1,
+                removed: 1,
+                diff: "+plus".into(),
+            }],
+        );
+        let snapshot = SessionHistory {
+            transcript_items: vec![
+                serde_json::json!({
+                    "type": "function_call",
+                    "call_id": "call_1",
+                    "name": "bash",
+                    "arguments": "{\"action\":\"inspect\",\"code\":\"sed -n 1p fake.rs\"}"
+                }),
+                serde_json::json!({
+                    "type": "function_call_output",
+                    "call_id": "call_1",
+                    "output": fake
+                }),
+            ],
+            edits,
+            metrics: Vec::new(),
+            thinking: Vec::new(),
+        };
+        let items = history_from_snapshot(&snapshot);
+        let mut saw_cell = false;
+        for item in &items {
+            if let Item::Turn(turn) = item {
+                for work in &turn.work {
+                    if let WorkItem::Activity(activity) = work {
+                        for cell in &activity.cells {
+                            if cell.call_id == "call_1" {
+                                saw_cell = true;
+                                assert!(
+                                    cell.edits.is_empty(),
+                                    "inspect cell kept edits: {:?}",
+                                    cell.edits
+                                );
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        assert!(saw_cell);
     }
 }

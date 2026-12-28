@@ -19,6 +19,9 @@ struct Builder {
     diff: String,
     touched: bool,
     in_hunk: bool,
+    git_header: bool,
+    saw_hunk: bool,
+    binary: bool,
 }
 
 impl Builder {
@@ -32,6 +35,9 @@ impl Builder {
             diff: String::new(),
             touched: false,
             in_hunk: false,
+            git_header: false,
+            saw_hunk: false,
+            binary: false,
         }
     }
 
@@ -53,6 +59,15 @@ impl Builder {
         } else {
             "modified"
         };
+        // Only accept genuine diff blocks: a hunk header proves the lines came
+        // from a unified diff instead of prose that happens to contain
+        // `---`-prefixed separators or `-` bullets. Git binary diffs have no
+        // hunk but carry a `diff --git` header and a `Binary files` marker.
+        let real = (self.saw_hunk && (self.added > 0 || self.removed > 0 || self.binary))
+            || (self.git_header && self.binary);
+        if !real {
+            return None;
+        }
         if self.added == 0 && self.removed == 0 && !self.touched && self.diff.trim().is_empty() {
             return None;
         }
@@ -115,7 +130,9 @@ pub fn parse_diff_edits(output: &str) -> Vec<FileEdit> {
         let line = raw.trim_end_matches('\r');
         if line.starts_with("diff --git ") {
             if let Some(path) = git_diff_path(line) {
-                current = Some(start(&mut builders, path));
+                let index = start(&mut builders, path);
+                builders[index].git_header = true;
+                current = Some(index);
             }
             continue;
         }
@@ -172,18 +189,29 @@ pub fn parse_diff_edits(output: &str) -> Vec<FileEdit> {
         {
             continue;
         }
+        if line.starts_with("Binary files ") {
+            builder.binary = true;
+            builder.touched = true;
+            builder.push_line(line);
+            continue;
+        }
         if line.starts_with("@@") {
             builder.in_hunk = true;
+            builder.saw_hunk = true;
             builder.touched = true;
-        } else if line.starts_with('+') {
+            builder.push_line(line);
+            continue;
+        }
+        if !builder.in_hunk {
+            continue;
+        }
+        if line.starts_with('+') {
             builder.added += 1;
             builder.touched = true;
         } else if line.starts_with('-') {
             builder.removed += 1;
             builder.touched = true;
         } else if line.starts_with(' ') {
-            builder.touched = true;
-        } else if line.starts_with("Binary files ") {
             builder.touched = true;
         } else if line.starts_with('\\') {
             // "\ No newline at end of file": keep in diff, no stats change.
@@ -292,6 +320,36 @@ new file mode 100644\n\
         assert_eq!(edits[1].status, "added");
         assert_eq!((edits[1].added, edits[1].removed), (2, 0));
         assert!(parse_diff_edits("plain output\nno diff here").is_empty());
+    }
+
+    #[test]
+    fn ignores_read_output_with_separator_headers_and_bullets() {
+        let output = "--- history.rs 180-240 ---\n\
+    let x = 1;\n\
+- bullet one\n\
+- bullet two\n\
+--- snapshot fields ---\n\
+    pub session_id: String,\n\
+- another bullet\n";
+        assert!(parse_diff_edits(output).is_empty());
+        // A file header pair without a hunk is not a diff either.
+        let no_hunk = "--- a/foo.rs\n+++ b/foo.rs\n-old\n+new\n";
+        assert!(parse_diff_edits(no_hunk).is_empty());
+    }
+
+    #[test]
+    fn parses_diff_embedded_after_other_output() {
+        let output = "--- section ---\n- note\n\n\
+diff --git a/a.rs b/a.rs\n\
+--- a/a.rs\n\
++++ b/a.rs\n\
+@@ -1 +1 @@\n\
+-old\n\
++new\n";
+        let edits = parse_diff_edits(output);
+        assert_eq!(edits.len(), 1);
+        assert_eq!(edits[0].path, "a.rs");
+        assert_eq!((edits[0].added, edits[0].removed), (1, 1));
     }
 
     #[test]

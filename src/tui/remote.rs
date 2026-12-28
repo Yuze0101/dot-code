@@ -49,7 +49,11 @@ impl RemoteHandle {
     /// thread. Fails when no daemon can be reached.
     pub fn connect(home: &Home, extra_dirs: &[PathBuf]) -> Result<Self, String> {
         let request_client = Client::connect_or_spawn_with_dirs(home, extra_dirs)?;
-        let shared = Arc::new(SharedClient::new(request_client));
+        let shared = Arc::new(SharedClient::reconnectable(
+            home.clone(),
+            extra_dirs.to_vec(),
+            request_client,
+        ));
         let (cmd_tx, cmd_rx) = channel::<RemoteCommand>();
         let (event_tx, event_rx) = channel::<RemoteMessage>();
         let home = home.clone();
@@ -69,9 +73,7 @@ impl RemoteHandle {
 
     /// Send one blocking request on the request connection.
     pub fn request(&self, request: HostRequest) -> Result<HostResponse, String> {
-        self.shared
-            .with_client(|client| client.request(request))
-            .map_err(|error| error.message)
+        self.shared.request(request).map_err(|error| error.message)
     }
 
     /// Ask the event thread to subscribe to a session.

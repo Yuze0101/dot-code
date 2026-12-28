@@ -19,27 +19,110 @@ use std::time::{Duration, Instant};
 
 /// Thread-safe wrapper around one `Client` connection, implementing
 /// `app::transport::HostTransport` so frontends can share a connection across
-/// session tabs and a background event reader.
+/// session tabs and a background event reader. When built with
+/// [`SharedClient::reconnectable`] it reconnects (and auto-spawns a fresh
+/// daemon) after a daemon restart.
 pub struct SharedClient {
-    inner: std::sync::Mutex<Client>,
+    inner: std::sync::Mutex<SharedClientInner>,
+}
+
+struct SharedClientInner {
+    client: Option<Client>,
+    home: Option<Home>,
+    extra_dirs: Vec<std::path::PathBuf>,
+}
+
+fn is_transport_error(message: &str) -> bool {
+    message.starts_with("write failed")
+        || message.starts_with("read failed")
+        || message == "daemon closed the connection"
+        || message.starts_with("cannot connect to ")
 }
 
 impl SharedClient {
     /// Wrap an existing client connection.
     pub fn new(client: Client) -> Self {
         Self {
-            inner: std::sync::Mutex::new(client),
+            inner: std::sync::Mutex::new(SharedClientInner {
+                client: Some(client),
+                home: None,
+                extra_dirs: Vec::new(),
+            }),
         }
     }
 
-    /// Run a closure with exclusive access to the underlying client (used by
-    /// the background event reader).
-    pub fn with_client<T>(&self, f: impl FnOnce(&mut Client) -> T) -> T {
-        let mut client = self
-            .inner
+    /// Wrap a client that can reconnect to (or auto-spawn) the daemon for
+    /// `home` after a restart or transient disconnect.
+    pub fn reconnectable(home: Home, extra_dirs: Vec<std::path::PathBuf>, client: Client) -> Self {
+        Self {
+            inner: std::sync::Mutex::new(SharedClientInner {
+                client: Some(client),
+                home: Some(home),
+                extra_dirs,
+            }),
+        }
+    }
+
+    fn lock(&self) -> std::sync::MutexGuard<'_, SharedClientInner> {
+        self.inner
             .lock()
-            .unwrap_or_else(|poison| poison.into_inner());
-        f(&mut client)
+            .unwrap_or_else(|poison| poison.into_inner())
+    }
+
+    fn ensure_connected(inner: &mut SharedClientInner) -> Result<(), String> {
+        if inner.client.is_some() {
+            return Ok(());
+        }
+        let home = inner
+            .home
+            .clone()
+            .ok_or_else(|| "daemon connection lost".to_string())?;
+        inner.client = Some(Client::connect_or_spawn_with_dirs(
+            &home,
+            &inner.extra_dirs,
+        )?);
+        Ok(())
+    }
+
+    /// Send one request, reconnecting once when the daemon connection broke
+    /// (for example after a daemon restart). `Shutdown` is never retried.
+    pub fn request(
+        &self,
+        request: crate::app::host::HostRequest,
+    ) -> Result<crate::app::host::HostResponse, JsonRpcError> {
+        let retryable = !matches!(request, crate::app::host::HostRequest::Shutdown);
+        let mut inner = self.lock();
+        let mut retried = false;
+        loop {
+            Self::ensure_connected(&mut inner).map_err(internal_error)?;
+            let has_home = inner.home.is_some();
+            let outcome = {
+                let Some(client) = inner.client.as_mut() else {
+                    return Err(internal_error("daemon connection lost".to_string()));
+                };
+                client.request(request.clone())
+            };
+            match outcome {
+                Ok(response) => return Ok(response),
+                Err(error)
+                    if retryable && !retried && has_home && is_transport_error(&error.message) =>
+                {
+                    inner.client = None;
+                    retried = true;
+                }
+                Err(error) => return Err(error),
+            }
+        }
+    }
+
+    /// Run a closure with exclusive access to the underlying client (tests and
+    /// callers that hold a live connection).
+    pub fn with_client<T>(&self, f: impl FnOnce(&mut Client) -> T) -> T {
+        let mut inner = self.lock();
+        if inner.client.is_none() {
+            Self::ensure_connected(&mut inner).expect("daemon connection");
+        }
+        f(inner.client.as_mut().expect("daemon connection"))
     }
 }
 
@@ -48,8 +131,7 @@ impl crate::app::transport::HostTransport for SharedClient {
         &self,
         request: crate::app::host::HostRequest,
     ) -> Result<crate::app::host::HostResponse, String> {
-        self.with_client(|client| client.request(request))
-            .map_err(|error| error.message)
+        SharedClient::request(self, request).map_err(|error| error.message)
     }
 }
 
@@ -86,45 +168,8 @@ impl Client {
         if let Ok(client) = Self::connect(home) {
             return Ok(client);
         }
-        ensure_run_dir(home)?;
-        let exe = Self::resolve_daemon_exe()?;
-        let mut command = Command::new(exe);
-        command.arg("daemon");
-        for dir in extra_dirs {
-            command.arg("--code-modes-dir").arg(dir);
-        }
-        command
-            .env("DOT_CODE_HOME", home.root())
-            .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null());
-        // Detach from the launching terminal so the daemon outlives the client.
-        unsafe {
-            use std::os::unix::process::CommandExt as _;
-            command.pre_exec(|| {
-                if libc::setsid() == -1 {
-                    return Err(std::io::Error::last_os_error());
-                }
-                Ok(())
-            });
-        }
-        let child = command
-            .spawn()
-            .map_err(|error| format!("cannot spawn daemon: {error}"))?;
-        // Drop the child handle; the daemon is detached and owns its own lock.
-        drop(child);
-        let deadline = Instant::now() + Duration::from_secs(15);
-        loop {
-            match Self::connect(home) {
-                Ok(client) => return Ok(client),
-                Err(error) => {
-                    if Instant::now() >= deadline {
-                        return Err(format!("daemon did not become ready: {error}"));
-                    }
-                    std::thread::sleep(Duration::from_millis(50));
-                }
-            }
-        }
+        spawn_daemon(home, extra_dirs)?;
+        Self::connect(home)
     }
 
     /// Resolve the `dot-code` executable used to auto-spawn a daemon.
@@ -342,7 +387,7 @@ impl Client {
             let outcome = self.reader.read_line(&mut line);
             let _ = self.reader.get_ref().set_read_timeout(None);
             match outcome {
-                Ok(0) => return Ok(None),
+                Ok(0) => return Err("daemon closed the connection".to_string()),
                 Ok(_) => {
                     if let Ok(Some(envelope)) = rpc::parse_event(line.trim_end()) {
                         self.incoming.push_back(envelope);
@@ -377,6 +422,72 @@ impl Client {
         }
         Ok(line)
     }
+}
+
+/// Spawn a detached daemon for `home` and wait until it accepts connections.
+pub fn spawn_daemon(home: &Home, extra_dirs: &[std::path::PathBuf]) -> Result<(), String> {
+    ensure_run_dir(home)?;
+    let exe = Client::resolve_daemon_exe()?;
+    let mut command = Command::new(exe);
+    command.arg("daemon");
+    for dir in extra_dirs {
+        command.arg("--code-modes-dir").arg(dir);
+    }
+    command
+        .env("DOT_CODE_HOME", home.root())
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null());
+    // Detach from the launching terminal so the daemon outlives the client.
+    unsafe {
+        use std::os::unix::process::CommandExt as _;
+        command.pre_exec(|| {
+            if libc::setsid() == -1 {
+                return Err(std::io::Error::last_os_error());
+            }
+            Ok(())
+        });
+    }
+    let child = command
+        .spawn()
+        .map_err(|error| format!("cannot spawn daemon: {error}"))?;
+    // Drop the child handle; the daemon is detached and owns its own lock.
+    drop(child);
+    let deadline = Instant::now() + Duration::from_secs(15);
+    loop {
+        match Client::connect(home) {
+            Ok(client) => {
+                drop(client);
+                return Ok(());
+            }
+            Err(error) => {
+                if Instant::now() >= deadline {
+                    return Err(format!("daemon did not become ready: {error}"));
+                }
+                std::thread::sleep(Duration::from_millis(50));
+            }
+        }
+    }
+}
+
+/// Ask a running daemon to stop and wait for it to release its lock.
+/// Returns whether a daemon was running.
+pub fn stop_daemon(home: &Home, timeout: Duration) -> Result<bool, String> {
+    let running = match Client::connect(home) {
+        Ok(mut client) => {
+            let _ = client.shutdown();
+            true
+        }
+        Err(_) => false,
+    };
+    crate::server::daemon::wait_stopped(home, timeout)?;
+    Ok(running)
+}
+
+/// Stop the running daemon (if any) and start a fresh one from this binary.
+pub fn restart_daemon(home: &Home, extra_dirs: &[std::path::PathBuf]) -> Result<(), String> {
+    let _ = stop_daemon(home, Duration::from_secs(5))?;
+    spawn_daemon(home, extra_dirs)
 }
 
 fn internal_error(message: String) -> JsonRpcError {

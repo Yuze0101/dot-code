@@ -253,6 +253,33 @@ pub fn wait_ready(home: &Home, timeout: Duration) -> Result<(), String> {
     ))
 }
 
+/// Wait until no daemon holds the single-instance lock for `home`.
+pub fn wait_stopped(home: &Home, timeout: Duration) -> Result<(), String> {
+    ensure_run_dir(home)?;
+    let path = lock_path(home);
+    let deadline = Instant::now() + timeout;
+    loop {
+        let lock = OpenOptions::new()
+            .create(true)
+            .read(true)
+            .write(true)
+            .open(&path)
+            .map_err(|error| format!("cannot open daemon lock: {error}"))?;
+        match lock.try_lock_exclusive() {
+            Ok(()) => {
+                let _ = fs2::FileExt::unlock(&lock);
+                return Ok(());
+            }
+            Err(_) => {
+                if Instant::now() >= deadline {
+                    return Err(format!("daemon did not stop within {timeout:?}"));
+                }
+                std::thread::sleep(Duration::from_millis(25));
+            }
+        }
+    }
+}
+
 #[allow(dead_code)]
 pub fn socket_exists(home: &Home) -> bool {
     Path::new(&socket_path(home)).exists()

@@ -1824,7 +1824,7 @@ pub(super) fn render_cell_header(
                 meta_parts.push((" ".to_string(), dim));
                 meta_parts.push((format!("-{removed}"), error_style()));
             }
-        } else if !subtle && widgets::is_diff_output(&cell.output) {
+        } else if !subtle && cell.action != "inspect" && widgets::is_diff_output(&cell.output) {
             let (added, removed) = widgets::diff_stats(&cell.output);
             if added > 0 || removed > 0 {
                 push_sep(&mut meta_parts);
