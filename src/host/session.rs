@@ -75,6 +75,34 @@ fn meta_path(dir: &Path) -> PathBuf {
     dir.join("meta.json")
 }
 
+/// Take the exclusive per-session file lock.
+///
+/// `flock` belongs to the open file description. A concurrent `Command::spawn`
+/// in this multi-threaded process forks and inherits open descriptors until
+/// exec closes them (`O_CLOEXEC`), so a lock can transiently report
+/// `EWOULDBLOCK` right after a session was closed by another thread. Retry
+/// briefly before declaring the session owned by another process.
+fn acquire_session_lock(lock: &File, message: &str) -> Result<()> {
+    const RETRY_WINDOW: std::time::Duration = std::time::Duration::from_millis(200);
+    const RETRY_STEP: std::time::Duration = std::time::Duration::from_millis(5);
+    let deadline = std::time::Instant::now() + RETRY_WINDOW;
+    loop {
+        match lock.try_lock_exclusive() {
+            Ok(()) => return Ok(()),
+            Err(error)
+                if error.kind() == std::io::ErrorKind::WouldBlock
+                    || error.raw_os_error() == Some(11) =>
+            {
+                if std::time::Instant::now() >= deadline {
+                    return Err(anyhow::anyhow!("{message}"));
+                }
+                std::thread::sleep(RETRY_STEP);
+            }
+            Err(error) => return Err(error.into()),
+        }
+    }
+}
+
 impl Session {
     pub fn create(
         home: &Home,
@@ -97,8 +125,7 @@ impl Session {
             .read(true)
             .write(true)
             .open(dir.join(".lock"))?;
-        lock.try_lock_exclusive()
-            .map_err(|_| anyhow::anyhow!("Session {id} is already open"))?;
+        acquire_session_lock(&lock, &format!("Session {id} is already open"))?;
         let now = now_ms();
         let explicit_title = title
             .map(str::trim)
@@ -193,8 +220,10 @@ impl Session {
             .read(true)
             .write(true)
             .open(dir.join(".lock"))?;
-        lock.try_lock_exclusive()
-            .map_err(|_| anyhow::anyhow!("Session {id} is already open in another process"))?;
+        acquire_session_lock(
+            &lock,
+            &format!("Session {id} is already open in another process"),
+        )?;
         let store = FileTranscriptStore::new(&dir);
         Ok(Self {
             meta,

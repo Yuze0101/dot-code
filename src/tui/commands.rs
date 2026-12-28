@@ -565,7 +565,6 @@ fn help_sections() -> Vec<(&'static str, String)> {
 mod tests {
     use super::{handle_command, parse_window_size, suggest_command};
     use crate::core::cancel::CancelToken;
-    use crate::tui::state::{RunningState, TuiMessage};
     use std::time::Instant;
 
     #[test]

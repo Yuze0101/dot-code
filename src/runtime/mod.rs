@@ -12,6 +12,7 @@ use crate::peering::{
     MemberInfo, Message, PeerSession, peers_root, read_inbox, read_inbox_since, read_members_in,
     read_seen,
 };
+use serde::{Deserialize, Serialize};
 use std::collections::{BTreeSet, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::Sender;
@@ -27,7 +28,7 @@ pub struct Handle {
 
 /// Structured outcome of a direct `/run` user cell, independent of any
 /// frontend view model.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct UserCellResult {
     pub call_id: String,
     pub tool: String,

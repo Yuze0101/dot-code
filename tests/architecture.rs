@@ -292,3 +292,57 @@ fn cli_and_acp_adapters_go_through_app_services() {
         "ACP/CLI adapters must call app session/stats services instead of session/config/disk directly",
     );
 }
+
+#[test]
+fn tui_never_spawns_turn_threads_or_owns_handles_directly() {
+    let files = source_dir("src/tui");
+    assert_no_needles(
+        &files,
+        &["spawn_turn(", "TurnTask {", "runtime::TurnTask"],
+        "TUI must drive SessionController instead of spawning turn threads",
+    );
+}
+
+#[test]
+fn app_controller_is_the_only_turn_spawn_site_in_app() {
+    for (label, source) in source_dir("src/app") {
+        if label.ends_with("src/app/controller.rs") {
+            assert!(
+                source.contains("runtime::spawn_turn("),
+                "app controller should own turn spawning"
+            );
+        } else {
+            assert!(
+                !source.contains("spawn_turn("),
+                "{label} must not spawn turns outside the session controller"
+            );
+        }
+    }
+}
+
+#[test]
+fn server_foundation_is_transport_agnostic() {
+    let files: Vec<(String, String)> = [
+        "src/app/protocol.rs",
+        "src/app/bus.rs",
+        "src/app/host.rs",
+        "src/app/controller.rs",
+    ]
+    .into_iter()
+    .map(|rel| (rel.to_string(), production_source(&root().join(rel))))
+    .collect();
+    assert_no_needles(
+        &files,
+        &[
+            "tokio::",
+            "std::net",
+            "TcpListener",
+            "UnixListener",
+            "ratatui",
+            "crossterm",
+            "crate::tui",
+            "crate::model",
+        ],
+        "protocol/bus/host/controller must stay frontend- and transport-agnostic",
+    );
+}

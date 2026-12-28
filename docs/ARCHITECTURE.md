@@ -17,7 +17,9 @@ src/core                   agent loop, transcript type, provider clients, code-m
 src/host                   home/config, session metadata + lock, magpie discovery, mode choice
 src/peering                immutable workspace event field, member projections, digest, optimistic conflict checks
 src/app                    UI-agnostic application services: sessions/settings, context edits, history loading,
-                           jobs tracking/overlay data, peer snapshots, stats aggregation, user cells, model catalog
+                           jobs tracking/overlay data, peer snapshots, stats aggregation, user cells, model catalog;
+                           SessionController (per-session handle/turn/jobs/peers state machine), protocol types,
+                           SessionEventBus (ordered cursor/replay/fan-out), SessionHost (daemon-side registry + pump)
 src/model                  UI-agnostic view-model types (Item/TurnView/CellView/overlays/ActiveInfo) and pure
                            history/event projection (no disk I/O, no host/session dependency)
 src/present                shared pure formatting helpers (durations, token counts, stats text, conflict labels)
@@ -60,6 +62,16 @@ Boundary rules enforced by `tests/architecture.rs`:
   No terminal, disk, or host dependencies; shared by TUI and future desktop frontends.
 - `src/present` holds shared pure formatting (durations, token counts, stats text, conflict
   labels); presentation never lives in `core`.
+- `src/app::controller` (`SessionController`) is the only owner of a live `Handle` and active
+  turn task. It exposes UI-agnostic methods for starting/cancelling turns, user cells, deferred
+  settings, queued follow-ups/steer, context edits, jobs and peer state. Frontends keep only
+  local interaction state and call the controller instead of spawning turn threads or holding a
+  handle directly.
+- `src/app::{protocol,bus,host}` are the transport-agnostic server foundation:
+  serializable `SessionEvent`/`EventEnvelope`/`SessionSnapshot`/`AttachRequest|Response` types,
+  `SessionEventBus` with per-session ordered cursors, bounded replay and multi-subscriber
+  fan-out, and `SessionHost` which owns hosted controllers and pumps worker events into the bus.
+  See `docs/SERVER-READINESS.md`.
 - `src/runtime` holds the UI-agnostic `Handle` (session + code-mode runtime + optional peer),
   `WorkerEvent` channel messages (including the structured `UserCellResult`), `PeerInbox`
   polling/auto-wake/budget state and `spawn_turn` thread orchestration.
@@ -457,7 +469,9 @@ from any directory.
   API shape, Chat and Anthropic clients are ported and available through the same `Connection`.
 - Code-mode v1 is Bash, JavaScript (no TypeScript), SQL; OCaml/Starlark/C++ are intentionally out.
 - TUI renders one active session at a time (multiple sessions open as tabs in one process; each
-  tab's Handle/runtime/workers run independently, one writer per session `.lock`). Desktop/remote
-  clients cannot attach to the same live session yet (no shared owner/daemon).
+  tab's Handle/runtime/workers run independently, one writer per session `.lock`). The app layer
+  now has a UI-agnostic session controller, wire protocol, ordered event bus and `SessionHost`,
+  but no daemon/transport is shipped yet, so desktop/remote clients cannot attach to the same
+  live session until the local server step (`docs/SERVER-READINESS.md`) is implemented.
 - ACP has no MCP bridge, image prompts, or historical replay; Windows/macOS CI jobs are defined
   but only Linux has been exercised locally in this environment.

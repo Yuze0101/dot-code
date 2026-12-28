@@ -8,6 +8,7 @@ use crate::app::cell;
 use crate::app::context;
 use crate::app::history::{SessionHistory, load_session_history};
 use crate::app::jobs::{JobMonitor, JobPoll};
+use crate::app::protocol::{SessionSnapshot, WireJob};
 use crate::app::session::{self, PendingApplyError, PendingSessionSettings};
 use crate::core::code_mode::jobs::{JobControl, JobView};
 use crate::core::images::PreparedImage;
@@ -15,7 +16,7 @@ use crate::core::steer::SteerMessage;
 use crate::host::{Config, Home, SessionMeta};
 use crate::peering::Message;
 use crate::runtime::{self, Handle, PeerInbox, TurnTask, WorkerEvent};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::mpsc::Sender;
 use std::time::Instant;
 
@@ -34,6 +35,8 @@ pub struct SessionController {
     turn: Option<TurnTask>,
     pending: PendingSessionSettings,
     session_id: Option<String>,
+    cached_meta: Option<SessionMeta>,
+    cached_dir: Option<PathBuf>,
     jobs_control: Option<JobControl>,
     job_monitor: JobMonitor,
     jobs_running: Vec<JobView>,
@@ -91,8 +94,41 @@ impl SessionController {
             .map(|handle| session::identity(&handle.session))
     }
 
+    /// Serializable snapshot for a transport client (works even while the
+    /// handle is moved into a running turn thread).
+    pub fn protocol_snapshot(&self) -> Option<SessionSnapshot> {
+        let meta = self
+            .handle
+            .as_ref()
+            .map(|handle| &handle.session.meta)
+            .or(self.cached_meta.as_ref())?;
+        let history = self
+            .cached_dir
+            .as_deref()
+            .map(crate::app::history::load_session_history);
+        Some(SessionSnapshot {
+            session_id: meta.id.clone(),
+            title: meta.title.clone(),
+            cwd: meta.cwd.clone(),
+            tool: meta.tool.clone(),
+            model: meta.model.clone(),
+            effort: meta.reasoning_effort.clone(),
+            running: self.is_running(),
+            jobs_running: self.jobs_running.iter().map(WireJob::from).collect(),
+            peer_alerts: self.peer_alerts.clone(),
+            history,
+        })
+    }
+
     /// Install a handle returned from session creation/open or a finished turn.
     /// Applies deferred settings; optionally seeds peer display state.
+    fn sync_cached_meta(&mut self) {
+        if let Some(handle) = &self.handle {
+            self.cached_meta = Some(handle.session.meta.clone());
+            self.cached_dir = Some(handle.session.dir.clone());
+        }
+    }
+
     pub fn install_handle(
         &mut self,
         mut handle: Handle,
@@ -101,6 +137,8 @@ impl SessionController {
     ) -> Vec<PendingApplyError> {
         let session_id = handle.session.meta.id.clone();
         let changed = self.session_id.as_deref() != Some(session_id.as_str());
+        self.cached_meta = Some(handle.session.meta.clone());
+        self.cached_dir = Some(handle.session.dir.clone());
         if changed {
             self.job_monitor.reset();
             self.jobs_running.clear();
@@ -121,6 +159,8 @@ impl SessionController {
         self.job_monitor.reset();
         self.jobs_running.clear();
         self.session_id = None;
+        self.cached_meta = None;
+        self.cached_dir = None;
         self.handle.take()
     }
 
@@ -245,6 +285,7 @@ impl SessionController {
     pub fn set_model(&mut self, model: Option<&str>) -> Result<bool, String> {
         if let Some(handle) = self.handle.as_mut() {
             session::set_model(&mut handle.session, model)?;
+            self.sync_cached_meta();
             Ok(true)
         } else {
             self.pending.model = Some(model.map(ToString::to_string));
@@ -259,6 +300,7 @@ impl SessionController {
     ) -> Result<bool, String> {
         if let Some(handle) = self.handle.as_mut() {
             session::set_effort(&mut handle.session, effort)?;
+            self.sync_cached_meta();
             Ok(true)
         } else {
             self.pending.effort = Some(effort.map(ToString::to_string));
@@ -272,6 +314,7 @@ impl SessionController {
     pub fn set_tool(&mut self, tool: &str) -> Result<bool, String> {
         if let Some(handle) = self.handle.as_mut() {
             session::set_tool(&mut handle.session, tool)?;
+            self.sync_cached_meta();
             Ok(true)
         } else {
             self.pending.tool = Some(tool.to_string());
@@ -282,6 +325,7 @@ impl SessionController {
     pub fn set_context_window(&mut self, window: Option<u64>) -> Result<bool, String> {
         if let Some(handle) = self.handle.as_mut() {
             session::set_context_window(&mut handle.session, window)?;
+            self.sync_cached_meta();
             Ok(true)
         } else {
             self.pending.window = Some(window);
@@ -293,14 +337,18 @@ impl SessionController {
         let Some(handle) = self.handle.as_mut() else {
             return Err("No active session".to_string());
         };
-        session::rename(&mut handle.session, title)
+        session::rename(&mut handle.session, title)?;
+        self.sync_cached_meta();
+        Ok(())
     }
 
     pub fn archive_current(&mut self, archived: bool) -> Result<(), String> {
         let Some(handle) = self.handle.as_mut() else {
             return Err("Wait for the current turn to finish".to_string());
         };
-        session::archive_current(&mut handle.session, archived)
+        session::archive_current(&mut handle.session, archived)?;
+        self.sync_cached_meta();
+        Ok(())
     }
 
     // ---- context operations ----

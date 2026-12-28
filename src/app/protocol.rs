@@ -1,0 +1,236 @@
+//! Transport-agnostic wire protocol for serving live sessions.
+//!
+//! These types are serializable so a local daemon (Unix socket / JSON-RPC) or
+//! any other transport can expose the same session contract to TUI, desktop,
+//! CLI and ACP clients without depending on frontend code.
+use crate::app::history::SessionHistory;
+use crate::core::agent::{AgentEvent, TurnOutcome};
+use crate::core::code_mode::jobs::JobView;
+use crate::peering::{MemberInfo, Message};
+use crate::protocol::JobLifetime;
+use crate::runtime::{UserCellResult, WorkerEvent};
+use serde::{Deserialize, Serialize};
+
+pub type Cursor = u64;
+
+/// Wire-safe job projection (JobView stores a borrowed state string/path).
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct WireJob {
+    pub id: u64,
+    pub command: String,
+    pub state: String,
+    pub lifetime: JobLifetime,
+    pub exit_code: Option<i32>,
+    pub pid: u32,
+    pub elapsed_s: u64,
+    pub finished_at_ms: Option<u64>,
+    pub output_path: String,
+}
+
+impl From<&JobView> for WireJob {
+    fn from(job: &JobView) -> Self {
+        Self {
+            id: job.id,
+            command: job.command.clone(),
+            state: job.state.to_string(),
+            lifetime: job.lifetime,
+            exit_code: job.exit_code,
+            pid: job.pid,
+            elapsed_s: job.elapsed_s,
+            finished_at_ms: job.finished_at_ms,
+            output_path: job.output_path.to_string_lossy().into_owned(),
+        }
+    }
+}
+
+/// Ordered event pushed to attached clients. Sequence numbers are per session
+/// and strictly increasing starting at 1.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct EventEnvelope {
+    pub seq: Cursor,
+    pub session_id: String,
+    pub timestamp_ms: u64,
+    pub event: SessionEvent,
+}
+
+/// Session events shared across frontends. Subscriptions carry these; clients
+/// decide their own interactive expansion/scroll state locally.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum SessionEvent {
+    Agent {
+        event: AgentEvent,
+    },
+    TurnFinished {
+        status: String,
+        outcome: Option<TurnOutcome>,
+        error: Option<String>,
+    },
+    UserCell {
+        cell: UserCellResult,
+    },
+    JobsChanged {
+        running: Vec<WireJob>,
+    },
+    PeersChanged {
+        members: Vec<MemberInfo>,
+        messages: Vec<Message>,
+    },
+}
+
+/// Full state sent when a client attaches. `history` is optional so a host can
+/// skip loading large transcripts for lightweight clients.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct SessionSnapshot {
+    pub session_id: String,
+    pub title: String,
+    pub cwd: String,
+    pub tool: String,
+    pub model: Option<String>,
+    pub effort: Option<String>,
+    pub running: bool,
+    pub jobs_running: Vec<WireJob>,
+    pub peer_alerts: Vec<String>,
+    pub history: Option<SessionHistory>,
+}
+
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+pub struct AttachRequest {
+    pub session_id: String,
+    /// Last event sequence the client already processed; `None` attaches at
+    /// the current head without replay.
+    #[serde(default)]
+    pub cursor: Option<Cursor>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct AttachResponse {
+    pub session_id: String,
+    pub snapshot: SessionSnapshot,
+    /// Sequence of the latest event reflected by the snapshot/replay.
+    pub cursor: Cursor,
+    /// Events after the requested cursor, in order. Empty when the client had
+    /// no cursor or the replay window was exceeded (`truncated`).
+    pub replayed: Vec<EventEnvelope>,
+    /// True when the requested cursor could not be fully replayed; the
+    /// snapshot is authoritative and the client should reset local state.
+    pub truncated: bool,
+}
+
+/// Convert a worker-thread event into a wire event. Returns `None` for
+/// daemon-level notifications that are not scoped to a session event stream.
+pub fn event_from_worker(event: &WorkerEvent) -> Option<SessionEvent> {
+    match event {
+        WorkerEvent::Agent { event, .. } => Some(SessionEvent::Agent {
+            event: event.clone(),
+        }),
+        WorkerEvent::Done { result, .. } => match result {
+            Ok(outcome) => Some(SessionEvent::TurnFinished {
+                status: if outcome.cancelled {
+                    "cancelled".to_string()
+                } else {
+                    "completed".to_string()
+                },
+                outcome: Some(outcome.clone()),
+                error: None,
+            }),
+            Err(error) => Some(SessionEvent::TurnFinished {
+                status: "error".to_string(),
+                outcome: None,
+                error: Some(error.clone()),
+            }),
+        },
+        WorkerEvent::UserCell { cell, .. } => Some(SessionEvent::UserCell {
+            cell: (**cell).clone(),
+        }),
+        WorkerEvent::UpdateAvailable { .. } => None,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn wire_events_and_attach_messages_roundtrip_json() {
+        let envelope = EventEnvelope {
+            seq: 7,
+            session_id: "s1".to_string(),
+            timestamp_ms: 123,
+            event: SessionEvent::Agent {
+                event: AgentEvent::Notice {
+                    message: "hello".to_string(),
+                },
+            },
+        };
+        let json = serde_json::to_string(&envelope).unwrap();
+        assert!(json.contains("\"type\":\"agent\""));
+        assert!(json.contains("\"message\":\"hello\""));
+        let back: EventEnvelope = serde_json::from_str(&json).unwrap();
+        assert_eq!(back.seq, 7);
+        assert_eq!(back.session_id, "s1");
+        assert!(matches!(
+            back.event,
+            SessionEvent::Agent {
+                event: AgentEvent::Notice { message }
+            } if message == "hello"
+        ));
+
+        let request: AttachRequest = serde_json::from_str(r#"{"session_id":"s1"}"#).unwrap();
+        assert_eq!(request.session_id, "s1");
+        assert_eq!(request.cursor, None);
+        let request_json = serde_json::to_string(&AttachRequest {
+            session_id: "s1".to_string(),
+            cursor: Some(9),
+        })
+        .unwrap();
+        assert!(request_json.contains("\"cursor\":9"));
+
+        let snapshot = SessionSnapshot {
+            session_id: "s1".to_string(),
+            title: "demo".to_string(),
+            cwd: "/tmp".to_string(),
+            tool: "auto".to_string(),
+            model: None,
+            effort: None,
+            running: false,
+            jobs_running: Vec::new(),
+            peer_alerts: Vec::new(),
+            history: None,
+        };
+        let response = AttachResponse {
+            session_id: "s1".to_string(),
+            snapshot,
+            cursor: 3,
+            replayed: vec![envelope],
+            truncated: false,
+        };
+        let json = serde_json::to_string(&response).unwrap();
+        let back: AttachResponse = serde_json::from_str(&json).unwrap();
+        assert_eq!(back.cursor, 3);
+        assert_eq!(back.replayed.len(), 1);
+        assert!(!back.truncated);
+    }
+
+    #[test]
+    fn worker_events_map_to_wire_events() {
+        let worker = WorkerEvent::Agent {
+            session_id: "s1".to_string(),
+            event: AgentEvent::TextDelta {
+                delta: "hi".to_string(),
+            },
+        };
+        assert!(matches!(
+            event_from_worker(&worker),
+            Some(SessionEvent::Agent {
+                event: AgentEvent::TextDelta { delta }
+            }) if delta == "hi"
+        ));
+        assert!(
+            event_from_worker(&WorkerEvent::UpdateAvailable {
+                version: "1.0.0".to_string()
+            })
+            .is_none()
+        );
+    }
+}

@@ -3,11 +3,12 @@ use crate::core::context::ContextFile;
 use crate::core::edits::{FileEdit, read_session_edits};
 use crate::core::metrics::{TurnMetrics, read_session_metrics};
 use crate::core::thinking::{TurnThinking, read_session_thinking};
+use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::path::Path;
 
 /// Raw persisted artifacts needed to rebuild a session view.
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
 pub struct SessionHistory {
     pub transcript_items: Vec<serde_json::Value>,
     pub edits: BTreeMap<String, Vec<FileEdit>>,

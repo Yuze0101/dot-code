@@ -681,6 +681,14 @@ clipboard path parsing, attachment limits/clearing, and chip rendering.
   made final turn duration use the active block's `started_at_ms` (so steered continuations time
   independently), and added state/render tests (260 lib tests green).
 
+- 2026-12-28: UI/engine server-readiness refactor: extracted `app::controller::SessionController`
+  (only owner of `Handle`/turn task; TUI now keeps only local interaction state and calls it),
+  moved ACP/CLI onto `app` services, made the TUI a default Cargo feature (`--no-default-features`
+  builds the shared layers without terminal deps), and added the transport-agnostic server
+  foundation: serializable `app::protocol` wire types, `SessionEventBus` (per-session cursor,
+  bounded replay, multi-subscriber fan-out) and `SessionHost` (hosted controllers + worker-event
+  pump). Architecture tests guard the boundaries; full workspace tests green.
+
 ## Next
 
 - Keep GOAL.md scope locked. If continuing after v1: only polish items inside the locked stack

@@ -19,6 +19,7 @@ use crate::core::usage::Usage;
 use crate::peering::{
     PeerSession, capture_declared_baseline, collect_declared_edits, publish_declared_changes,
 };
+use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::time::{Duration, Instant};
 
@@ -28,7 +29,7 @@ const AUTO_PROMPT: &str = include_str!("auto.txt");
 const DEFAULT_MAX_STEPS: usize = 128;
 const MAX_MODEL_OUTPUT_CHARS: usize = 40_000;
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 pub enum AgentEvent {
     TurnStarted {
         started_at_ms: u64,
@@ -129,7 +130,7 @@ impl AgentConfig {
     }
 }
 
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
 pub struct TurnOutcome {
     pub final_text: String,
     pub usage: Usage,
