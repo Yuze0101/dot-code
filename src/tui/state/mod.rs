@@ -1,10 +1,9 @@
 use crate::app::context;
-use crate::app::jobs::JobMonitor;
-use crate::app::session::{self, PendingSessionSettings, PendingSetting};
+use crate::app::controller::SessionController;
+use crate::app::session::{self, PendingSetting};
 use crate::app::stats::SessionStatsScope;
-use crate::app::{jobs, models, peers, stats};
+use crate::app::{models, peers, stats};
 use crate::core::agent::AgentEvent;
-use crate::core::code_mode::jobs::JobView;
 use crate::core::images::{self, ImageSummary, PreparedImage};
 use crate::core::metrics::StatsSummary;
 use crate::core::provider::ModelInfo;
@@ -20,7 +19,7 @@ use ratatui_image::picker::Picker as ImagePicker;
 use ratatui_image::protocol::StatefulProtocol as ImageProtocol;
 use std::hash::{Hash, Hasher};
 use std::ops::{Deref, DerefMut};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::mpsc::Sender;
 use std::time::Instant;
 
@@ -38,7 +37,7 @@ pub use crate::model::{
     OverlayKind, TokenRateTracker, TurnView, WorkItem,
 };
 pub use crate::present::peer_message_label;
-pub use crate::runtime::{Handle, PeerInbox, TurnTask as RunningState, WorkerEvent as TuiMessage};
+pub use crate::runtime::{Handle, TurnTask as RunningState, WorkerEvent as TuiMessage};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Selection {
@@ -615,11 +614,9 @@ pub struct PointerState {
 /// Per-session TUI state. `App` derefs to the active tab so existing field
 /// accesses (`app.items`, `app.composer`, ...) keep working unchanged.
 pub struct SessionTab {
-    pub active: Option<Handle>,
+    /// Session ownership, turn lifecycle, deferred settings, jobs and peers.
+    pub controller: SessionController,
     pub info: Option<ActiveInfo>,
-    pub running: Option<RunningState>,
-    /// Settings requested while a turn owns the `Handle`; applied when it returns.
-    pub pending_settings: PendingSessionSettings,
     pub items: ItemList,
     pub composer: Composer,
     pub view: ViewState,
@@ -627,20 +624,12 @@ pub struct SessionTab {
     pub transcript_images: Vec<(u64, Option<ImageProtocol>)>,
     pub followups: Vec<QueuedMessage>,
     pub next_queued_id: u64,
-    pub peer_inbox: PeerInbox,
-    pub peer_alerts: Vec<String>,
     pub peers_overlay: Option<ListOverlay>,
     pub stats_overlay: Option<ListOverlay>,
     pub help_overlay: Option<ListOverlay>,
     pub jobs_overlay: Option<ListOverlay>,
-    /// Cloneable job control kept across turns while the Handle is in a turn thread.
-    pub jobs_control: Option<crate::core::code_mode::jobs::JobControl>,
-    /// Running jobs shown by the fixed strip above the composer.
-    pub jobs_running: Vec<JobView>,
     /// Recently finished jobs shown briefly as strip toasts.
     pub jobs_toasts: Vec<JobToast>,
-    /// Poll-to-poll job state tracker, used to detect running -> terminal transitions.
-    pub job_monitor: JobMonitor,
     pub search: Option<SearchState>,
     pub context_items: Vec<serde_json::Value>,
     pub context_error: Option<String>,
@@ -676,10 +665,8 @@ pub struct SessionTab {
 impl Default for SessionTab {
     fn default() -> Self {
         Self {
-            active: None,
+            controller: SessionController::new(),
             info: None,
-            running: None,
-            pending_settings: PendingSessionSettings::default(),
             items: ItemList::default(),
             composer: Composer::default(),
             view: ViewState::default(),
@@ -687,16 +674,11 @@ impl Default for SessionTab {
             transcript_images: Vec::new(),
             followups: Vec::new(),
             next_queued_id: 0,
-            peer_inbox: PeerInbox::default(),
-            peer_alerts: Vec::new(),
             peers_overlay: None,
             stats_overlay: None,
             help_overlay: None,
             jobs_overlay: None,
-            jobs_control: None,
-            jobs_running: Vec::new(),
             jobs_toasts: Vec::new(),
-            job_monitor: JobMonitor::default(),
             search: None,
             context_items: Vec::new(),
             context_error: None,
@@ -767,10 +749,7 @@ impl SessionTab {
     }
 
     pub fn is_placeholder(&self) -> bool {
-        self.info.is_none()
-            && self.active.is_none()
-            && self.running.is_none()
-            && self.items.is_empty()
+        self.info.is_none() && !self.controller.has_live_session() && self.items.is_empty()
     }
 }
 
@@ -890,10 +869,7 @@ impl crate::model::event::EventSink for SessionTab {
     }
 
     fn on_peer_conflict(&mut self, alert: String) {
-        self.peer_alerts.push(alert);
-        if self.peer_alerts.len() > 20 {
-            self.peer_alerts.remove(0);
-        }
+        self.controller.push_peer_alert(alert);
     }
 
     fn on_context_edited(&mut self) {
@@ -1006,12 +982,16 @@ impl SessionTab {
     }
 
     pub fn finish_active_turn(&mut self, status: &str) {
-        self.esc_cancel_at = None;
         let fallback_ms = self
-            .running
-            .as_ref()
-            .map(|running| running.started.elapsed().as_millis() as u64)
+            .controller
+            .turn_started()
+            .map(|started| started.elapsed().as_millis() as u64)
             .unwrap_or(0);
+        self.finish_active_turn_with_fallback(status, fallback_ms);
+    }
+
+    pub fn finish_active_turn_with_fallback(&mut self, status: &str, fallback_ms: u64) {
+        self.esc_cancel_at = None;
         let active = self
             .items
             .iter()
@@ -1039,7 +1019,7 @@ impl SessionTab {
             self.context_items.clear();
             return;
         };
-        match context::read_items(&info.dir) {
+        match self.controller.refresh_context_items(&info.dir) {
             Ok(items) => {
                 self.context_items = items;
                 self.context_error = None;
@@ -1117,13 +1097,7 @@ impl SessionTab {
     /// Refresh the fixed jobs strip state from `$SESSION/jobs/`.
     /// Returns true when the rendered strip changed (caller marks dirty).
     pub fn refresh_jobs_panel(&mut self) -> bool {
-        let Some(dir) = self.info.as_ref().map(|info| info.dir.clone()) else {
-            let changed = !self.jobs_running.is_empty() || !self.jobs_toasts.is_empty();
-            self.jobs_running.clear();
-            self.jobs_toasts.clear();
-            self.job_monitor.reset();
-            return changed;
-        };
+        let dir = self.info.as_ref().map(|info| info.dir.clone());
         let now_ms = crate::peering::now_ms();
         let now = Instant::now();
         let mut changed = false;
@@ -1133,27 +1107,14 @@ impl SessionTab {
         if self.jobs_toasts.len() != before_toasts {
             changed = true;
         }
-        let poll = self.job_monitor.refresh(&dir, now_ms);
-        if self.jobs_running.len() != poll.running.len()
-            || self
-                .jobs_running
-                .iter()
-                .zip(&poll.running)
-                .any(|(old, new)| {
-                    old.id != new.id
-                        || old.state != new.state
-                        || old.elapsed_s != new.elapsed_s
-                        || old.command != new.command
-                        || old.lifetime != new.lifetime
-                })
-        {
+        let refresh = self.controller.refresh_jobs_panel(dir.as_deref(), now_ms);
+        if refresh.changed {
             changed = true;
         }
-        self.jobs_running = poll.running;
-        if !poll.newly_finished.is_empty() {
+        if !refresh.newly_finished.is_empty() {
             changed = true;
             let mut notices = Vec::new();
-            for job in poll.newly_finished {
+            for job in refresh.newly_finished {
                 if !self.jobs_toasts.iter().any(|toast| toast.job.id == job.id) {
                     self.jobs_toasts.push(JobToast {
                         job: job.clone(),
@@ -1175,7 +1136,7 @@ impl SessionTab {
                 let drop_count = self.jobs_toasts.len() - 4;
                 self.jobs_toasts.drain(..drop_count);
             }
-            if self.running.is_none() {
+            if !self.controller.is_running() {
                 let notice = match notices.len() {
                     0 => String::new(),
                     1 => notices.remove(0),
@@ -1212,11 +1173,10 @@ impl SessionTab {
         let Some(id) = id else {
             return false;
         };
-        let Some(control) = self.jobs_control.clone() else {
+        if !self.controller.cancel_job(id) {
             self.notice("Job control unavailable");
             return false;
-        };
-        jobs::cancel(&control, id);
+        }
         self.notice(format!("cancel requested for job j{id:04}"));
         self.refresh_jobs_overlay();
         true
@@ -1231,19 +1191,17 @@ impl SessionTab {
     /// for manual handling but do not loop forever.
     pub fn next_peer_wake_with(&mut self, max_turns: u32) -> Option<Message> {
         let dir = self.info.as_ref()?.dir.clone();
-        self.peer_inbox
-            .next_wake(self.running.is_some(), max_turns, &dir)
+        self.controller.next_peer_wake(max_turns, &dir)
     }
 
     pub fn refresh_peers_with(&mut self, home: &Home) -> bool {
         let Some(info) = &self.info else {
-            self.peer_inbox.members.clear();
-            self.peer_inbox.messages.clear();
+            self.controller.clear_peer_state();
             return false;
         };
         let cwd = info.cwd.clone();
         let session_id = info.session_id.clone();
-        let (new_messages, changed) = self.peer_inbox.refresh(home, &cwd, &session_id);
+        let (new_messages, changed) = self.controller.refresh_peers(home, &cwd, &session_id);
         let has_new_messages = !new_messages.is_empty();
         for message in new_messages {
             self.items.push(Item::PeerMessage {
@@ -1665,9 +1623,8 @@ impl App {
             return;
         }
         let mut tab = self.tabs.remove(index);
-        if let Some(running) = tab.running.take() {
-            running.cancel.cancel();
-        }
+        tab.controller.cancel_turn();
+        let _ = tab.controller.take_turn();
         drop(tab);
         if self.tabs.is_empty() {
             self.tabs.push(SessionTab::default());
@@ -1740,10 +1697,24 @@ impl App {
     pub fn install_session_into(
         &mut self,
         index: usize,
-        mut handle: Handle,
+        handle: Handle,
         reload_history: bool,
     ) -> Result<(), String> {
-        let pending_errors = self.tabs[index].pending_settings.apply(&mut handle.session);
+        let home = self.home.clone();
+        let meta = handle.session.meta.clone();
+        let (identity_name, identity_role) = session::identity(&handle.session);
+        let session_dir = handle.session.dir.clone();
+        let available_tools: Vec<String> = handle.runtime.manifests().keys().cloned().collect();
+        let history = if reload_history {
+            Some(history_from_session(&handle.session))
+        } else {
+            None
+        };
+        let previous_dir = self.tabs[index].info.as_ref().map(|info| info.dir.clone());
+        let pending_errors =
+            self.tabs[index]
+                .controller
+                .install_handle(handle, &home, reload_history);
         let notes: Vec<String> = pending_errors
             .into_iter()
             .map(|error| {
@@ -1756,18 +1727,9 @@ impl App {
                 format!("pending {name} change failed: {}", error.message)
             })
             .collect();
-        let home = self.home.clone();
-        let meta = handle.session.meta.clone();
-        let (identity_name, identity_role) = session::identity(&handle.session);
-        let session_dir = handle.session.dir.clone();
-        let available_tools: Vec<String> = handle.runtime.manifests().keys().cloned().collect();
-        let jobs_control = handle.runtime.jobs_control();
-        let peer_seed = if reload_history {
-            Some(PeerInbox::seed_session(&home, &handle.session))
-        } else {
-            None
-        };
-        let previous_dir = self.tabs[index].info.as_ref().map(|info| info.dir.clone());
+        if reload_history || previous_dir.as_ref() != Some(&session_dir) {
+            self.tabs[index].controller.reset_jobs();
+        }
         {
             let tab = &mut self.tabs[index];
             tab.info = Some(ActiveInfo {
@@ -1783,14 +1745,14 @@ impl App {
                 dir: session_dir.clone(),
             });
             if reload_history || previous_dir.as_ref() != Some(&session_dir) {
-                tab.jobs_running.clear();
                 tab.jobs_toasts.clear();
-                tab.job_monitor.reset();
                 tab.jobs_overlay = None;
             }
             if reload_history {
-                tab.items.replace(history_from_session(&handle.session));
-                seed_history(&mut tab.composer.history, &tab.items);
+                if let Some(items) = history {
+                    tab.items.replace(items);
+                    seed_history(&mut tab.composer.history, &tab.items);
+                }
                 tab.composer.history_index = None;
                 tab.composer.history_draft.clear();
                 tab.view.scroll = 0;
@@ -1812,11 +1774,6 @@ impl App {
                 tab.token_rate.reset();
                 tab.cost_usd = None;
             }
-            if let Some(peer_inbox) = peer_seed {
-                tab.peer_inbox = peer_inbox;
-            }
-            tab.jobs_control = Some(jobs_control);
-            tab.active = Some(handle);
         }
         if index == self.active_tab {
             self.cwd_for_new = PathBuf::from(&meta.cwd);
@@ -1841,9 +1798,9 @@ impl App {
 
     fn restore_usage_into(&mut self, index: usize) {
         let Some(dir) = self.tabs[index]
-            .active
-            .as_ref()
-            .map(|handle| handle.session.dir.clone())
+            .controller
+            .session_dir()
+            .map(Path::to_path_buf)
         else {
             return;
         };
@@ -1893,9 +1850,13 @@ impl App {
     }
 
     pub fn sync_info_from_active(&mut self) {
-        if let Some(handle) = &self.active {
-            let meta = &handle.session.meta;
-            let (name, role) = session::identity(&handle.session);
+        if let Some(meta) = self.controller.session_meta().cloned() {
+            let (name, role) = self.controller.identity().unwrap_or((None, None));
+            let dir = self
+                .controller
+                .session_dir()
+                .map(Path::to_path_buf)
+                .unwrap_or_default();
             self.info = Some(ActiveInfo {
                 session_id: meta.id.clone(),
                 title: meta.title.clone(),
@@ -1906,7 +1867,7 @@ impl App {
                 model: meta.model.clone(),
                 effort: meta.reasoning_effort.clone(),
                 context_window_override: meta.context_window_override,
-                dir: handle.session.dir.clone(),
+                dir,
             });
         }
     }
@@ -2040,7 +2001,7 @@ impl App {
                 Ok(())
             }
             PickerKind::Tool => {
-                if self.active.is_none() && self.running.is_none() {
+                if !self.controller.has_live_session() {
                     return Err("No active session".to_string());
                 }
                 let mut names = vec!["auto".to_string()];
@@ -2180,9 +2141,9 @@ impl App {
             info.as_ref().map(|info| info.cwd.as_path()),
             info.as_ref().map(|info| info.session_id.as_str()),
             info.as_ref().map(|info| info.dir.as_path()),
-            &self.peer_inbox.members,
-            &self.peer_inbox.messages,
-            &self.peer_alerts,
+            &self.controller.peer_inbox().members,
+            &self.controller.peer_inbox().messages,
+            self.controller.peer_alerts(),
         );
         let now = snapshot.now_ms;
         let mut items = Vec::new();
@@ -2567,12 +2528,13 @@ last edit: {}",
         let short = id.chars().take(8).collect::<String>();
         let is_current = self.info.as_ref().is_some_and(|info| info.session_id == id);
         if is_current {
-            let handle = self
-                .active
-                .as_mut()
-                .ok_or_else(|| "Wait for the current turn to finish".to_string())?;
-            session::archive_current(&mut handle.session, archived)
-                .map_err(|error| format!("archive failed: {error}"))?;
+            self.controller.archive_current(archived).map_err(|error| {
+                if error == "Wait for the current turn to finish" {
+                    error
+                } else {
+                    format!("archive failed: {error}")
+                }
+            })?;
         } else {
             let mut saved = session::open(&self.home, id)
                 .map_err(|error| format!("cannot open session: {error}"))?;
@@ -2611,14 +2573,12 @@ last edit: {}",
         match kind {
             PickerKind::Model => {
                 let model = value.trim();
-                if let Some(handle) = self.active.as_mut() {
-                    session::set_model(&mut handle.session, Some(model))
-                        .map_err(|error| format!("model change failed: {error}"))?;
-                } else {
-                    self.pending_settings.model = Some(Some(model.to_string()));
-                    if let Some(info) = self.info.as_mut() {
-                        info.model = Some(model.to_string());
-                    }
+                let applied = self
+                    .controller
+                    .set_model(Some(model))
+                    .map_err(|error| format!("model change failed: {error}"))?;
+                if !applied && let Some(info) = self.info.as_mut() {
+                    info.model = Some(model.to_string());
                 }
                 self.config = session::save_default_model(&self.home, &self.config, model)
                     .map_err(|error| {
@@ -2633,17 +2593,13 @@ last edit: {}",
                 } else {
                     Some(value.trim())
                 };
-                if let Some(handle) = self.active.as_mut() {
-                    session::set_effort(&mut handle.session, effort)
-                        .map_err(|error| format!("effort change failed: {error}"))?;
-                } else {
-                    self.pending_settings.effort = Some(effort.map(ToString::to_string));
-                    if let Some(dir) = self.info.as_ref().map(|info| info.dir.clone()) {
-                        session::clear_effort_file(&dir);
-                    }
-                    if let Some(info) = self.info.as_mut() {
-                        info.effort = effort.map(ToString::to_string);
-                    }
+                let dir = self.info.as_ref().map(|info| info.dir.clone());
+                let applied = self
+                    .controller
+                    .set_effort(effort, dir.as_deref())
+                    .map_err(|error| format!("effort change failed: {error}"))?;
+                if !applied && let Some(info) = self.info.as_mut() {
+                    info.effort = effort.map(ToString::to_string);
                 }
                 self.config = session::save_default_effort(&self.home, &self.config, effort)
                     .map_err(|error| {
@@ -2660,14 +2616,12 @@ last edit: {}",
                 if value != "auto" && !self.available_tools.iter().any(|name| name == value) {
                     return Err(format!("Unknown code mode {value}"));
                 }
-                if let Some(handle) = self.active.as_mut() {
-                    session::set_tool(&mut handle.session, value)
-                        .map_err(|error| format!("tool change failed: {error}"))?;
-                } else {
-                    self.pending_settings.tool = Some(value.to_string());
-                    if let Some(info) = self.info.as_mut() {
-                        info.tool = value.to_string();
-                    }
+                let applied = self
+                    .controller
+                    .set_tool(value)
+                    .map_err(|error| format!("tool change failed: {error}"))?;
+                if !applied && let Some(info) = self.info.as_mut() {
+                    info.tool = value.to_string();
                 }
                 self.sync_info_from_active();
                 Ok(format!("tool set to {value}"))
@@ -2747,15 +2701,14 @@ last edit: {}",
             ),
             None => "context window override cleared; using the model window".to_string(),
         };
-        if let Some(handle) = self.active.as_mut() {
-            session::set_context_window(&mut handle.session, window)
-                .map_err(|error| format!("context window change failed: {error}"))?;
+        let applied = self
+            .controller
+            .set_context_window(window)
+            .map_err(|error| format!("context window change failed: {error}"))?;
+        if applied {
             self.sync_info_from_active();
-        } else {
-            self.pending_settings.window = Some(window);
-            if let Some(info) = self.info.as_mut() {
-                info.context_window_override = window;
-            }
+        } else if let Some(info) = self.info.as_mut() {
+            info.context_window_override = window;
         }
         self.context_window = window.or_else(|| {
             self.current_model_info()
@@ -2810,30 +2763,21 @@ last edit: {}",
     }
 
     pub fn drop_context_item(&mut self, index: usize) -> Result<(), String> {
-        let Some(handle) = self.active.as_mut() else {
-            return Err("Wait for the current turn to finish before editing context".to_string());
-        };
-        context::drop_item(&mut handle.session, index)?;
+        self.controller.drop_context_item(index)?;
         self.refresh_context();
         Ok(())
     }
 
     pub fn restore_context(&mut self) -> Result<(), String> {
-        let Some(handle) = self.active.as_mut() else {
-            return Err("Wait for the current turn to finish before restoring context".to_string());
-        };
-        context::restore(&mut handle.session)?;
-        let history = history_from_session(&handle.session);
+        let snapshot = self.controller.restore_context()?;
+        let history = crate::model::history::history_from_snapshot(&snapshot);
         self.items.replace(history);
         self.refresh_context();
         Ok(())
     }
 
     pub fn clear_context(&mut self) -> Result<(), String> {
-        let Some(handle) = self.active.as_mut() else {
-            return Err("Wait for the current turn to finish before clearing context".to_string());
-        };
-        context::clear(&mut handle.session)?;
+        self.controller.clear_context()?;
         self.items.clear();
         self.view.scroll = 0;
         self.view.max_scroll = 0;
@@ -2993,7 +2937,6 @@ pub(super) fn stats_scope_detail(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::core::session::TranscriptStore;
 
     fn picker() -> Picker {
         Picker::new(
@@ -3197,8 +3140,8 @@ mod slash_tests {
             dir: session_dir.clone(),
         });
         app.refresh_jobs_panel();
-        assert_eq!(app.jobs_running.len(), 1);
-        assert_eq!(app.jobs_running[0].id, id);
+        assert_eq!(app.controller.jobs_running().len(), 1);
+        assert_eq!(app.controller.jobs_running()[0].id, id);
         match handle.handle(
             Request::Await {
                 id,
@@ -3210,7 +3153,7 @@ mod slash_tests {
             other => panic!("await failed: {other:?}"),
         }
         assert!(app.refresh_jobs_panel());
-        assert!(app.jobs_running.is_empty());
+        assert!(app.controller.jobs_running().is_empty());
         assert_eq!(app.jobs_toasts.len(), 1);
         assert_eq!(app.jobs_toasts[0].job.id, id);
         let notice = app.notices.last().expect("finish notice").clone();
@@ -3344,7 +3287,8 @@ mod slash_tests {
             context_window_override: None,
             dir: session_dir.clone(),
         });
-        app.jobs_control = Some(handle.control());
+        app.controller
+            .set_jobs_control_for_test(Some(handle.control()));
         app.open_jobs_overlay().unwrap();
         {
             let overlay = app.jobs_overlay.as_ref().unwrap();
@@ -3668,7 +3612,7 @@ mod slash_tests {
         app.clear_context().unwrap();
         assert!(app.items.is_empty());
         assert!(app.view.auto_scroll);
-        let mut handle = app.active.take().unwrap();
+        let mut handle = app.controller.take_handle().unwrap();
         let transcript = handle.session.store.load().unwrap();
         assert!(transcript.items.is_empty());
         // A provider rollback after /clear must also land on the empty baseline.
@@ -4209,13 +4153,15 @@ mod slash_tests {
             "conflict guidance must not become a transcript item"
         );
         assert!(
-            app.peer_alerts
+            app.controller
+                .peer_alerts()
                 .iter()
                 .all(|alert| !alert.contains("Re-read before editing.")),
             "conflict alerts must not expose retry instructions"
         );
         assert!(
-            app.peer_alerts
+            app.controller
+                .peer_alerts()
                 .iter()
                 .any(|alert| alert == "edit conflict: src/tui/state/mod.rs")
         );

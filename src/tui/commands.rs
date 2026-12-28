@@ -1,14 +1,11 @@
 //! Slash command implementations and their dispatcher.
 
 use super::{require_idle, resolve_session_id};
-use crate::app::{cell, session, stats};
-use crate::core::cancel::CancelToken;
+use crate::app::{session, stats};
 use crate::present::format_tokens;
 use crate::tui::state::{
-    App, Item, PickerKind, RunningState, SLASH_COMMANDS, SlashCommand, TuiMessage,
-    find_slash_command, stats_scope_detail,
+    App, Item, PickerKind, SLASH_COMMANDS, SlashCommand, find_slash_command, stats_scope_detail,
 };
-use std::time::Instant;
 
 pub fn handle_command(app: &mut App, line: &str) {
     let body = line.trim_start_matches('/').trim();
@@ -104,9 +101,7 @@ fn cmd_help(app: &mut App, _rest: &str) {
 
 fn cmd_quit(app: &mut App, _rest: &str) {
     for tab in &app.tabs {
-        if let Some(running) = &tab.running {
-            running.cancel.cancel();
-        }
+        tab.controller.cancel_turn();
     }
     app.should_quit = true;
 }
@@ -178,8 +173,8 @@ fn cmd_rename(app: &mut App, rest: &str) {
         app.notice("Usage: /rename <title>");
         return;
     }
-    if let Some(handle) = app.active.as_mut() {
-        match session::rename(&mut handle.session, rest) {
+    if app.controller.has_handle() {
+        match app.controller.rename(rest) {
             Ok(()) => {
                 app.sync_info_from_active();
                 app.refresh_sessions();
@@ -380,7 +375,7 @@ fn cmd_drop(app: &mut App, rest: &str) {
     let tab_index = app.active_tab;
     // Release the session lock and peering lease before deleting the session
     // directory; Session::remove also clears the deleted session's member entry.
-    drop(app.tabs[tab_index].active.take());
+    drop(app.tabs[tab_index].controller.take_handle());
     if let Err(error) = session::remove(&app.home, &old_id) {
         app.notice(format!("drop failed: {error}"));
         if let Ok(session) = session::open(&app.home, &old_id)
@@ -433,39 +428,21 @@ fn cmd_run(app: &mut App, rest: &str) {
         app.notice("Usage: /run <tool> <code>");
         return;
     }
-    if !app
-        .active
-        .as_ref()
-        .is_some_and(|handle| cell::supports_tool(handle, tool))
-    {
+    if !app.controller.supports_tool(tool) {
         app.notice(format!("Unknown code mode {tool}"));
         return;
     }
-    let Some(mut handle) = app.active.take() else {
-        return;
-    };
     let tool = tool.to_string();
     let code = code.to_string();
     let call_id = format!("user-{}", app.tick);
-    let cancel = CancelToken::new();
-    let cancel_thread = cancel.clone();
     let tx = app.tx.clone();
-    let tool_thread = tool.clone();
-    let code_thread = code.clone();
-    let call_id_thread = call_id.clone();
-    let join = std::thread::spawn(move || {
-        let cell = cell::execute_user_cell(
-            &mut handle,
-            &tool_thread,
-            &code_thread,
-            &call_id_thread,
-            &cancel_thread,
-        );
-        let _ = tx.send(TuiMessage::UserCell {
-            handle: Box::new(handle),
-            cell: Box::new(cell),
-        });
-    });
+    if let Err(error) =
+        app.controller
+            .start_user_cell(tool.clone(), code.clone(), call_id.clone(), tx)
+    {
+        app.notice(error);
+        return;
+    }
     app.items.push(Item::Cell(
         crate::tui::state::adapter::running_user_cell_view(call_id, tool.clone(), code),
     ));
@@ -474,13 +451,6 @@ fn cmd_run(app: &mut App, rest: &str) {
     app.notice(format!(
         "user cell {tool} running… (Esc twice / Ctrl+C to cancel)"
     ));
-    app.running = Some(RunningState {
-        cancel,
-        steer: None,
-        queue: None,
-        started: Instant::now(),
-        _join: join,
-    });
 }
 
 fn cmd_stats(app: &mut App, rest: &str) {
@@ -531,12 +501,12 @@ fn cmd_swarm(app: &mut App, rest: &str) {
         return;
     }
     let text = swarm_task_prompt(task);
-    if app.running.is_some() {
+    if app.controller.is_running() {
         super::enqueue_followup(app, text, Vec::new());
         app.notice("queued swarm task for the next tool call (Ctrl+Enter steers now)");
         return;
     }
-    if app.active.is_none() {
+    if !app.controller.has_handle() {
         app.notice("No active session");
         return;
     }
@@ -594,6 +564,9 @@ fn help_sections() -> Vec<(&'static str, String)> {
 #[cfg(test)]
 mod tests {
     use super::{handle_command, parse_window_size, suggest_command};
+    use crate::core::cancel::CancelToken;
+    use crate::tui::state::{RunningState, TuiMessage};
+    use std::time::Instant;
 
     #[test]
     fn window_sizes_support_plain_k_and_m_suffixes() {
@@ -663,7 +636,7 @@ mod tests {
         assert_ne!(info.session_id, old_id);
         assert!(info.dir.is_dir());
         assert!(app.items.is_empty());
-        assert!(app.active.is_some());
+        assert!(app.controller.has_handle());
         assert!(!app.sessions.iter().any(|meta| meta.id == old_id));
     }
     #[test]
@@ -893,19 +866,28 @@ mod tests {
             text: "hello".to_string(),
             timestamp_ms: 0,
         };
-        app.peer_inbox.messages.push(message("m1"));
+        app.controller
+            .peer_inbox_mut_for_test()
+            .messages
+            .push(message("m1"));
         assert!(app.next_peer_wake().is_some());
         assert!(app.next_peer_wake().is_none());
 
         let dir = app.info.as_ref().unwrap().dir.clone();
         crate::peering::mark_messages_read(&dir, &["m1".to_string()]).unwrap();
-        app.peer_inbox.wake_seen.clear();
+        app.controller.peer_inbox_mut_for_test().wake_seen.clear();
         assert!(app.next_peer_wake().is_none());
 
-        app.peer_inbox.messages.push(message("m2"));
+        app.controller
+            .peer_inbox_mut_for_test()
+            .messages
+            .push(message("m2"));
         assert!(app.next_peer_wake().is_some());
         app.config.workers.auto_wake_max_turns = 0;
-        app.peer_inbox.messages.push(message("m3"));
+        app.controller
+            .peer_inbox_mut_for_test()
+            .messages
+            .push(message("m3"));
         assert!(app.next_peer_wake().is_none());
     }
     #[test]
@@ -1000,26 +982,33 @@ mod tests {
             timestamp_ms: 0,
         };
         app.config.workers.auto_wake_max_turns = 1;
-        app.peer_inbox.messages.push(message("m1"));
+        app.controller
+            .peer_inbox_mut_for_test()
+            .messages
+            .push(message("m1"));
         let first = app.next_peer_wake().expect("first wake");
         assert_eq!(first.id, "m1");
-        app.peer_inbox.messages.push(message("m2"));
+        app.controller
+            .peer_inbox_mut_for_test()
+            .messages
+            .push(message("m2"));
         assert!(app.next_peer_wake().is_none(), "budget exhausted");
-        assert!(!app.peer_inbox.wake_seen.contains("m2"));
-        app.peer_inbox.reset_wake_budget(); // user message resets the budget
+        assert!(!app.controller.peer_inbox().wake_seen.contains("m2"));
+        app.controller.reset_wake_budget(); // user message resets the budget
         let second = app.next_peer_wake().expect("after reset");
         assert_eq!(second.id, "m2");
         app.config.workers.auto_wake_max_turns = 0;
-        app.peer_inbox.messages.push(message("m3"));
+        app.controller
+            .peer_inbox_mut_for_test()
+            .messages
+            .push(message("m3"));
         assert!(app.next_peer_wake().is_none(), "zero disables auto wake");
     }
     #[test]
     fn interactive_slash_commands_apply_immediately_during_turn() {
-        use crate::core::cancel::CancelToken;
         use crate::host::{Config, Home};
         use crate::tui::state::{App, RunningState};
         use std::sync::mpsc::channel;
-        use std::time::Instant;
 
         let temp = tempfile::tempdir().unwrap();
         let home = Home::at(temp.path());
@@ -1031,7 +1020,7 @@ mod tests {
             tx,
             temp.path().to_path_buf(),
         );
-        app.running = Some(RunningState {
+        app.controller.set_running_for_test(RunningState {
             cancel: CancelToken::new(),
             steer: None,
             queue: None,
@@ -1040,9 +1029,15 @@ mod tests {
         });
         handle_command(&mut app, "/window 200k");
         assert_eq!(app.context_window, Some(200_000));
-        assert_eq!(app.pending_settings.window, Some(Some(200_000)));
+        assert_eq!(
+            app.controller.pending_settings().window,
+            Some(Some(200_000))
+        );
         handle_command(&mut app, "/effort high");
-        assert_eq!(app.pending_settings.effort, Some(Some("high".to_string())));
+        assert_eq!(
+            app.controller.pending_settings().effort,
+            Some(Some("high".to_string()))
+        );
         assert_eq!(app.current_effort().as_deref(), Some("high"));
         handle_command(&mut app, "/swarm 做一件事");
         assert_eq!(app.followups.len(), 1);
@@ -1125,13 +1120,11 @@ mod tests {
     }
     #[test]
     fn sessions_and_resume_switch_open_tabs_while_a_turn_is_running() {
-        use crate::core::cancel::CancelToken;
         use crate::core::code_mode::CodeModeRuntime;
         use crate::host::{Config, Home, Session};
         use crate::tui::state::{App, Handle, PickerKind, RunningState};
         use std::collections::BTreeMap;
         use std::sync::mpsc::channel;
-        use std::time::Instant;
 
         let temp = tempfile::tempdir().unwrap();
         let home = Home::at(temp.path().join("home"));
@@ -1158,7 +1151,7 @@ mod tests {
         let first_id = app.info.as_ref().unwrap().session_id.clone();
         // Simulate a running turn in the current tab.
         let cancel = CancelToken::new();
-        app.running = Some(RunningState {
+        app.controller.set_running_for_test(RunningState {
             cancel: cancel.clone(),
             steer: None,
             queue: None,
@@ -1187,7 +1180,10 @@ mod tests {
             !cancel.is_cancelled(),
             "switching tabs must not cancel the running turn"
         );
-        assert!(app.tabs[0].running.is_some(), "the turn stays in its tab");
+        assert!(
+            app.tabs[0].controller.is_running(),
+            "the turn stays in its tab"
+        );
         assert_eq!(app.tabs[0].info.as_ref().unwrap().session_id, first_id);
     }
 }

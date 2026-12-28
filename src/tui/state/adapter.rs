@@ -69,7 +69,7 @@ pub(super) fn annotate_session_items(
         let Some(info) = tab.info.as_ref() else {
             continue;
         };
-        let status = if tab.running.is_some() {
+        let status = if tab.controller.is_running() {
             "● running"
         } else if tab.attention {
             "✓ new"

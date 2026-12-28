@@ -1215,10 +1215,10 @@ pub(super) fn draw_thinking_line(frame: &mut Frame, area: Rect, app: &mut App) {
     if area.height == 0 || area.width == 0 {
         return;
     }
-    let Some(running) = &app.running else {
+    let Some(started) = app.controller.turn_started() else {
         return;
     };
-    let secs = running.started.elapsed().as_secs();
+    let secs = started.elapsed().as_secs();
     let tokens = app.live_output_tokens();
     let token_rate = app.token_rate.tokens_per_sec(Instant::now());
     let verb = running_verb(app, secs);

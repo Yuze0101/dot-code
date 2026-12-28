@@ -108,7 +108,7 @@ fn toast_parts(job: &JobView, command_width: usize) -> Vec<(String, Style)> {
 pub(super) fn strip_lines(app: &App, width: u16, max_lines: usize) -> Vec<StripLine> {
     let width = width as usize;
     let max_lines = max_lines.max(1);
-    let running = &app.jobs_running;
+    let running = app.controller.jobs_running();
     let toast = app
         .jobs_toasts
         .iter()

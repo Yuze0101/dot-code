@@ -264,7 +264,7 @@ pub fn draw(frame: &mut Frame, app: &mut App) {
     let composer_height = composer_height_for(app, area.width, area.height);
     let jobs_max = max_strip_lines(area.height);
     let jobs_lines = strip_lines(app, area.width, jobs_max);
-    let thinking_height = u16::from(app.running.is_some());
+    let thinking_height = u16::from(app.controller.is_running());
     let attachments_height = composer_images_height(app, area.width);
     // Always keep one blank row between the transcript and the status bands
     // (the thinking row gets its distance from the chat body here too).
@@ -1051,13 +1051,14 @@ mod tests {
     fn compact_running_turn_keeps_the_thinking_band() {
         let mut app = test_app();
         app.status = "thinking".into();
-        app.running = Some(crate::tui::state::RunningState {
-            cancel: crate::core::cancel::CancelToken::new(),
-            steer: None,
-            queue: None,
-            started: std::time::Instant::now(),
-            _join: std::thread::spawn(|| {}),
-        });
+        app.controller
+            .set_running_for_test(crate::tui::state::RunningState {
+                cancel: crate::core::cancel::CancelToken::new(),
+                steer: None,
+                queue: None,
+                started: std::time::Instant::now(),
+                _join: std::thread::spawn(|| {}),
+            });
         let mut turn = TurnView::new(0, false);
         let mut running = sample_cell("c1", "eval", Vec::new());
         running.running = true;
@@ -2334,13 +2335,14 @@ mod tests {
         let mut app = test_app();
         app.status = "thinking".into();
         app.output_tokens = 900;
-        app.running = Some(crate::tui::state::RunningState {
-            cancel: crate::core::cancel::CancelToken::new(),
-            steer: None,
-            queue: None,
-            started: std::time::Instant::now(),
-            _join: std::thread::spawn(|| {}),
-        });
+        app.controller
+            .set_running_for_test(crate::tui::state::RunningState {
+                cancel: crate::core::cancel::CancelToken::new(),
+                steer: None,
+                queue: None,
+                started: std::time::Instant::now(),
+                _join: std::thread::spawn(|| {}),
+            });
         let rows = render_rows(&mut app, 90, 24);
         let overlay = rows
             .iter()
@@ -2380,13 +2382,14 @@ mod tests {
         let mut app = test_app();
         app.status = "thinking".into();
         app.output_tokens = 900;
-        app.running = Some(crate::tui::state::RunningState {
-            cancel: crate::core::cancel::CancelToken::new(),
-            steer: None,
-            queue: None,
-            started: std::time::Instant::now(),
-            _join: std::thread::spawn(|| {}),
-        });
+        app.controller
+            .set_running_for_test(crate::tui::state::RunningState {
+                cancel: crate::core::cancel::CancelToken::new(),
+                steer: None,
+                queue: None,
+                started: std::time::Instant::now(),
+                _join: std::thread::spawn(|| {}),
+            });
         let mut turn = TurnView::new(0, false);
         turn.pending_text = "first line\nwatching PR 73 CI".into();
         turn.recompute_stats();
@@ -2460,13 +2463,14 @@ mod tests {
     fn steered_prefix_renders_worked_user_and_new_working_block() {
         let mut app = test_app();
         app.status = "thinking".into();
-        app.running = Some(crate::tui::state::RunningState {
-            cancel: crate::core::cancel::CancelToken::new(),
-            steer: None,
-            queue: None,
-            started: std::time::Instant::now(),
-            _join: std::thread::spawn(|| {}),
-        });
+        app.controller
+            .set_running_for_test(crate::tui::state::RunningState {
+                cancel: crate::core::cancel::CancelToken::new(),
+                steer: None,
+                queue: None,
+                started: std::time::Instant::now(),
+                _join: std::thread::spawn(|| {}),
+            });
         let mut old = TurnView::new(0, false);
         old.running = false;
         old.show_worked_header = true;
@@ -2503,13 +2507,14 @@ mod tests {
         let mut app = test_app();
         app.status = "thinking".into();
         app.output_tokens = 900;
-        app.running = Some(crate::tui::state::RunningState {
-            cancel: crate::core::cancel::CancelToken::new(),
-            steer: None,
-            queue: None,
-            started: std::time::Instant::now(),
-            _join: std::thread::spawn(|| {}),
-        });
+        app.controller
+            .set_running_for_test(crate::tui::state::RunningState {
+                cancel: crate::core::cancel::CancelToken::new(),
+                steer: None,
+                queue: None,
+                started: std::time::Instant::now(),
+                _join: std::thread::spawn(|| {}),
+            });
         let mut turn = TurnView::new(0, false);
         turn.work.push(WorkItem::Reasoning {
             text: "older thought\nlatest hidden thought   with spaces".into(),
@@ -2634,13 +2639,14 @@ mod tests {
             std::path::PathBuf::from("/tmp"),
         );
         app.status = "thinking".into();
-        app.running = Some(crate::tui::state::RunningState {
-            cancel: crate::core::cancel::CancelToken::new(),
-            steer: None,
-            queue: None,
-            started: std::time::Instant::now(),
-            _join: std::thread::spawn(|| {}),
-        });
+        app.controller
+            .set_running_for_test(crate::tui::state::RunningState {
+                cancel: crate::core::cancel::CancelToken::new(),
+                steer: None,
+                queue: None,
+                started: std::time::Instant::now(),
+                _join: std::thread::spawn(|| {}),
+            });
         let backend = TestBackend::new(90, 24);
         let mut terminal = Terminal::new(backend).unwrap();
         terminal.draw(|frame| draw(frame, &mut app)).unwrap();
@@ -2692,14 +2698,15 @@ mod tests {
 
         let mut app = test_app();
         app.status = "thinking".into();
-        app.running = Some(crate::tui::state::RunningState {
-            cancel: crate::core::cancel::CancelToken::new(),
-            steer: None,
-            queue: None,
-            started: std::time::Instant::now(),
-            _join: std::thread::spawn(|| {}),
-        });
-        app.jobs_running = vec![JobView {
+        app.controller
+            .set_running_for_test(crate::tui::state::RunningState {
+                cancel: crate::core::cancel::CancelToken::new(),
+                steer: None,
+                queue: None,
+                started: std::time::Instant::now(),
+                _join: std::thread::spawn(|| {}),
+            });
+        app.controller.set_jobs_running_for_test(vec![JobView {
             id: 4,
             command: "sleep 30".into(),
             state: "running",
@@ -2709,7 +2716,7 @@ mod tests {
             elapsed_s: 12,
             finished_at_ms: None,
             output_path: std::path::PathBuf::from("/tmp/j0004.out"),
-        }];
+        }]);
         let rows = render_rows(&mut app, 100, 30);
         let row_of = |needle: &str| {
             rows.iter()
@@ -2924,7 +2931,8 @@ mod tests {
             output_path: std::path::PathBuf::from(format!("/tmp/j{id:04}.out")),
         };
         let mut app = test_app();
-        app.jobs_running = vec![view(4, 32), view(5, 12)];
+        app.controller
+            .set_jobs_running_for_test(vec![view(4, 32), view(5, 12)]);
         let rows = render_rows(&mut app, 100, 30);
         let screen = rows
             .iter()
@@ -2969,7 +2977,8 @@ mod tests {
         };
         // Narrow: one compact summary row.
         let mut app = test_app();
-        app.jobs_running = vec![running(1, 3), running(2, 4), running(3, 5)];
+        app.controller
+            .set_jobs_running_for_test(vec![running(1, 3), running(2, 4), running(3, 5)]);
         let rows = render_rows(&mut app, 60, 30);
         let screen = rows
             .iter()
@@ -2984,7 +2993,8 @@ mod tests {
 
         // Short terminal: max one strip row, first job inline.
         let mut app = test_app();
-        app.jobs_running = vec![running(1, 3), running(2, 4)];
+        app.controller
+            .set_jobs_running_for_test(vec![running(1, 3), running(2, 4)]);
         let rows = render_rows(&mut app, 100, 14);
         let screen = rows
             .iter()

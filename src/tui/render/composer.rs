@@ -452,7 +452,7 @@ pub(super) fn draw_composer(frame: &mut Frame, area: Rect, app: &mut App) {
             .saturating_sub(visible_rows - 1)
             .min(layout.len() - visible_rows)
     };
-    let placeholder = if app.running.is_some() {
+    let placeholder = if app.controller.is_running() {
         if !app.followups.is_empty() {
             "queued · Alt+Enter steer now · Esc Esc / Ctrl+C interrupt"
         } else {
@@ -661,7 +661,7 @@ pub(super) fn draw_info_line(frame: &mut Frame, area: Rect, app: &mut App) {
             parts.push((label_parts.join(" "), heading_style()));
         }
     }
-    if !app.peer_alerts.is_empty() {
+    if !app.controller.peer_alerts().is_empty() {
         parts.push((" · ".to_string(), dim));
         parts.push((
             "! conflict".to_string(),
@@ -765,7 +765,7 @@ pub(super) fn draw_hints_line(frame: &mut Frame, area: Rect, app: &App) {
         parts.push(("· ".to_string(), dim));
         parts.push((notice.replace('\n', " ⏎ "), accent_style()));
     } else {
-        let hints = if app.running.is_some() {
+        let hints = if app.controller.is_running() {
             "Enter queue · Ctrl+Enter steer now · Esc Esc / Ctrl+C cancel · / commands"
         } else if width >= 110 {
             "Enter send · ↑ history · Ctrl+J newline · / commands · Ctrl+V image · Ctrl+O expand · Ctrl+F find · Ctrl+Q quit"

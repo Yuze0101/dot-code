@@ -347,7 +347,7 @@ fn event_loop(
                     continue;
                 }
                 let tab = &mut app.tabs[index];
-                if tab.running.is_some() || tab.info.is_none() {
+                if tab.controller.is_running() || tab.info.is_none() {
                     continue;
                 }
                 if tab.last_wake_check.elapsed() <= Duration::from_millis(250) {
@@ -391,7 +391,7 @@ fn event_loop(
             }
             let welcome_animating = app.items.is_empty();
             if !pending_stream.is_empty()
-                || app.running.is_some()
+                || app.controller.is_running()
                 || notice_expired
                 || welcome_animating
             {
@@ -399,7 +399,7 @@ fn event_loop(
                 terminal.draw(|frame| render::draw(frame, app))?;
             }
         }
-        let animating = app.running.is_some();
+        let animating = app.controller.is_running();
         let poll_ms = if animating { 16 } else { 50 };
         if event::poll(Duration::from_millis(poll_ms))? {
             match event::read()? {
@@ -485,7 +485,11 @@ fn handle_message(app: &mut App, message: TuiMessage) {
             let home = app.home.clone();
             let (pending_steers, rewound) = {
                 let tab = &mut app.tabs[index];
-                let running = tab.running.take();
+                let running = tab.controller.take_turn();
+                let fallback_ms = running
+                    .as_ref()
+                    .map(|running| running.started.elapsed().as_millis() as u64)
+                    .unwrap_or(0);
                 let pending_steers = running
                     .and_then(|running| running.steer)
                     .map(|steer| steer.drain())
@@ -505,7 +509,7 @@ fn handle_message(app: &mut App, message: TuiMessage) {
                     tab.turn_submission = None;
                 }
                 tab.token_rate.end_request();
-                tab.finish_active_turn(status);
+                tab.finish_active_turn_with_fallback(status, fallback_ms);
                 (pending_steers, rewound)
             };
             if let Err(error) = app.install_session_into(index, *handle, false) {
@@ -581,7 +585,7 @@ fn handle_message(app: &mut App, message: TuiMessage) {
             let cell = crate::tui::state::adapter::cell_view_from_user_cell(*cell);
             {
                 let tab = &mut app.tabs[index];
-                tab.running = None;
+                let _ = tab.controller.take_turn();
                 tab.status = "idle".to_string();
                 let tool = cell.tool.clone();
                 let status = cell.status;
@@ -622,7 +626,7 @@ fn start_turn(app: &mut App, text: String, images: Vec<ComposerImage>) {
 }
 
 fn start_turn_for_tab(app: &mut App, index: usize, text: String, images: Vec<ComposerImage>) {
-    app.tabs[index].peer_inbox.reset_wake_budget();
+    app.tabs[index].controller.reset_wake_budget();
     start_turn_prepared_for_tab(app, index, text, images, Vec::new());
 }
 
@@ -663,10 +667,10 @@ fn start_turn_with_item_for_tab(
     let config = app.config.clone();
     let tx = app.tx.clone();
     let tab = &mut app.tabs[index];
-    let Some(handle) = tab.active.take() else {
+    if !tab.controller.has_handle() {
         tab.notice("No active session");
         return;
-    };
+    }
     let queued: Vec<SteerMessage> = tab
         .followups
         .iter()
@@ -687,17 +691,12 @@ fn start_turn_with_item_for_tab(
     tab.ticket = 0;
     tab.esc_cancel_at = None;
     tab.begin_turn_usage();
-    let task = crate::runtime::spawn_turn(
-        handle,
-        home,
-        config,
-        text,
-        run_images,
-        pending_steers,
-        queued,
-        tx,
-    );
-    tab.running = Some(task);
+    if let Err(error) =
+        tab.controller
+            .start_turn(&home, &config, text, run_images, pending_steers, queued, tx)
+    {
+        tab.notice(error);
+    }
 }
 
 fn click_action_at(app: &App, column: u16, row: u16) -> Option<ClickAction> {
@@ -905,15 +904,13 @@ fn handle_key(app: &mut App, key: KeyEvent) -> Result<()> {
     // A single Esc while a turn runs arms cancellation instead of cancelling
     // immediately (accidental presses are common); a second Esc within 2s or
     // Ctrl+C cancels right away.
-    if app.running.is_some() && !alt && matches!(key.code, KeyCode::Esc) {
+    if app.controller.is_running() && !alt && matches!(key.code, KeyCode::Esc) {
         app.pointer.range = None;
         if app
             .esc_cancel_at
             .is_some_and(|at| at.elapsed() < Duration::from_secs(2))
         {
-            if let Some(running) = &app.running {
-                running.cancel.cancel();
-            }
+            app.controller.cancel_turn();
             app.esc_cancel_at = None;
             app.notice("cancelling…");
         } else {
@@ -922,11 +919,9 @@ fn handle_key(app: &mut App, key: KeyEvent) -> Result<()> {
         }
         return Ok(());
     }
-    if app.running.is_some() && !alt && ctrl && matches!(key.code, KeyCode::Char('c')) {
+    if app.controller.is_running() && !alt && ctrl && matches!(key.code, KeyCode::Char('c')) {
         app.pointer.range = None;
-        if let Some(running) = &app.running {
-            running.cancel.cancel();
-        }
+        app.controller.cancel_turn();
         app.esc_cancel_at = None;
         app.notice("cancelling…");
         return Ok(());
@@ -943,8 +938,8 @@ fn handle_key(app: &mut App, key: KeyEvent) -> Result<()> {
             paste_clipboard(app);
         }
         KeyCode::Char('c') if ctrl => {
-            if let Some(running) = &app.running {
-                running.cancel.cancel();
+            if app.controller.is_running() {
+                app.controller.cancel_turn();
                 app.notice("cancelling turn…");
             } else if !app.composer.pieces.is_empty() || !app.composer.attachments.is_empty() {
                 app.clear_composer();
@@ -960,9 +955,7 @@ fn handle_key(app: &mut App, key: KeyEvent) -> Result<()> {
         }
         KeyCode::Char('q') if ctrl => {
             for tab in &app.tabs {
-                if let Some(running) = &tab.running {
-                    running.cancel.cancel();
-                }
+                tab.controller.cancel_turn();
             }
             app.should_quit = true;
         }
@@ -975,14 +968,7 @@ fn handle_key(app: &mut App, key: KeyEvent) -> Result<()> {
         KeyCode::Char(c) if ctrl => {
             let _ = c;
         }
-        KeyCode::Enter
-            if ctrl
-                && !alt
-                && app
-                    .running
-                    .as_ref()
-                    .is_some_and(|running| running.steer.is_some()) =>
-        {
+        KeyCode::Enter if ctrl && !alt && app.controller.can_steer() => {
             if !app.composer_text().trim().is_empty() || !app.composer.attachments.is_empty() {
                 steer_composer_now(app);
             } else if !app.followups.is_empty() {
@@ -994,10 +980,7 @@ fn handle_key(app: &mut App, key: KeyEvent) -> Result<()> {
         KeyCode::Enter
             if alt
                 && !ctrl
-                && app
-                    .running
-                    .as_ref()
-                    .is_some_and(|running| running.steer.is_some())
+                && app.controller.can_steer()
                 && (!app.composer_text().trim().is_empty()
                     || !app.composer.attachments.is_empty()
                     || !app.followups.is_empty()) =>
@@ -1015,10 +998,7 @@ fn handle_key(app: &mut App, key: KeyEvent) -> Result<()> {
             if app.composer_text().trim().is_empty()
                 && app.composer.attachments.is_empty()
                 && !app.followups.is_empty()
-                && app
-                    .running
-                    .as_ref()
-                    .is_some_and(|running| running.steer.is_some())
+                && app.controller.can_steer()
             {
                 send_queued_as_steer(app, 0);
             } else {
@@ -1392,7 +1372,7 @@ fn submit(app: &mut App) {
     if !text.is_empty() {
         app.record_history(&text);
     }
-    if app.running.is_some() {
+    if app.controller.is_running() {
         enqueue_followup(app, text, images);
         app.notice("queued follow-up for the next tool call (Ctrl+Enter steers now)");
     } else {
@@ -1407,25 +1387,13 @@ fn enqueue_followup(app: &mut App, text: String, images: Vec<ComposerImage>) {
         text,
         images,
     };
-    if let Some(queue) = app
-        .running
-        .as_ref()
-        .and_then(|running| running.queue.clone())
-    {
-        queue.push(message.to_steer_message());
-    }
+    app.controller.queue_message(message.to_steer_message());
     app.followups.push(message);
 }
 
 fn remove_followup_at(app: &mut App, index: usize) -> Option<QueuedMessage> {
     let removed = app.remove_followup(index)?;
-    if let Some(queue) = app
-        .running
-        .as_ref()
-        .and_then(|running| running.queue.clone())
-    {
-        queue.remove_id(removed.id);
-    }
+    app.controller.remove_queued_id(removed.id);
     Some(removed)
 }
 
@@ -1445,13 +1413,9 @@ fn edit_last_queued(app: &mut App) -> bool {
 }
 
 fn send_queued_as_steer(app: &mut App, index: usize) -> bool {
-    let Some(steer) = app
-        .running
-        .as_ref()
-        .and_then(|running| running.steer.clone())
-    else {
+    if !app.controller.can_steer() {
         return false;
-    };
+    }
     let Some(queued) = remove_followup_at(app, index) else {
         return false;
     };
@@ -1460,11 +1424,13 @@ fn send_queued_as_steer(app: &mut App, index: usize) -> bool {
         .into_iter()
         .map(|image| image.prepared)
         .collect();
-    steer.push(SteerMessage {
+    if !app.controller.push_steer(SteerMessage {
         id: None,
         text: queued.text,
         images: prepared,
-    });
+    }) {
+        return false;
+    }
     app.notice(format!(
         "queued message #{} sent now (steered into the running turn)",
         index + 1
@@ -1482,15 +1448,11 @@ fn steer_composer_now(app: &mut App) {
     if !text.is_empty() {
         app.record_history(&text);
     }
-    let Some(steer) = app
-        .running
-        .as_ref()
-        .and_then(|running| running.steer.clone())
-    else {
+    if !app.controller.can_steer() {
         return;
-    };
+    }
     let prepared: Vec<PreparedImage> = images.into_iter().map(|image| image.prepared).collect();
-    steer.push(SteerMessage {
+    app.controller.push_steer(SteerMessage {
         id: None,
         text,
         images: prepared,
@@ -1568,10 +1530,10 @@ fn paste_clipboard(app: &mut App) {
 }
 
 fn require_idle(app: &mut App) -> bool {
-    if app.running.is_some() {
+    if app.controller.is_running() {
         app.notice("Wait for the current turn to finish (Esc twice or Ctrl+C cancels)");
         false
-    } else if app.active.is_none() {
+    } else if !app.controller.has_handle() {
         app.notice("No active session");
         false
     } else {
@@ -1669,7 +1631,7 @@ mod tests {
                 PathBuf::from("/tmp"),
             );
             let cancel = CancelToken::new();
-            app.running = Some(RunningState {
+            app.controller.set_running_for_test(RunningState {
                 cancel: cancel.clone(),
                 steer: None,
                 queue: None,
@@ -1741,7 +1703,7 @@ mod tests {
             PathBuf::from("/tmp"),
         );
         let cancel = CancelToken::new();
-        app.running = Some(RunningState {
+        app.controller.set_running_for_test(RunningState {
             cancel: cancel.clone(),
             steer: None,
             queue: None,
@@ -1770,7 +1732,7 @@ mod tests {
 
         // An intervening key disarms the confirmation.
         let cancel = CancelToken::new();
-        app.running = Some(RunningState {
+        app.controller.set_running_for_test(RunningState {
             cancel: cancel.clone(),
             steer: None,
             queue: None,
@@ -1814,7 +1776,7 @@ mod tests {
         );
         let steer = SteerQueue::new();
         let queue = SteerQueue::new();
-        app.running = Some(RunningState {
+        app.controller.set_running_for_test(RunningState {
             cancel: CancelToken::new(),
             steer: Some(steer.clone()),
             queue: Some(queue.clone()),
@@ -1876,7 +1838,7 @@ mod tests {
         );
         let steer = SteerQueue::new();
         let queue = SteerQueue::new();
-        app.running = Some(RunningState {
+        app.controller.set_running_for_test(RunningState {
             cancel: CancelToken::new(),
             steer: Some(steer.clone()),
             queue: Some(queue.clone()),
@@ -1915,7 +1877,7 @@ mod tests {
         );
         let steer = SteerQueue::new();
         let queue = SteerQueue::new();
-        app.running = Some(RunningState {
+        app.controller.set_running_for_test(RunningState {
             cancel: CancelToken::new(),
             steer: Some(steer.clone()),
             queue: Some(queue.clone()),
@@ -1952,7 +1914,7 @@ mod tests {
         );
         let steer = SteerQueue::new();
         let queue = SteerQueue::new();
-        app.running = Some(RunningState {
+        app.controller.set_running_for_test(RunningState {
             cancel: CancelToken::new(),
             steer: Some(steer.clone()),
             queue: Some(queue.clone()),

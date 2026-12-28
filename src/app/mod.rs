@@ -6,6 +6,7 @@
 //! `crate::tui` or terminal libraries.
 pub mod cell;
 pub mod context;
+pub mod controller;
 pub mod history;
 pub mod jobs;
 pub mod models;
