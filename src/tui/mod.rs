@@ -415,13 +415,17 @@ fn event_loop(
     // Streaming deltas are coalesced and applied on the draw tick: re-rendering
     // the active turn on every token made wheel scrolling while thinking janky.
     let mut pending_stream: Vec<TuiMessage> = Vec::new();
+    // Remote streaming deltas are coalesced the same way: applying every token
+    // immediately re-renders the running turn (and re-wraps its thinking) far
+    // more often than the terminal needs.
+    let mut pending_remote_stream: Vec<EventEnvelope> = Vec::new();
     // Paint the welcome first so the capability query and its reply-drain window are not
     // visible as startup latency.
     terminal.draw(|frame| render::draw(frame, app))?;
     app.composer.image_picker = detect_image_picker();
     drain_terminal_replies();
     loop {
-        if drain_remote(app) {
+        if drain_remote(app, &mut pending_remote_stream) {
             dirty = true;
         }
         while let Ok(message) = rx.try_recv() {
@@ -516,11 +520,13 @@ fn event_loop(
             }
             let welcome_animating = app.items.is_empty();
             if !pending_stream.is_empty()
+                || !pending_remote_stream.is_empty()
                 || app.controller.is_running()
                 || notice_expired
                 || welcome_animating
             {
                 flush_stream_deltas(app, &mut pending_stream);
+                flush_remote_stream_deltas(app, &mut pending_remote_stream);
                 terminal.draw(|frame| render::draw(frame, app))?;
             }
         }
@@ -592,7 +598,24 @@ fn rewind_cancelled_submission(tab: &mut crate::tui::state::SessionTab) -> bool 
 }
 
 /// Drain messages from the daemon event thread and apply them to the tabs.
-fn drain_remote(app: &mut App) -> bool {
+/// Apply buffered remote stream deltas to their tabs (called on the draw tick).
+fn flush_remote_stream_deltas(app: &mut App, pending: &mut Vec<EventEnvelope>) {
+    for envelope in pending.drain(..) {
+        handle_remote_event(app, envelope);
+    }
+}
+
+fn is_remote_stream_delta(envelope: &EventEnvelope) -> bool {
+    matches!(
+        &envelope.event,
+        SessionEvent::Agent {
+            event: crate::core::agent::AgentEvent::TextDelta { .. }
+                | crate::core::agent::AgentEvent::ReasoningDelta { .. },
+        }
+    )
+}
+
+fn drain_remote(app: &mut App, pending_stream: &mut Vec<EventEnvelope>) -> bool {
     let mut messages = Vec::new();
     let mut closed = None;
     if let Some(remote) = app.remote.as_ref() {
@@ -614,6 +637,7 @@ fn drain_remote(app: &mut App) -> bool {
     for message in messages {
         match message {
             remote::RemoteMessage::Attached { attach } => {
+                flush_remote_stream_deltas(app, pending_stream);
                 let Some(index) = app.tab_index_by_session(&attach.session_id) else {
                     continue;
                 };
@@ -628,14 +652,22 @@ fn drain_remote(app: &mut App) -> bool {
                 changed = true;
             }
             remote::RemoteMessage::Event(envelope) => {
-                handle_remote_event(app, envelope);
-                changed = true;
+                if is_remote_stream_delta(&envelope) {
+                    // Coalesce: the tick draws anyway while a turn is running.
+                    pending_stream.push(envelope);
+                } else {
+                    flush_remote_stream_deltas(app, pending_stream);
+                    handle_remote_event(app, envelope);
+                    changed = true;
+                }
             }
             remote::RemoteMessage::Error { message } => {
+                flush_remote_stream_deltas(app, pending_stream);
                 app.notice(format!("session daemon: {message}"));
                 changed = true;
             }
             remote::RemoteMessage::Closed { error } => {
+                flush_remote_stream_deltas(app, pending_stream);
                 app.notice(format!("session daemon disconnected: {error}"));
                 changed = true;
             }

@@ -119,6 +119,108 @@ pub(super) fn indent_lines(lines: &mut [Line<'static>], spaces: usize) {
     }
 }
 
+/// True when `text` can use the fixed-column ASCII wrap fast path.
+fn ascii_plain(text: &str) -> bool {
+    text.bytes()
+        .all(|byte| byte < 0x80 && byte != b'\t' && byte != b'\r')
+}
+
+/// Count non-blank wrapped lines and collect the last `keep` of them without
+/// allocating every wrapped line. Streaming reasoning is re-rendered on each
+/// frame, and only its tail is ever displayed while collapsed.
+fn wrap_tail_and_count(text: &str, width: usize, keep: usize) -> (usize, Vec<String>) {
+    let width = width.max(1);
+    let mut total = 0usize;
+    let mut rev_tail: Vec<String> = Vec::new();
+    for raw in text.split('\n').rev() {
+        if raw.is_empty() {
+            continue;
+        }
+        if ascii_plain(raw) {
+            // Fixed-column chunks; count non-blank ones and retain only the
+            // last `keep` lines overall.
+            let mut kept: Vec<&[u8]> = Vec::new();
+            for chunk in raw.as_bytes().chunks(width) {
+                if chunk.iter().all(|byte| *byte == b' ') {
+                    continue;
+                }
+                total += 1;
+                if rev_tail.len() + kept.len() < keep {
+                    kept.push(chunk);
+                }
+            }
+            for chunk in kept.into_iter().rev() {
+                if rev_tail.len() >= keep {
+                    break;
+                }
+                rev_tail.push(String::from_utf8_lossy(chunk).into_owned());
+            }
+            continue;
+        }
+        let wrapped: Vec<String> = wrap_text(raw, width)
+            .into_iter()
+            .filter(|line| !line.trim().is_empty())
+            .collect();
+        total += wrapped.len();
+        for line in wrapped.into_iter().rev() {
+            if rev_tail.len() >= keep {
+                break;
+            }
+            rev_tail.push(line);
+        }
+    }
+    rev_tail.reverse();
+    (total, rev_tail)
+}
+
+/// Collect only the last `keep` non-blank wrapped lines of `text`, scanning
+/// from the end and stopping as soon as they are found. Used by the compact
+/// running preview, which needs no total line count and must stay cheap while
+/// streamed thinking grows.
+fn wrap_tail_only(text: &str, width: usize, keep: usize) -> Vec<String> {
+    let width = width.max(1);
+    let mut rev_tail: Vec<String> = Vec::new();
+    for raw in text.split('\n').rev() {
+        if rev_tail.len() >= keep {
+            break;
+        }
+        if raw.is_empty() {
+            continue;
+        }
+        if ascii_plain(raw) {
+            let mut kept: Vec<&[u8]> = Vec::new();
+            for chunk in raw.as_bytes().rchunks(width) {
+                if chunk.iter().all(|byte| *byte == b' ') {
+                    continue;
+                }
+                kept.push(chunk);
+                if rev_tail.len() + kept.len() >= keep {
+                    break;
+                }
+            }
+            for chunk in kept.into_iter() {
+                if rev_tail.len() >= keep {
+                    break;
+                }
+                rev_tail.push(String::from_utf8_lossy(chunk).into_owned());
+            }
+            continue;
+        }
+        let wrapped: Vec<String> = wrap_text(raw, width)
+            .into_iter()
+            .filter(|line| !line.trim().is_empty())
+            .collect();
+        for line in wrapped.into_iter().rev() {
+            if rev_tail.len() >= keep {
+                break;
+            }
+            rev_tail.push(line);
+        }
+    }
+    rev_tail.reverse();
+    rev_tail
+}
+
 /// Render thinking text. Collapsed shows at most two wrapped display lines
 /// followed by a "+N lines" row; expanded adds a collapse row. Returns the
 /// inclusive local line range of the block so any line toggles it on click.
@@ -130,12 +232,13 @@ pub(super) fn render_reasoning(
 ) -> Option<(usize, usize)> {
     let block_start = lines.len();
     let style = thinking_style();
-    let wrapped: Vec<String> = wrap_text(text.trim(), width.saturating_sub(2).max(8))
-        .into_iter()
-        .filter(|line| !line.trim().is_empty())
-        .collect();
-    let total = wrapped.len();
+    let inner = width.saturating_sub(2).max(8);
     if expanded {
+        let wrapped: Vec<String> = wrap_text(text.trim(), inner)
+            .into_iter()
+            .filter(|line| !line.trim().is_empty())
+            .collect();
+        let total = wrapped.len();
         for (index, line) in wrapped.iter().enumerate() {
             let prefix = if index == 0 { "∴ " } else { "  " };
             lines.push(Line::from(vec![
@@ -152,6 +255,7 @@ pub(super) fn render_reasoning(
         }
         return None;
     }
+    let (total, wrapped) = wrap_tail_and_count(text.trim(), inner, 2);
     if total <= 2 {
         for (index, line) in wrapped.iter().enumerate() {
             let prefix = if index == 0 { "∴ " } else { "  " };
@@ -162,12 +266,11 @@ pub(super) fn render_reasoning(
         }
         return None;
     }
-    let start = total - 2;
-    for offset in 0..2 {
+    for (offset, line) in wrapped.iter().enumerate() {
         let prefix = if offset == 0 { "∴ " } else { "  " };
         lines.push(Line::from(vec![
             Span::styled(prefix.to_string(), style),
-            Span::styled(wrapped[start + offset].clone(), style),
+            Span::styled(line.clone(), style),
         ]));
     }
     let hidden = total - 2;
@@ -649,21 +752,29 @@ fn latest_instruction_cell(turn: &TurnView) -> Option<&CellView> {
 }
 
 fn turn_edit_stats(turn: &TurnView) -> (usize, usize, usize) {
-    let mut paths = std::collections::BTreeSet::new();
-    let mut edits = Vec::new();
+    // Borrowed, allocation-free equivalent of merging edits: merged totals
+    // sum per-edit added/removed, and merged paths are the unique edit/editing
+    // paths. Avoids cloning every diff on each streaming frame.
+    let mut paths: std::collections::HashSet<&str> = std::collections::HashSet::new();
+    let mut added = 0usize;
+    let mut removed = 0usize;
     for work in &turn.work {
         if let WorkItem::Activity(activity) = work {
             for cell in &activity.cells {
-                paths.extend(cell.editing.iter().cloned());
+                for path in &cell.editing {
+                    paths.insert(path.as_str());
+                }
                 for edit in &cell.edits {
-                    paths.insert(edit.path.clone());
-                    edits.push(edit.clone());
+                    paths.insert(edit.path.as_str());
+                    if edit.added == 0 && edit.removed == 0 && edit.diff.trim().is_empty() {
+                        continue;
+                    }
+                    added += edit.added;
+                    removed += edit.removed;
                 }
             }
         }
     }
-    let merged = merge_file_edits(edits.iter());
-    let (added, removed) = edit_totals(&merged);
     (paths.len(), added, removed)
 }
 
@@ -838,12 +949,8 @@ fn running_thinking_lines(turn: &TurnView, width: usize) -> Vec<Line<'static>> {
         return Vec::new();
     };
     let style = thinking_style();
-    let wrapped: Vec<String> = wrap_text(text.trim(), width.saturating_sub(2).max(8))
-        .into_iter()
-        .filter(|line| !line.trim().is_empty())
-        .collect();
-    let start = wrapped.len().saturating_sub(2);
-    wrapped[start..]
+    let wrapped = wrap_tail_only(text.trim(), width.saturating_sub(2).max(8), 2);
+    wrapped
         .iter()
         .enumerate()
         .map(|(index, line)| {
@@ -1448,19 +1555,26 @@ pub(super) fn draw_transcript(frame: &mut Frame, area: Rect, app: &mut App) {
             let stamp = app.items.stamp(index);
             let spinner_stale = item_has_running_work(item) && cache_spinner != spinner;
             let stamp_hit = !spinner_stale && old_stamps.get(index).copied() == Some(stamp);
-            let reused = if stamp_hit {
-                old_slots.get_mut(index).and_then(|slot| slot.take())
+            // Running items are re-rendered for every spinner phase and every
+            // streamed delta, so content hashing them (large reasoning/answer
+            // text) is wasted work: skip the hash and render directly.
+            let streaming = item_has_running_work(item);
+            let (reused, cached_key) = if stamp_hit {
+                (old_slots.get_mut(index).and_then(|slot| slot.take()), None)
+            } else if streaming {
+                (None, None)
             } else {
                 let key = item_key(item, spinner);
-                old_slots
+                let slot = old_slots
                     .get_mut(index)
                     .and_then(|slot| slot.take())
-                    .filter(|entry| entry.key == key)
+                    .filter(|entry| entry.key == key);
+                (slot, Some(key))
             };
             let entry = match reused {
                 Some(entry) => entry,
                 None => {
-                    let key = item_key(item, spinner);
+                    let key = cached_key.unwrap_or(0);
                     let mut lines = Vec::new();
                     let mut cell_headers = Vec::new();
                     let mut image_block = render_item_at(

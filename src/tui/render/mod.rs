@@ -123,13 +123,31 @@ fn wrap_text(text: &str, width: usize) -> Vec<String> {
             lines.push(String::new());
             continue;
         }
+        // Fast path: plain ASCII (no tabs/CR) wraps at fixed byte columns.
+        // Streaming reasoning re-wraps long text on every frame, so avoid the
+        // per-char unicode-width loop for the common case.
+        if raw
+            .bytes()
+            .all(|byte| byte < 0x80 && byte != b'\t' && byte != b'\r')
+        {
+            for chunk in raw.as_bytes().chunks(width) {
+                lines.push(std::str::from_utf8(chunk).unwrap_or_default().to_string());
+            }
+            continue;
+        }
         let mut current = String::new();
         let mut used = 0usize;
         for ch in raw.chars() {
             if ch == '\r' {
                 continue;
             }
-            let ch_width = ch.width().unwrap_or(0);
+            let ch_width = if ch == '\t' {
+                0
+            } else if ch.is_ascii() {
+                1
+            } else {
+                ch.width().unwrap_or(0)
+            };
             if used + ch_width > width && !current.is_empty() {
                 lines.push(std::mem::take(&mut current));
                 used = 0;
@@ -382,13 +400,18 @@ fn fill_screen_row(buffer: &Buffer, area: Rect, y: u16, row: &mut Vec<String>) {
     for cell in row.iter_mut() {
         cell.clear();
     }
+    let right = area.right();
     let mut x = area.left();
     let mut col = 0usize;
-    while x < area.right() && col < width {
+    while x < right && col < width {
         let symbol = buffer[(x, y)].symbol();
         row[col].push_str(symbol);
-        let cells = UnicodeWidthStr::width(symbol).max(1) as u16;
-        let step = cells.min(area.right().saturating_sub(x));
+        let cells = if symbol.len() == 1 && symbol.as_bytes()[0] < 0x80 {
+            1u16
+        } else {
+            UnicodeWidthStr::width(symbol).max(1) as u16
+        };
+        let step = cells.min(right.saturating_sub(x));
         x += step;
         col += step as usize;
     }
