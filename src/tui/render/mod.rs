@@ -280,6 +280,17 @@ fn format_size(bytes: usize) -> String {
     }
 }
 
+fn has_compact_running_turn(app: &App) -> bool {
+    app.items
+        .iter()
+        .rev()
+        .find_map(|item| match item {
+            Item::Turn(turn) if turn.running => Some(!turn.live_expanded),
+            _ => None,
+        })
+        .unwrap_or(false)
+}
+
 pub fn draw(frame: &mut Frame, app: &mut App) {
     let area = frame.area();
     app.view.click_regions.clear();
@@ -287,7 +298,9 @@ pub fn draw(frame: &mut Frame, app: &mut App) {
     let composer_height = composer_height_for(app, area.width, area.height);
     let jobs_max = max_strip_lines(area.height);
     let jobs_lines = strip_lines(app, area.width, jobs_max);
-    let thinking_height = u16::from(app.running.is_some());
+    // The compact live turn already carries the breathing light, so the
+    // separate thinking band only appears in the expanded detailed view.
+    let thinking_height = u16::from(app.running.is_some() && !has_compact_running_turn(app));
     // Always keep one blank row between the transcript and the status bands
     // (the thinking row gets its distance from the chat body here too).
     let gap_height = 1u16;
@@ -583,6 +596,7 @@ mod tests {
     fn reasoning_caps_at_two_wrapped_lines_with_clickable_more_row() {
         let long = format!("{} tail\nsecond line\nthird line", "word ".repeat(24));
         let mut turn = TurnView::new(0, false);
+        turn.live_expanded = true;
         turn.work.push(WorkItem::Reasoning {
             text: long.clone(),
             expanded: false,
@@ -622,6 +636,7 @@ mod tests {
         )));
 
         let mut turn = TurnView::new(0, false);
+        turn.live_expanded = true;
         turn.work.push(WorkItem::Reasoning {
             text: long,
             expanded: true,
@@ -756,6 +771,151 @@ mod tests {
     }
 
     #[test]
+    fn running_turn_defaults_to_six_line_compact_summary_without_thinking() {
+        let mut turn = TurnView::new(1_700_000_000_000, false);
+        turn.work.push(WorkItem::Reasoning {
+            text: "secret thought".into(),
+            expanded: false,
+        });
+        let mut running = sample_cell("c1", "eval", Vec::new());
+        running.running = true;
+        running.description = "run the test suite".into();
+        turn.work.push(WorkItem::Activity(ActivityView {
+            id: "c1".into(),
+            kind: ActivityKind::Commands,
+            cells: vec![running],
+            expanded: true,
+        }));
+
+        let mut lines = Vec::new();
+        let mut headers = Vec::new();
+        render_item_at(
+            &Item::Turn(turn.clone()),
+            Some(7),
+            72,
+            "⠋",
+            &mut lines,
+            &mut headers,
+        );
+        assert_eq!(lines.len(), 6, "header + five preview rows");
+        let text = lines.iter().map(line_text).collect::<Vec<_>>().join("\n");
+        assert!(text.contains("● run the test suite"), "{text}");
+        assert!(
+            !text.contains("secret thought"),
+            "thinking must not be in the compact preview: {text}"
+        );
+        assert_eq!(
+            headers,
+            (0..6)
+                .map(|local| (ClickAction::ToggleTurn(7), local))
+                .collect::<Vec<_>>()
+        );
+
+        let lamp_style = |spinner: &str| {
+            let mut rendered = Vec::new();
+            let mut ignored = Vec::new();
+            render_item_at(
+                &Item::Turn(turn.clone()),
+                None,
+                72,
+                spinner,
+                &mut rendered,
+                &mut ignored,
+            );
+            rendered[0]
+                .spans
+                .iter()
+                .find(|span| span.content.contains('●'))
+                .expect("lamp span")
+                .style
+        };
+        assert_ne!(
+            lamp_style("⠋"),
+            lamp_style("⠹"),
+            "breathing lamp color follows the spinner phase"
+        );
+
+        let mut expanded_turn = turn.clone();
+        expanded_turn.live_expanded = true;
+        let mut expanded = Vec::new();
+        let mut ignored = Vec::new();
+        render_item_at(
+            &Item::Turn(expanded_turn),
+            Some(7),
+            72,
+            "⠋",
+            &mut expanded,
+            &mut ignored,
+        );
+        let expanded_text = expanded
+            .iter()
+            .map(line_text)
+            .collect::<Vec<_>>()
+            .join("\n");
+        assert!(expanded_text.contains("secret thought"), "{expanded_text}");
+        assert!(expanded_text.contains("Ran 1 command"), "{expanded_text}");
+    }
+
+    #[test]
+    fn compact_running_turn_replaces_the_thinking_band() {
+        let mut app = test_app();
+        app.status = "thinking".into();
+        app.running = Some(crate::tui::state::RunningState {
+            cancel: crate::core::cancel::CancelToken::new(),
+            steer: None,
+            queue: None,
+            started: std::time::Instant::now(),
+            _join: std::thread::spawn(|| {}),
+        });
+        let mut turn = TurnView::new(1_700_000_000_000, false);
+        let mut running = sample_cell("c1", "eval", Vec::new());
+        running.running = true;
+        running.description = "build the parser".into();
+        turn.work.push(WorkItem::Activity(ActivityView {
+            id: "c1".into(),
+            kind: ActivityKind::Commands,
+            cells: vec![running],
+            expanded: true,
+        }));
+        turn.recompute_stats();
+        app.items.push(Item::Turn(turn));
+
+        let rows = render_rows(&mut app, 90, 24);
+        let screen = rows
+            .iter()
+            .map(|(row, _)| row.as_str())
+            .collect::<Vec<_>>()
+            .join("\n");
+        assert!(screen.contains("● build the parser"), "{screen}");
+        assert!(
+            !screen.contains("Thinking…"),
+            "compact live block owns the status light: {screen}"
+        );
+        assert!(
+            app.view
+                .click_regions
+                .iter()
+                .filter(|region| matches!(region.action, ClickAction::ToggleTurn(0)))
+                .count()
+                >= 6,
+            "the compact rows are clickable"
+        );
+
+        app.items.iter_mut().for_each(|item| {
+            if let Item::Turn(turn) = item {
+                turn.live_expanded = true;
+            }
+        });
+        let rows = render_rows(&mut app, 90, 24);
+        let screen = rows
+            .iter()
+            .map(|(row, _)| row.as_str())
+            .collect::<Vec<_>>()
+            .join("\n");
+        assert!(screen.contains("Thinking…"), "expanded view keeps the band: {screen}");
+    }
+
+    #[test]
     fn turn_header_collapses_and_expanded_activity_shows_background_diff() {
         let mut turn = TurnView::new(1_700_000_000_000, false);
         turn.work.push(WorkItem::Narration("plan the edit".into()));
@@ -785,7 +945,7 @@ mod tests {
         assert!(header.starts_with("  ▸ Worked"), "{header:?}");
         assert!(header.contains("Worked for 1.2s"), "{header}");
         assert!(header.contains("1 call"));
-        assert!(header.contains("1 file"));
+        assert!(header.contains("1 file changed"), "{header}");
         assert!(header.contains("+3"));
         assert!(header.contains("-1"));
         let plus = lines[0]
@@ -1445,6 +1605,7 @@ mod tests {
 
         let mut app = test_app();
         let mut turn = TurnView::new(0, false);
+        turn.live_expanded = true;
         turn.work.push(WorkItem::Reasoning {
             text: "one\ntwo\nthree\nfour\nfive".into(),
             expanded: false,
@@ -2217,6 +2378,7 @@ mod tests {
             std::path::PathBuf::from("/tmp"),
         );
         let mut turn = TurnView::new(0, false);
+        turn.live_expanded = true;
         turn.work.push(WorkItem::Reasoning {
             text: "one\ntwo\nthree\nfour\nfive".into(),
             expanded: false,

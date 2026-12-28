@@ -95,6 +95,11 @@ pub(super) fn hash_turn(turn: &TurnView, spinner: &str, hasher: &mut DefaultHash
     turn.lines_removed.hash(hasher);
     turn.running.hash(hasher);
     turn.collapsed.hash(hasher);
+    turn.live_expanded.hash(hasher);
+    if turn.running {
+        // The compact live view pulses with the shared spinner phase.
+        spinner.hash(hasher);
+    }
     turn.pending_text.hash(hasher);
     turn.final_text.hash(hasher);
     hash_work(&turn.work, spinner, hasher);

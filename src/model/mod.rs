@@ -190,6 +190,9 @@ pub struct TurnView {
     pub pending_text: String,
     pub final_text: String,
     pub collapsed: bool,
+    /// While running, the compact 6-line live view is the default; clicking it
+    /// flips this to show the detailed work items.
+    pub live_expanded: bool,
     pub running: bool,
 }
 
@@ -238,6 +241,7 @@ impl TurnView {
             pending_text: String::new(),
             final_text: String::new(),
             collapsed: false,
+            live_expanded: false,
             running: true,
         }
     }
@@ -307,6 +311,7 @@ impl TurnView {
         self.running = false;
         let failed = self.failures > 0 || status == "error";
         self.collapsed = !failed && status == "completed";
+        self.live_expanded = false;
     }
 }
 

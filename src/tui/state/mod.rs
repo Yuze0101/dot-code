@@ -2545,7 +2545,18 @@ last edit: {}",
 
     pub fn toggle_turn(&mut self, index: usize) {
         if let Some(Item::Turn(turn)) = self.items.get_mut(index) {
-            turn.collapsed = !turn.collapsed;
+            if turn.running {
+                turn.live_expanded = !turn.live_expanded;
+                if turn.live_expanded {
+                    for work in &mut turn.work {
+                        if let WorkItem::Activity(activity) = work {
+                            activity.expanded = true;
+                        }
+                    }
+                }
+            } else {
+                turn.collapsed = !turn.collapsed;
+            }
         }
     }
 
@@ -2862,6 +2873,7 @@ last edit: {}",
             Item::Cell(cell) => cell.expanded,
             Item::Turn(turn) => {
                 (!turn.running && !turn.collapsed)
+                    || (turn.running && turn.live_expanded)
                     || turn.work.iter().any(|work| match work {
                         WorkItem::Reasoning { .. } => false,
                         WorkItem::Activity(activity) => {
@@ -2878,7 +2890,9 @@ last edit: {}",
             match item {
                 Item::Cell(cell) => cell.expanded = target,
                 Item::Turn(turn) => {
-                    if !turn.running {
+                    if turn.running {
+                        turn.live_expanded = target;
+                    } else {
                         turn.collapsed = !target;
                     }
                     for work in &mut turn.work {
@@ -4272,6 +4286,37 @@ mod slash_tests {
                 .iter()
                 .any(|alert| alert == "edit conflict: src/tui/state/mod.rs")
         );
+    }
+
+    #[test]
+    fn running_turn_toggles_compact_live_view() {
+        let mut app = app();
+        app.apply_event(AgentEvent::TurnStarted { started_at_ms: 0 });
+        app.apply_event(AgentEvent::ToolStarted {
+            call_id: "c1".into(),
+            tool: "bash".into(),
+            action: "eval".into(),
+            description: "work".into(),
+            code: "echo hi".into(),
+            editing: Vec::new(),
+        });
+        let live_expanded = |app: &App| match app.items.last() {
+            Some(Item::Turn(turn)) => turn.live_expanded,
+            _ => panic!("expected turn"),
+        };
+        assert!(!live_expanded(&app), "compact live view is the default");
+        app.toggle_turn(0);
+        assert!(live_expanded(&app), "click expands into the detailed style");
+        app.toggle_turn(0);
+        assert!(!live_expanded(&app));
+        app.apply_event(AgentEvent::TurnFinished {
+            status: "completed".into(),
+        });
+        app.toggle_turn(0);
+        assert!(matches!(
+            app.items.last(),
+            Some(Item::Turn(turn)) if !turn.collapsed && !turn.live_expanded
+        ));
     }
 
     #[test]

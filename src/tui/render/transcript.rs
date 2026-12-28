@@ -606,6 +606,150 @@ pub(super) fn render_activity(
     }
 }
 
+const RUNNING_PREVIEW_LINES: usize = 5;
+
+/// Pulsing circular lamp for the compact live view. The shared spinner phase
+/// drives a smooth cyan breath so the block stays animated while work runs.
+fn breathing_lamp_style(spinner: &str) -> Style {
+    let index = SPINNER
+        .iter()
+        .position(|glyph| *glyph == spinner)
+        .unwrap_or(0);
+    let phase = index as f32 / SPINNER.len() as f32 * std::f32::consts::TAU;
+    let pulse = (phase.sin() + 1.0) / 2.0;
+    let blend = |low: f32, high: f32| {
+        (low + (high - low) * pulse)
+            .round()
+            .clamp(0.0, 255.0) as u8
+    };
+    let style = Style::default().fg(Color::Rgb(
+        blend(30.0, 120.0),
+        blend(110.0, 230.0),
+        blend(125.0, 245.0),
+    ));
+    if pulse >= 0.75 {
+        style.add_modifier(Modifier::BOLD)
+    } else {
+        style
+    }
+}
+
+fn cell_task_label(cell: &CellView) -> Option<String> {
+    let description = cell.description.trim();
+    if !description.is_empty() {
+        return Some(description.to_string());
+    }
+    let code = cell
+        .code
+        .lines()
+        .find(|line| !line.trim().is_empty())
+        .map(str::trim)
+        .unwrap_or("");
+    if !code.is_empty() {
+        return Some(code.to_string());
+    }
+    let action = cell.action.trim();
+    let tool = cell.tool.trim();
+    if action.is_empty() && tool.is_empty() {
+        None
+    } else if action.is_empty() {
+        Some(tool.to_string())
+    } else if tool.is_empty() {
+        Some(action.to_string())
+    } else {
+        Some(format!("{action} {tool}"))
+    }
+}
+
+fn running_task_description(turn: &TurnView) -> String {
+    for work in turn.work.iter().rev() {
+        if let WorkItem::Activity(activity) = work
+            && let Some(cell) = activity.cells.iter().rev().find(|cell| cell.running)
+            && let Some(label) = cell_task_label(cell)
+        {
+            return label;
+        }
+    }
+    if let Some(line) = turn
+        .pending_text
+        .lines()
+        .find(|line| !line.trim().is_empty())
+    {
+        return line.trim().to_string();
+    }
+    for work in turn.work.iter().rev() {
+        if let WorkItem::Activity(activity) = work
+            && let Some(cell) = activity.cells.last()
+            && let Some(label) = cell_task_label(cell)
+        {
+            return label;
+        }
+    }
+    "Thinking…".to_string()
+}
+
+/// Last five non-thinking lines of the live work trace, padded to five rows so
+/// the compact running block is always six lines tall.
+fn running_preview_lines(turn: &TurnView, width: usize, spinner: &str) -> Vec<Line<'static>> {
+    let mut raw = Vec::new();
+    let mut ignored_headers = Vec::new();
+    for work in &turn.work {
+        match work {
+            WorkItem::Reasoning { .. } | WorkItem::Steer { .. } => {}
+            WorkItem::Narration(text) => render_work_narration(&mut raw, text, width),
+            WorkItem::Activity(activity) => {
+                render_activity(&mut raw, activity, width, spinner, &mut ignored_headers);
+            }
+        }
+    }
+    if !turn.pending_text.trim().is_empty() {
+        if !raw.is_empty() {
+            raw.push(Line::from(""));
+        }
+        render_turn_final(&mut raw, turn.pending_text.trim_end(), width);
+    }
+    let mut content: Vec<Line<'static>> = raw
+        .into_iter()
+        .filter(|line| line.spans.iter().any(|span| !span.content.trim().is_empty()))
+        .collect();
+    if content.len() > RUNNING_PREVIEW_LINES {
+        content.drain(..content.len() - RUNNING_PREVIEW_LINES);
+    }
+    while content.len() < RUNNING_PREVIEW_LINES {
+        content.push(Line::from(""));
+    }
+    content
+}
+
+fn render_running_compact(
+    lines: &mut Vec<Line<'static>>,
+    item_index: Option<usize>,
+    turn: &TurnView,
+    width: usize,
+    spinner: &str,
+    cell_headers: &mut Vec<(ClickAction, usize)>,
+) {
+    let start = lines.len();
+    let description = running_task_description(turn);
+    let budget = width.saturating_sub(4).max(8);
+    lines.push(Line::from(fit_spans(
+        vec![
+            ("  ● ".to_string(), breathing_lamp_style(spinner)),
+            (
+                truncate_display(&description, budget),
+                Style::default().add_modifier(Modifier::BOLD),
+            ),
+        ],
+        width,
+    )));
+    lines.extend(running_preview_lines(turn, width, spinner));
+    if let Some(index) = item_index {
+        for local in 0..lines.len().saturating_sub(start) {
+            cell_headers.push((ClickAction::ToggleTurn(index), start + local));
+        }
+    }
+}
+
 pub(super) fn render_turn(
     lines: &mut Vec<Line<'static>>,
     item_index: Option<usize>,
@@ -614,6 +758,10 @@ pub(super) fn render_turn(
     spinner: &str,
     cell_headers: &mut Vec<(ClickAction, usize)>,
 ) {
+    if turn.running && !turn.live_expanded {
+        render_running_compact(lines, item_index, turn, width, spinner, cell_headers);
+        return;
+    }
     let header_shown = turn.calls > 0 && !turn.running;
     if header_shown {
         let dim = dim_style();
@@ -636,7 +784,10 @@ pub(super) fn render_turn(
         if !turn.files.is_empty() {
             let count = turn.files.len();
             parts.push((
-                format!(" · {count} file{} ", if count == 1 { "" } else { "s" }),
+                format!(
+                    " · {count} file{} changed ",
+                    if count == 1 { "" } else { "s" }
+                ),
                 dim,
             ));
             parts.push((format!("+{}", turn.lines_added), success_style()));

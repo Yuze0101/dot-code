@@ -113,10 +113,14 @@ sessions with live status (`tab N ● running / ✓ new / open`) and switches to
 TUI features: collapsible turns/activities/diffs, streaming Markdown, a composer slab,
 the `/` command palette, overlays (`/model` F2, `/effort` F3, `/tool` F4, `/context`,
 `/peers`, `/jobs`, `/stats`, `/sessions`, `/help`), mouse selection auto-copy,
-inline images and a Braille `dot code` welcome wordmark.
+inline images and a Braille `dot code` welcome wordmark. While a turn runs it defaults to a
+compact six-row live block (breathing circle + current task description, then five execution
+preview rows without thinking); click any of its rows to expand the detailed work trace. When
+finished it collapses to `▸ Worked for … · calls · N files changed +A -R` with the final answer below.
 
-Above the composer, a running turn shows a background-free thinking row (with a blank row
-between it and the chat body), and whenever managed jobs exist a background-free jobs strip sits
+In the expanded detailed view, a running turn shows a background-free thinking row above the
+composer (with a blank row between it and the chat body), and whenever managed jobs exist a
+background-free jobs strip sits
 between that row and the composer: `● j0004 · session · pnpm dev · 32s` rows (click to open
 `/jobs` preselected, `Delete` cancels running jobs there); finished jobs fade as short-lived
 toasts in the strip, and an idle session also gets a 4s footer notice. `/jobs` detail tails show
