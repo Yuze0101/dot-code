@@ -300,15 +300,29 @@ impl Provider for AnthropicProvider {
     }
 }
 
+/// Anthropic reports `input_tokens` as the **uncached** input only and lists
+/// cache reads and cache writes separately. `Usage::input_tokens` is the total
+/// prompt size (OpenAI semantics: cached tokens are a subset of the input), so
+/// fold both cache counters into the total and keep `cached_tokens` as the
+/// cache-read subset. Otherwise hit-rate and cost math treat the cached part
+/// as missing and can report >100% cache hits.
 fn merge_anthropic_usage(usage: &mut Usage, value: &Value) {
+    let read = value
+        .get("cache_read_input_tokens")
+        .and_then(Value::as_u64)
+        .unwrap_or(0);
+    let write = value
+        .get("cache_creation_input_tokens")
+        .and_then(Value::as_u64)
+        .unwrap_or(0);
     if let Some(input) = value.get("input_tokens").and_then(Value::as_u64) {
-        usage.input_tokens = input;
+        usage.input_tokens = input + read + write;
+    }
+    if value.get("cache_read_input_tokens").is_some() {
+        usage.cached_tokens = read;
     }
     if let Some(output) = value.get("output_tokens").and_then(Value::as_u64) {
         usage.output_tokens = output;
-    }
-    if let Some(cached) = value.get("cache_read_input_tokens").and_then(Value::as_u64) {
-        usage.cached_tokens = cached;
     }
 }
 
@@ -460,6 +474,28 @@ mod tests {
     use crate::core::context::{
         developer_message, function_call_output, user_message, user_message_with_images,
     };
+
+    #[test]
+    fn anthropic_usage_folds_cache_tokens_into_total_input() {
+        let mut usage = Usage::default();
+        merge_anthropic_usage(
+            &mut usage,
+            &json!({
+                "input_tokens": 100,
+                "output_tokens": 5,
+                "cache_read_input_tokens": 900,
+                "cache_creation_input_tokens": 50
+            }),
+        );
+        assert_eq!(usage.input_tokens, 1050);
+        assert_eq!(usage.cached_tokens, 900);
+        assert_eq!(usage.output_tokens, 5);
+        // Output-only message_delta keeps the input totals intact.
+        merge_anthropic_usage(&mut usage, &json!({"output_tokens": 20}));
+        assert_eq!(usage.input_tokens, 1050);
+        assert_eq!(usage.cached_tokens, 900);
+        assert_eq!(usage.output_tokens, 20);
+    }
 
     #[test]
     fn canonical_items_become_anthropic_messages() {
