@@ -15,8 +15,6 @@ use crate::core::steer::SteerMessage;
 use crate::core::steer::SteerQueue;
 use crate::host::{Config, Home};
 use crate::tui::commands::handle_command;
-#[cfg(test)]
-use crate::tui::state::RunningState;
 use crate::tui::state::{
     App, ClickAction, ComposerImage, Item, PickerKind, QueuedMessage, Selection, TuiMessage,
 };
@@ -287,7 +285,7 @@ fn event_loop(
     app: &mut App,
     rx: std::sync::mpsc::Receiver<TuiMessage>,
 ) -> Result<()> {
-    let mut dirty = true;
+    let mut dirty = false;
     let mut last_tick = Instant::now();
     // Streaming deltas are coalesced and applied on the draw tick: re-rendering
     // the active turn on every token made wheel scrolling while thinking janky.
@@ -295,7 +293,6 @@ fn event_loop(
     // Paint the welcome first so the capability query and its reply-drain window are not
     // visible as startup latency.
     terminal.draw(|frame| render::draw(frame, app))?;
-    dirty = false;
     app.composer.image_picker = detect_image_picker();
     drain_terminal_replies();
     loop {
@@ -1631,13 +1628,14 @@ mod tests {
                 PathBuf::from("/tmp"),
             );
             let cancel = CancelToken::new();
-            app.controller.set_running_for_test(RunningState {
-                cancel: cancel.clone(),
-                steer: None,
-                queue: None,
-                started: Instant::now(),
-                _join: thread::spawn(|| {}),
-            });
+            app.controller
+                .set_running_for_test(crate::runtime::TurnTask {
+                    cancel: cancel.clone(),
+                    steer: None,
+                    queue: None,
+                    started: Instant::now(),
+                    _join: thread::spawn(|| {}),
+                });
             (app, cancel)
         };
 
@@ -1703,13 +1701,14 @@ mod tests {
             PathBuf::from("/tmp"),
         );
         let cancel = CancelToken::new();
-        app.controller.set_running_for_test(RunningState {
-            cancel: cancel.clone(),
-            steer: None,
-            queue: None,
-            started: Instant::now(),
-            _join: thread::spawn(|| {}),
-        });
+        app.controller
+            .set_running_for_test(crate::runtime::TurnTask {
+                cancel: cancel.clone(),
+                steer: None,
+                queue: None,
+                started: Instant::now(),
+                _join: thread::spawn(|| {}),
+            });
         app.pointer.range = Some(Selection {
             anchor: (0, 0),
             cursor: (4, 0),
@@ -1732,13 +1731,14 @@ mod tests {
 
         // An intervening key disarms the confirmation.
         let cancel = CancelToken::new();
-        app.controller.set_running_for_test(RunningState {
-            cancel: cancel.clone(),
-            steer: None,
-            queue: None,
-            started: Instant::now(),
-            _join: thread::spawn(|| {}),
-        });
+        app.controller
+            .set_running_for_test(crate::runtime::TurnTask {
+                cancel: cancel.clone(),
+                steer: None,
+                queue: None,
+                started: Instant::now(),
+                _join: thread::spawn(|| {}),
+            });
         handle_key(&mut app, KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE)).unwrap();
         assert!(app.esc_cancel_at.is_some());
         handle_key(
@@ -1776,13 +1776,14 @@ mod tests {
         );
         let steer = SteerQueue::new();
         let queue = SteerQueue::new();
-        app.controller.set_running_for_test(RunningState {
-            cancel: CancelToken::new(),
-            steer: Some(steer.clone()),
-            queue: Some(queue.clone()),
-            started: Instant::now(),
-            _join: thread::spawn(|| {}),
-        });
+        app.controller
+            .set_running_for_test(crate::runtime::TurnTask {
+                cancel: CancelToken::new(),
+                steer: Some(steer.clone()),
+                queue: Some(queue.clone()),
+                started: Instant::now(),
+                _join: thread::spawn(|| {}),
+            });
         app.record_history("old prompt");
         app.insert_str("queue me");
         submit(&mut app);
@@ -1838,13 +1839,14 @@ mod tests {
         );
         let steer = SteerQueue::new();
         let queue = SteerQueue::new();
-        app.controller.set_running_for_test(RunningState {
-            cancel: CancelToken::new(),
-            steer: Some(steer.clone()),
-            queue: Some(queue.clone()),
-            started: Instant::now(),
-            _join: thread::spawn(|| {}),
-        });
+        app.controller
+            .set_running_for_test(crate::runtime::TurnTask {
+                cancel: CancelToken::new(),
+                steer: Some(steer.clone()),
+                queue: Some(queue.clone()),
+                started: Instant::now(),
+                _join: thread::spawn(|| {}),
+            });
         app.insert_str("first queued");
         submit(&mut app);
         app.insert_str("second queued");
@@ -1877,13 +1879,14 @@ mod tests {
         );
         let steer = SteerQueue::new();
         let queue = SteerQueue::new();
-        app.controller.set_running_for_test(RunningState {
-            cancel: CancelToken::new(),
-            steer: Some(steer.clone()),
-            queue: Some(queue.clone()),
-            started: Instant::now(),
-            _join: thread::spawn(|| {}),
-        });
+        app.controller
+            .set_running_for_test(crate::runtime::TurnTask {
+                cancel: CancelToken::new(),
+                steer: Some(steer.clone()),
+                queue: Some(queue.clone()),
+                started: Instant::now(),
+                _join: thread::spawn(|| {}),
+            });
         app.insert_str("draft alt steer");
         handle_key(&mut app, KeyEvent::new(KeyCode::Enter, KeyModifiers::ALT)).unwrap();
         let messages = steer.drain();
@@ -1914,13 +1917,14 @@ mod tests {
         );
         let steer = SteerQueue::new();
         let queue = SteerQueue::new();
-        app.controller.set_running_for_test(RunningState {
-            cancel: CancelToken::new(),
-            steer: Some(steer.clone()),
-            queue: Some(queue.clone()),
-            started: Instant::now(),
-            _join: thread::spawn(|| {}),
-        });
+        app.controller
+            .set_running_for_test(crate::runtime::TurnTask {
+                cancel: CancelToken::new(),
+                steer: Some(steer.clone()),
+                queue: Some(queue.clone()),
+                started: Instant::now(),
+                _join: thread::spawn(|| {}),
+            });
         app.insert_str("queued fallback");
         submit(&mut app);
         handle_key(&mut app, KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE)).unwrap();

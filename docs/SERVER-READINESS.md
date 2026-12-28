@@ -24,8 +24,11 @@ session). It is a design + status note, not a shipped transport yet.
 - `src/app/host.rs` — `SessionHost`: owns hosted `SessionController`s plus the bus and a
   worker-event channel. It exposes open/create/close/remove, attach, settings/rename, context
   edits, cancel/queue/steer, job cancel, `submit_turn`, `publish_event` and `drain_worker_events`.
-  A transport loop only needs to translate IPC frames to these calls and push bus receivers to
-  clients.
+  `HostRequest` / `HostResponse` are serializable command envelopes (`#[serde(tag = "method")]`)
+  covering those operations plus `WireImage` (base64 → `core::images::prepare`) and `WireSteer`;
+  `SessionHost::dispatch` maps a decoded request to `HostResponse` and returns the subscriber
+  receiver for `attach`. A transport loop only needs to decode `HostRequest` JSON, call
+  `dispatch`, encode `HostResponse`, and forward subscriber envelopes.
 
 ## Ownership / lease contract (decide before the transport ships)
 

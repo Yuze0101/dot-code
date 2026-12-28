@@ -94,6 +94,55 @@ pub struct SessionSnapshot {
     pub history: Option<SessionHistory>,
 }
 
+/// Wire-safe image payload sent by clients (base64-encoded raw bytes plus an
+/// optional display name). Hosts run it through `core::images::prepare`.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct WireImage {
+    pub data_base64: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
+}
+
+impl WireImage {
+    pub fn from_prepared(image: &crate::core::images::PreparedImage, name: Option<String>) -> Self {
+        use base64::Engine as _;
+        Self {
+            data_base64: base64::engine::general_purpose::STANDARD.encode(&image.bytes),
+            name,
+        }
+    }
+
+    pub fn to_prepared(&self) -> Result<crate::core::images::PreparedImage, String> {
+        use base64::Engine as _;
+        let bytes = base64::engine::general_purpose::STANDARD
+            .decode(self.data_base64.as_bytes())
+            .map_err(|error| format!("invalid image base64: {error}"))?;
+        crate::core::images::prepare(&bytes, crate::core::images::MAX_OUTPUT_BYTES)
+    }
+}
+
+/// Wire-safe steer/queued message (text + optional images).
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct WireSteer {
+    pub text: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub images: Vec<WireImage>,
+}
+
+impl WireSteer {
+    pub fn to_message(&self, id: Option<u64>) -> Result<crate::core::steer::SteerMessage, String> {
+        let mut images = Vec::with_capacity(self.images.len());
+        for image in &self.images {
+            images.push(image.to_prepared()?);
+        }
+        Ok(crate::core::steer::SteerMessage {
+            id,
+            text: self.text.clone(),
+            images,
+        })
+    }
+}
+
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 pub struct AttachRequest {
     pub session_id: String,

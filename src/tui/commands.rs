@@ -1006,7 +1006,8 @@ mod tests {
     #[test]
     fn interactive_slash_commands_apply_immediately_during_turn() {
         use crate::host::{Config, Home};
-        use crate::tui::state::{App, RunningState};
+        use crate::runtime::TurnTask as RunningState;
+        use crate::tui::state::App;
         use std::sync::mpsc::channel;
 
         let temp = tempfile::tempdir().unwrap();
@@ -1121,7 +1122,8 @@ mod tests {
     fn sessions_and_resume_switch_open_tabs_while_a_turn_is_running() {
         use crate::core::code_mode::CodeModeRuntime;
         use crate::host::{Config, Home, Session};
-        use crate::tui::state::{App, Handle, PickerKind, RunningState};
+        use crate::runtime::TurnTask as RunningState;
+        use crate::tui::state::{App, Handle, PickerKind};
         use std::collections::BTreeMap;
         use std::sync::mpsc::channel;
 

@@ -1052,7 +1052,7 @@ mod tests {
         let mut app = test_app();
         app.status = "thinking".into();
         app.controller
-            .set_running_for_test(crate::tui::state::RunningState {
+            .set_running_for_test(crate::runtime::TurnTask {
                 cancel: crate::core::cancel::CancelToken::new(),
                 steer: None,
                 queue: None,
@@ -2336,7 +2336,7 @@ mod tests {
         app.status = "thinking".into();
         app.output_tokens = 900;
         app.controller
-            .set_running_for_test(crate::tui::state::RunningState {
+            .set_running_for_test(crate::runtime::TurnTask {
                 cancel: crate::core::cancel::CancelToken::new(),
                 steer: None,
                 queue: None,
@@ -2383,7 +2383,7 @@ mod tests {
         app.status = "thinking".into();
         app.output_tokens = 900;
         app.controller
-            .set_running_for_test(crate::tui::state::RunningState {
+            .set_running_for_test(crate::runtime::TurnTask {
                 cancel: crate::core::cancel::CancelToken::new(),
                 steer: None,
                 queue: None,
@@ -2464,7 +2464,7 @@ mod tests {
         let mut app = test_app();
         app.status = "thinking".into();
         app.controller
-            .set_running_for_test(crate::tui::state::RunningState {
+            .set_running_for_test(crate::runtime::TurnTask {
                 cancel: crate::core::cancel::CancelToken::new(),
                 steer: None,
                 queue: None,
@@ -2508,7 +2508,7 @@ mod tests {
         app.status = "thinking".into();
         app.output_tokens = 900;
         app.controller
-            .set_running_for_test(crate::tui::state::RunningState {
+            .set_running_for_test(crate::runtime::TurnTask {
                 cancel: crate::core::cancel::CancelToken::new(),
                 steer: None,
                 queue: None,
@@ -2640,7 +2640,7 @@ mod tests {
         );
         app.status = "thinking".into();
         app.controller
-            .set_running_for_test(crate::tui::state::RunningState {
+            .set_running_for_test(crate::runtime::TurnTask {
                 cancel: crate::core::cancel::CancelToken::new(),
                 steer: None,
                 queue: None,
@@ -2699,7 +2699,7 @@ mod tests {
         let mut app = test_app();
         app.status = "thinking".into();
         app.controller
-            .set_running_for_test(crate::tui::state::RunningState {
+            .set_running_for_test(crate::runtime::TurnTask {
                 cancel: crate::core::cancel::CancelToken::new(),
                 steer: None,
                 queue: None,

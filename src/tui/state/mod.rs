@@ -37,7 +37,7 @@ pub use crate::model::{
     OverlayKind, TokenRateTracker, TurnView, WorkItem,
 };
 pub use crate::present::peer_message_label;
-pub use crate::runtime::{Handle, TurnTask as RunningState, WorkerEvent as TuiMessage};
+pub use crate::runtime::{Handle, WorkerEvent as TuiMessage};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Selection {
@@ -1837,6 +1837,7 @@ impl App {
     }
 
     /// Newest unread peer message for the active tab (test/helper wrapper).
+    #[cfg_attr(not(test), allow(dead_code))]
     pub fn next_peer_wake(&mut self) -> Option<Message> {
         let max_turns = self.config.workers.auto_wake_max_turns;
         let index = self.active_tab;
@@ -2069,6 +2070,7 @@ impl App {
         }
     }
 
+    #[cfg(test)]
     pub fn move_followup(&mut self, index: usize, delta: isize) -> usize {
         if self.followups.is_empty() {
             return 0;

@@ -6,16 +6,136 @@
 use crate::app::bus::SessionEventBus;
 use crate::app::controller::SessionController;
 use crate::app::protocol::{
-    AttachRequest, AttachResponse, EventEnvelope, SessionEvent, SessionSnapshot, event_from_worker,
+    AttachRequest, AttachResponse, EventEnvelope, SessionEvent, SessionSnapshot, WireImage,
+    WireSteer, event_from_worker,
 };
 use crate::app::session::{self, SessionSpec};
 use crate::core::images::PreparedImage;
 use crate::core::steer::SteerMessage;
 use crate::host::{Config, Home, SessionMeta};
 use crate::runtime::{Handle, WorkerEvent};
+use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{self, Receiver, Sender};
+
+/// Serializable commands a transport can forward to the host. Keeping this
+/// list in one place means the IPC layer is a thin JSON/response bridge.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(tag = "method", rename_all = "snake_case")]
+pub enum HostRequest {
+    ListSessions,
+    CreateSession {
+        cwd: String,
+        #[serde(default)]
+        title: Option<String>,
+        #[serde(default)]
+        tool: Option<String>,
+        #[serde(default)]
+        model: Option<String>,
+        #[serde(default)]
+        effort: Option<String>,
+        #[serde(default)]
+        name: Option<String>,
+        #[serde(default)]
+        role: Option<String>,
+    },
+    OpenSession {
+        session_id: String,
+    },
+    CloseSession {
+        session_id: String,
+    },
+    RemoveSession {
+        session_id: String,
+    },
+    Attach(AttachRequest),
+    Snapshot {
+        session_id: String,
+    },
+    SetModel {
+        session_id: String,
+        #[serde(default)]
+        model: Option<String>,
+    },
+    SetEffort {
+        session_id: String,
+        #[serde(default)]
+        effort: Option<String>,
+    },
+    SetTool {
+        session_id: String,
+        tool: String,
+    },
+    SetContextWindow {
+        session_id: String,
+        #[serde(default)]
+        window: Option<u64>,
+    },
+    Rename {
+        session_id: String,
+        title: String,
+    },
+    ClearContext {
+        session_id: String,
+    },
+    RestoreContext {
+        session_id: String,
+    },
+    DropContextItem {
+        session_id: String,
+        index: usize,
+    },
+    CancelTurn {
+        session_id: String,
+    },
+    SubmitTurn {
+        session_id: String,
+        text: String,
+        #[serde(default)]
+        images: Vec<WireImage>,
+        #[serde(default)]
+        steers: Vec<WireSteer>,
+    },
+    QueueMessage {
+        session_id: String,
+        text: String,
+        #[serde(default)]
+        images: Vec<WireImage>,
+    },
+    SteerMessage {
+        session_id: String,
+        text: String,
+        #[serde(default)]
+        images: Vec<WireImage>,
+    },
+    CancelJob {
+        session_id: String,
+        job_id: u64,
+    },
+    PublishEvent {
+        session_id: String,
+        event: SessionEvent,
+    },
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum HostResponse {
+    Sessions { sessions: Vec<SessionMeta> },
+    Snapshot { snapshot: SessionSnapshot },
+    Attached { attach: AttachResponse },
+    Done,
+    Bool { value: bool },
+    Event { envelope: EventEnvelope },
+}
+
+/// Dispatch result: response plus an optional live subscription (only for
+/// `Attach`). Transports keep the receiver and forward envelopes to the client.
+pub struct HostDispatch {
+    pub response: HostResponse,
+    pub subscriber: Option<Receiver<EventEnvelope>>,
+}
 
 pub struct SessionHost {
     home: Home,
@@ -364,6 +484,134 @@ impl SessionHost {
     }
 }
 
+impl SessionHost {
+    /// Execute one transport-agnostic request.
+    pub fn dispatch(&mut self, request: HostRequest) -> Result<HostDispatch, String> {
+        let response = match request {
+            HostRequest::ListSessions => HostResponse::Sessions {
+                sessions: self.list_sessions(),
+            },
+            HostRequest::CreateSession {
+                cwd,
+                title,
+                tool,
+                model,
+                effort,
+                name,
+                role,
+            } => HostResponse::Snapshot {
+                snapshot: self.create_session(
+                    Path::new(&cwd),
+                    SessionSpec {
+                        title: title.as_deref(),
+                        tool: tool.as_deref(),
+                        model: model.as_deref(),
+                        effort: effort.as_deref(),
+                        name: name.as_deref(),
+                        role: role.as_deref(),
+                    },
+                )?,
+            },
+            HostRequest::OpenSession { session_id } => HostResponse::Snapshot {
+                snapshot: self.open_session(&session_id)?,
+            },
+            HostRequest::CloseSession { session_id } => {
+                self.close_session(&session_id)?;
+                HostResponse::Done
+            }
+            HostRequest::RemoveSession { session_id } => {
+                self.remove_session(&session_id)?;
+                HostResponse::Done
+            }
+            HostRequest::Attach(attach) => {
+                let (response, rx) = self.attach(attach)?;
+                return Ok(HostDispatch {
+                    response: HostResponse::Attached { attach: response },
+                    subscriber: Some(rx),
+                });
+            }
+            HostRequest::Snapshot { session_id } => HostResponse::Snapshot {
+                snapshot: self.refresh_snapshot(&session_id)?,
+            },
+            HostRequest::SetModel { session_id, model } => HostResponse::Snapshot {
+                snapshot: self.set_model(&session_id, model.as_deref())?,
+            },
+            HostRequest::SetEffort { session_id, effort } => HostResponse::Snapshot {
+                snapshot: self.set_effort(&session_id, effort.as_deref())?,
+            },
+            HostRequest::SetTool { session_id, tool } => HostResponse::Snapshot {
+                snapshot: self.set_tool(&session_id, &tool)?,
+            },
+            HostRequest::SetContextWindow { session_id, window } => HostResponse::Snapshot {
+                snapshot: self.set_context_window(&session_id, window)?,
+            },
+            HostRequest::Rename { session_id, title } => HostResponse::Snapshot {
+                snapshot: self.rename(&session_id, &title)?,
+            },
+            HostRequest::ClearContext { session_id } => HostResponse::Snapshot {
+                snapshot: self.clear_context(&session_id)?,
+            },
+            HostRequest::RestoreContext { session_id } => HostResponse::Snapshot {
+                snapshot: self.restore_context(&session_id)?,
+            },
+            HostRequest::DropContextItem { session_id, index } => HostResponse::Snapshot {
+                snapshot: self.drop_context_item(&session_id, index)?,
+            },
+            HostRequest::CancelTurn { session_id } => {
+                self.cancel_turn(&session_id)?;
+                HostResponse::Done
+            }
+            HostRequest::SubmitTurn {
+                session_id,
+                text,
+                images,
+                steers,
+            } => {
+                let mut prepared = Vec::with_capacity(images.len());
+                for image in &images {
+                    prepared.push(image.to_prepared()?);
+                }
+                let mut pending_steers = Vec::with_capacity(steers.len());
+                for (index, steer) in steers.iter().enumerate() {
+                    pending_steers.push(steer.to_message(Some(index as u64))?);
+                }
+                self.submit_turn(&session_id, text, prepared, pending_steers)?;
+                HostResponse::Done
+            }
+            HostRequest::QueueMessage {
+                session_id,
+                text,
+                images,
+            } => {
+                let message = WireSteer { text, images }.to_message(None)?;
+                HostResponse::Bool {
+                    value: self.queue_message(&session_id, message)?,
+                }
+            }
+            HostRequest::SteerMessage {
+                session_id,
+                text,
+                images,
+            } => {
+                let message = WireSteer { text, images }.to_message(None)?;
+                HostResponse::Bool {
+                    value: self.push_steer(&session_id, message)?,
+                }
+            }
+            HostRequest::CancelJob { session_id, job_id } => HostResponse::Bool {
+                value: self.cancel_job(&session_id, job_id)?,
+            },
+            HostRequest::PublishEvent { session_id, event } => HostResponse::Event {
+                envelope: self.publish_event(&session_id, event),
+            },
+        };
+        Ok(HostDispatch {
+            response,
+            subscriber: None,
+        })
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -450,6 +698,113 @@ mod tests {
             .unwrap();
         assert_eq!(response.snapshot.title, "after");
         assert_eq!(response.snapshot.model.as_deref(), Some("kimi-k2.5"));
+    }
+
+    #[test]
+    fn dispatch_roundtrips_requests_over_json_and_routes_attach_subscription() {
+        let (temp, mut host) = hosted();
+        let create = HostRequest::CreateSession {
+            cwd: temp.path().to_string_lossy().into_owned(),
+            title: Some("wire".to_string()),
+            tool: Some("bash".to_string()),
+            model: None,
+            effort: None,
+            name: None,
+            role: None,
+        };
+        let json = serde_json::to_string(&create).unwrap();
+        assert!(json.contains("\"method\":\"create_session\""));
+        let back: HostRequest = serde_json::from_str(&json).unwrap();
+        let created = host.dispatch(back).unwrap();
+        let HostResponse::Snapshot { snapshot } = created.response else {
+            panic!("expected snapshot");
+        };
+        let id = snapshot.session_id;
+
+        let list = host.dispatch(HostRequest::ListSessions).unwrap();
+        let HostResponse::Sessions { sessions } = list.response else {
+            panic!("expected sessions");
+        };
+        assert!(sessions.iter().any(|meta| meta.id == id));
+
+        let attached = host
+            .dispatch(HostRequest::Attach(AttachRequest {
+                session_id: id.clone(),
+                cursor: None,
+            }))
+            .unwrap();
+        assert!(attached.subscriber.is_some());
+        let HostResponse::Attached { attach } = attached.response else {
+            panic!("expected attached");
+        };
+        assert_eq!(attach.snapshot.title, "wire");
+        let rx = attached.subscriber.unwrap();
+
+        let published = host
+            .dispatch(HostRequest::PublishEvent {
+                session_id: id.clone(),
+                event: SessionEvent::Agent {
+                    event: AgentEvent::Notice {
+                        message: "wire event".to_string(),
+                    },
+                },
+            })
+            .unwrap();
+        let HostResponse::Event { envelope } = published.response else {
+            panic!("expected event");
+        };
+        assert_eq!(envelope.seq, 1);
+        assert_eq!(rx.recv().unwrap().seq, 1);
+
+        let renamed = host
+            .dispatch(HostRequest::Rename {
+                session_id: id.clone(),
+                title: "renamed".to_string(),
+            })
+            .unwrap();
+        let HostResponse::Snapshot { snapshot } = renamed.response else {
+            panic!("expected snapshot");
+        };
+        assert_eq!(snapshot.title, "renamed");
+
+        // Queueing on an idle session reports false rather than failing.
+        let queued = host
+            .dispatch(HostRequest::QueueMessage {
+                session_id: id.clone(),
+                text: "later".to_string(),
+                images: Vec::new(),
+            })
+            .unwrap();
+        assert!(matches!(
+            queued.response,
+            HostResponse::Bool { value: false }
+        ));
+    }
+
+    #[test]
+    fn wire_images_validate_and_prepare_bytes() {
+        // 1x1 transparent PNG.
+        const PNG_1X1: &str = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==";
+        let image = WireImage {
+            data_base64: PNG_1X1.to_string(),
+            name: Some("dot.png".to_string()),
+        };
+        let prepared = image.to_prepared().unwrap();
+        assert_eq!(prepared.mime, "image/png");
+        assert!(!prepared.bytes.is_empty());
+        let back = WireImage::from_prepared(&prepared, image.name.clone());
+        assert_eq!(back.data_base64, PNG_1X1);
+        assert_eq!(back.name.as_deref(), Some("dot.png"));
+
+        let bad = WireImage {
+            data_base64: "not-base64!!!".to_string(),
+            name: None,
+        };
+        assert!(
+            bad.to_prepared()
+                .unwrap_err()
+                .contains("invalid image base64")
+        );
     }
 
     #[test]
