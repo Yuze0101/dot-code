@@ -798,7 +798,11 @@ mod tests {
             &mut lines,
             &mut headers,
         );
-        assert_eq!(lines.len(), 2, "header + one wrapped instruction");
+        assert_eq!(
+            lines.len(),
+            3,
+            "header + one wrapped instruction + two-line thinking tail"
+        );
         let text = lines.iter().map(line_text).collect::<Vec<_>>().join("\n");
         assert!(text.contains("● Working for 0ms"), "{text}");
         assert!(text.contains("run the test suite"), "{text}");
@@ -806,14 +810,15 @@ mod tests {
         assert!(text.contains("running 1 shell command"), "{text}");
         assert!(text.contains("└ $ echo hi"), "{text}");
         assert!(
-            !text.contains("secret thought"),
-            "thinking must not be in the compact preview: {text}"
+            text.contains("∴ secret thought"),
+            "collapsed running view shows the thinking tail below Working: {text}"
         );
         assert_eq!(
             headers,
             vec![
                 (ClickAction::ToggleTurn(7), 0),
-                (ClickAction::ToggleTurn(7), 1)
+                (ClickAction::ToggleTurn(7), 1),
+                (ClickAction::ToggleTurn(7), 2)
             ]
         );
 
@@ -2380,7 +2385,7 @@ mod tests {
     }
 
     #[test]
-    fn thinking_row_drops_elapsed_time_and_appends_collapsed_thinking() {
+    fn collapsed_thinking_preview_sits_below_working_and_status_row_has_no_content() {
         let mut app = test_app();
         app.status = "thinking".into();
         app.output_tokens = 900;
@@ -2407,11 +2412,24 @@ mod tests {
             .expect("thinking row visible");
         assert!(!row.contains(" · 0s"), "elapsed time is gone: {row}");
         assert!(row.contains("↓ 900 tokens"), "{row}");
-        let rate = row.find("tok/s").expect("token rate");
-        let thought = row
-            .find("latest hidden thought with spaces")
-            .expect("collapsed thinking single line");
-        assert!(rate < thought, "thinking content follows token rate: {row}");
+        assert!(
+            !row.contains("latest hidden thought"),
+            "status row no longer carries thinking content: {row}"
+        );
+        let screen = rows
+            .iter()
+            .map(|(row, _)| row.clone())
+            .collect::<Vec<_>>()
+            .join("\n");
+        let working_pos = screen.find("● Working for").expect("working line");
+        let thinking_pos = screen
+            .find("latest hidden thought")
+            .expect("thinking tail preview visible");
+        let status_pos = screen.find("Thinking…").expect("status row");
+        assert!(
+            working_pos < thinking_pos && thinking_pos < status_pos,
+            "thinking preview sits between Working and the status row: {screen}"
+        );
 
         if let Some(Item::Turn(turn)) = app.items.last_mut() {
             turn.live_expanded = true;
@@ -2432,6 +2450,56 @@ mod tests {
         assert!(
             rows.iter().any(|(row, _)| row.contains("latest hidden thought")),
             "expanded reasoning stays in the transcript"
+        );
+    }
+
+    #[test]
+    fn collapsed_thinking_preview_keeps_latest_two_lines_and_updates() {
+        let mut turn = TurnView::new(0, false);
+        turn.work.push(WorkItem::Reasoning {
+            text: "first\nsecond\nthird\nfourth".into(),
+            expanded: false,
+        });
+        let mut lines = Vec::new();
+        let mut headers = Vec::new();
+        render_item_at(
+            &Item::Turn(turn.clone()),
+            Some(0),
+            80,
+            "⠋",
+            &mut lines,
+            &mut headers,
+        );
+        assert_eq!(lines.len(), 3, "working line + two thinking lines");
+        let texts: Vec<String> = lines.iter().map(line_text).collect();
+        assert!(texts[0].contains("● Working for"), "{texts:?}");
+        assert!(texts[1].contains("∴ third"), "{texts:?}");
+        assert!(texts[2].contains("  fourth"), "{texts:?}");
+        assert!(
+            !texts.iter().any(|text| text.contains("first") || text.contains("second")),
+            "only the latest two lines are shown: {texts:?}"
+        );
+
+        let mut updated = turn.clone();
+        if let Some(WorkItem::Reasoning { text, .. }) = updated.work.first_mut() {
+            text.push_str("\nfifth");
+        }
+        let mut lines = Vec::new();
+        let mut ignored = Vec::new();
+        render_item_at(
+            &Item::Turn(updated),
+            Some(0),
+            80,
+            "⠋",
+            &mut lines,
+            &mut ignored,
+        );
+        let texts: Vec<String> = lines.iter().map(line_text).collect();
+        assert!(texts[1].contains("∴ fourth"), "{texts:?}");
+        assert!(texts[2].contains("  fifth"), "{texts:?}");
+        assert!(
+            !texts.iter().any(|text| text.contains("third")),
+            "the two-line preview keeps advancing with streaming thinking: {texts:?}"
         );
     }
 

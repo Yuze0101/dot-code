@@ -336,7 +336,8 @@ a one-line info footer and a one-line contextual hint/notice footer. The transcr
 `Item::Turn(TurnView)` after `Item::User`: running turns default to a compact live block
 (pulsing circle + `Working for <duration> · <task description> · editing N files +A -R` with
 green/red diff stats plus work counters, followed by only the latest instruction wrapped to at most
-five dim rows; edits keep their diff colors; streaming/final model text renders below the compact
+five dim rows; edits keep their diff colors; then the latest two wrapped thinking lines in the
+expanded reasoning style, continuously updated; streaming/final model text renders below the compact
 block; clicking any row toggles `live_expanded` and shows the detailed work trace directly, which
 ends in a clickable `− collapse` row), completed turns
 auto-collapse work to `▸ Worked for … · calls · N files changed +A -R · HH:MM` with final Markdown below

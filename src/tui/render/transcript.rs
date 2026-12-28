@@ -825,6 +825,35 @@ fn running_instruction_lines(turn: &TurnView, width: usize) -> Vec<Line<'static>
     raw.into_iter().take(RUNNING_PREVIEW_LINES).collect()
 }
 
+/// Collapsed running preview of the latest thinking text: the last two
+/// wrapped lines, styled exactly like the expanded reasoning block, with no
+/// "+N lines" row so it stays two rows while streaming.
+fn running_thinking_lines(turn: &TurnView, width: usize) -> Vec<Line<'static>> {
+    let Some(text) = turn.work.iter().rev().find_map(|work| match work {
+        WorkItem::Reasoning { text, .. } if !text.trim().is_empty() => Some(text.as_str()),
+        _ => None,
+    }) else {
+        return Vec::new();
+    };
+    let style = thinking_style();
+    let wrapped: Vec<String> = wrap_text(text.trim(), width.saturating_sub(2).max(8))
+        .into_iter()
+        .filter(|line| !line.trim().is_empty())
+        .collect();
+    let start = wrapped.len().saturating_sub(2);
+    wrapped[start..]
+        .iter()
+        .enumerate()
+        .map(|(index, line)| {
+            let prefix = if index == 0 { "∴ " } else { "  " };
+            Line::from(vec![
+                Span::styled(prefix.to_string(), style),
+                Span::styled(line.clone(), style),
+            ])
+        })
+        .collect()
+}
+
 fn render_running_compact(
     lines: &mut Vec<Line<'static>>,
     item_index: Option<usize>,
@@ -901,6 +930,7 @@ fn render_running_compact(
     }
     lines.push(Line::from(fit_spans(spans, width)));
     lines.extend(running_instruction_lines(turn, width));
+    lines.extend(running_thinking_lines(turn, width));
     let click_end = lines.len();
     if !turn.pending_text.trim().is_empty() {
         lines.push(Line::from(""));
@@ -1160,27 +1190,6 @@ pub(super) fn draw_transcript_overlays(frame: &mut Frame, area: Rect, app: &mut 
     }
 }
 
-/// Last line of the active turn's most recent collapsed reasoning block,
-/// normalized to one status-row line. Expanded blocks are already visible in
-/// the transcript and are not duplicated here.
-fn collapsed_thinking_text(app: &App) -> Option<String> {
-    let turn = app.items.iter().rev().find_map(|item| match item {
-        Item::Turn(turn) if turn.running => Some(turn),
-        _ => None,
-    })?;
-    for work in turn.work.iter().rev() {
-        if let WorkItem::Reasoning { text, expanded } = work {
-            if *expanded {
-                return None;
-            }
-            let line = text.lines().rev().find(|line| !line.trim().is_empty())?;
-            let normalized = line.split_whitespace().collect::<Vec<_>>().join(" ");
-            return (!normalized.is_empty()).then_some(normalized);
-        }
-    }
-    None
-}
-
 /// Running/thinking status row shown in its own band between the transcript
 /// and the jobs strip (no background, separated from the chat body).
 pub(super) fn draw_thinking_line(frame: &mut Frame, area: Rect, app: &mut App) {
@@ -1190,8 +1199,7 @@ pub(super) fn draw_thinking_line(frame: &mut Frame, area: Rect, app: &mut App) {
     let Some(running) = &app.running else {
         return;
     };
-    let elapsed = running.started.elapsed();
-    let secs = elapsed.as_secs();
+    let secs = running.started.elapsed().as_secs();
     let tokens = app.live_output_tokens();
     let token_rate = app.token_rate.tokens_per_sec(Instant::now());
     let verb = running_verb(app, secs);
@@ -1200,7 +1208,6 @@ pub(super) fn draw_thinking_line(frame: &mut Frame, area: Rect, app: &mut App) {
     if budget < 8 {
         return;
     }
-    let collapsed_thinking = collapsed_thinking_text(app);
     let symbol_text = format!(" {symbol} ");
     let prefix_width =
         UnicodeWidthStr::width(symbol_text.as_str()) + UnicodeWidthStr::width(verb.as_str());
@@ -1210,26 +1217,14 @@ pub(super) fn draw_thinking_line(frame: &mut Frame, area: Rect, app: &mut App) {
         token_rate
     );
     let short_tail = format!(" · {:.1} tok/s", token_rate);
-    let thinking_gap = 3usize;
-    let min_thinking_width = 8usize;
-    let tail = if collapsed_thinking.is_some() {
-        if prefix_width
-            + UnicodeWidthStr::width(long_tail.as_str())
-            + thinking_gap
-            + min_thinking_width
-            <= budget
-        {
-            long_tail
-        } else {
-            short_tail
-        }
-    } else if prefix_width + UnicodeWidthStr::width(long_tail.as_str()) <= budget {
+    let tail = if prefix_width + UnicodeWidthStr::width(long_tail.as_str()) <= budget {
         long_tail
     } else {
         short_tail
     };
-    let tail_width = UnicodeWidthStr::width(tail.as_str());
-    let mut used = prefix_width + tail_width;
+    let width = (prefix_width + UnicodeWidthStr::width(tail.as_str()))
+        .min(budget)
+        .max(1) as u16;
     let mut parts: Vec<(String, Style)> = vec![(symbol_text, accent_style())];
     parts.extend(
         shimmer_line(&verb, app.tick)
@@ -1237,18 +1232,6 @@ pub(super) fn draw_thinking_line(frame: &mut Frame, area: Rect, app: &mut App) {
             .map(|span| (span.content.into_owned(), span.style)),
     );
     parts.push((tail, dim_style()));
-    if let Some(text) = collapsed_thinking {
-        let sep = " · ";
-        let sep_width = UnicodeWidthStr::width(sep);
-        let remaining = budget.saturating_sub(used + sep_width);
-        if remaining >= 4 {
-            let shown = truncate_display(&text, remaining);
-            used += sep_width + UnicodeWidthStr::width(shown.as_str());
-            parts.push((sep.to_string(), dim_style()));
-            parts.push((shown, thinking_style()));
-        }
-    }
-    let width = used.min(budget).max(1) as u16;
     frame.render_widget(
         Paragraph::new(Line::from(fit_spans(parts, width as usize))),
         Rect::new(area.x, area.y, width, 1),
