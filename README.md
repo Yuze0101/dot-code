@@ -117,15 +117,17 @@ inline images and a Braille `dot code` welcome wordmark. While a turn runs it de
 compact live block: breathing circle + `Working for …`, task description (running instruction
 description), colored file-change counts and work counters; below it only the latest instruction
 is shown wrapped to at most five dim rows (edits keep diff colors), followed by the latest two
-wrapped lines of thinking (same style/color as the expanded reasoning block, continuously updated),
-and streaming/final model output renders normally below the compact block. Click any row to expand
-the detailed work trace; the expanded running view ends with a clickable `− collapse` row (Ctrl+O
-also toggles it). When finished it collapses to `▸ Worked for … · calls ·
+wrapped lines of thinking (same style/color as the expanded reasoning block, continuously updated).
+In collapsed mode the streaming/final model body is shown on the bottom thinking status row before
+the token count instead of in the transcript body; expanded mode renders it below the detailed
+work trace. Click any row to expand the detailed work trace; the expanded running view ends with a
+clickable `− collapse` row (Ctrl+O also toggles it). When finished it collapses to `▸ Worked for … · calls ·
 N files changed +A -R` with the final answer below.
 
 Above the composer, a running turn shows a background-free thinking row without elapsed time
-(tokens and tok/s only; collapsed thinking lives in the compact transcript block, not here), and
-whenever managed jobs exist a background-free jobs strip sits
+(in collapsed mode it carries the current model body before `↓ tokens · tok/s`; the collapsed
+thinking preview lives in the compact transcript block), and whenever managed jobs exist a
+background-free jobs strip sits
 between that row and the composer: `● j0004 · session · pnpm dev · 32s` rows (click to open
 `/jobs` preselected, `Delete` cancels running jobs there); finished jobs fade as short-lived
 toasts in the strip, and an idle session also gets a 4s footer notice. `/jobs` detail tails show

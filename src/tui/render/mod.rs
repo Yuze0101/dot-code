@@ -923,13 +923,13 @@ mod tests {
             "final body must not be mixed into the Working for line: {text}"
         );
         assert!(
-            text.contains("analysing parser"),
-            "final body still streams below the compact block: {text}"
+            !text.contains("analysing parser"),
+            "collapsed running body is shown in the thinking row, not the transcript: {text}"
         );
         assert_eq!(
             headers,
             vec![(ClickAction::ToggleTurn(1), 0)],
-            "only the compact header row is clickable when the final body follows"
+            "only the compact header row is clickable when no instruction/thinking exists"
         );
 
         turn.pending_text.clear();
@@ -2391,6 +2391,87 @@ mod tests {
         assert!(
             overlay.contains("0.0 tok/s"),
             "fresh turn starts at zero rate: {overlay}"
+        );
+    }
+
+    #[test]
+    fn collapsed_running_body_sits_before_tokens_in_thinking_row() {
+        let mut app = test_app();
+        app.status = "thinking".into();
+        app.output_tokens = 900;
+        app.running = Some(crate::tui::state::RunningState {
+            cancel: crate::core::cancel::CancelToken::new(),
+            steer: None,
+            queue: None,
+            started: std::time::Instant::now(),
+            _join: std::thread::spawn(|| {}),
+        });
+        let mut turn = TurnView::new(0, false);
+        turn.pending_text = "first line\nwatching PR 73 CI".into();
+        turn.recompute_stats();
+        app.items.push(Item::Turn(turn));
+        let rows = render_rows(&mut app, 140, 24);
+        let screen = rows
+            .iter()
+            .map(|(row, _)| row.clone())
+            .collect::<Vec<_>>()
+            .join("\n");
+        let row = rows
+            .iter()
+            .map(|(row, _)| row.clone())
+            .find(|row| row.contains("Thinking…"))
+            .expect("thinking row visible");
+        let body = row
+            .find("watching PR 73 CI")
+            .unwrap_or_else(|| panic!("body missing from thinking row: {row:?}"));
+        let tokens = row.find("↓ 900 tokens").expect("token count");
+        let rate = row.find("tok/s").expect("token rate");
+        assert!(body < tokens && tokens < rate, "{row}");
+        assert_eq!(
+            screen.matches("watching PR 73 CI").count(),
+            1,
+            "body appears only in the thinking row, not the transcript: {screen}"
+        );
+
+        // After a tool starts, narration carries the latest model body text.
+        if let Some(Item::Turn(turn)) = app.items.last_mut() {
+            turn.pending_text.clear();
+            turn.work
+                .push(WorkItem::Narration("progress narration".into()));
+        }
+        let rows = render_rows(&mut app, 140, 24);
+        let row = rows
+            .iter()
+            .map(|(row, _)| row.clone())
+            .find(|row| row.contains("Thinking…"))
+            .expect("thinking row visible");
+        assert!(row.contains("progress narration"), "{row}");
+        assert!(
+            row.find("progress narration").unwrap() < row.find("↓ 900 tokens").unwrap(),
+            "{row}"
+        );
+
+        // Expanded mode keeps the body in the transcript, not in the status row.
+        if let Some(Item::Turn(turn)) = app.items.last_mut() {
+            turn.live_expanded = true;
+            turn.pending_text = "expanded body".into();
+        }
+        let rows = render_rows(&mut app, 140, 24);
+        let screen = rows
+            .iter()
+            .map(|(row, _)| row.clone())
+            .collect::<Vec<_>>()
+            .join("\n");
+        let row = rows
+            .iter()
+            .map(|(row, _)| row.clone())
+            .find(|row| row.contains("Thinking…"))
+            .expect("thinking row visible");
+        assert!(!row.contains("expanded body"), "{row}");
+        assert_eq!(
+            screen.matches("expanded body").count(),
+            1,
+            "expanded body renders only in the transcript: {screen}"
         );
     }
 

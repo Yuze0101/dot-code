@@ -932,13 +932,8 @@ fn render_running_compact(
     lines.push(Line::from(fit_spans(spans, width)));
     lines.extend(running_instruction_lines(turn, width));
     lines.extend(running_thinking_lines(turn, width));
-    let click_end = lines.len();
-    if !turn.pending_text.trim().is_empty() {
-        lines.push(Line::from(""));
-        render_turn_final(lines, turn.pending_text.trim_end(), width);
-    }
     if let Some(index) = item_index {
-        for local in 0..click_end.saturating_sub(start) {
+        for local in 0..lines.len().saturating_sub(start) {
             cell_headers.push((ClickAction::ToggleTurn(index), start + local));
         }
     }
@@ -1191,6 +1186,32 @@ pub(super) fn draw_transcript_overlays(frame: &mut Frame, area: Rect, app: &mut 
     }
 }
 
+fn normalized_last_line(text: &str) -> Option<String> {
+    let line = text.lines().rev().find(|line| !line.trim().is_empty())?;
+    let normalized = line.split_whitespace().collect::<Vec<_>>().join(" ");
+    (!normalized.is_empty()).then_some(normalized)
+}
+
+/// Latest model body text for the collapsed running mode: pending streaming
+/// text first, then the latest narration emitted before the current tool.
+fn collapsed_running_body_line(app: &App) -> Option<String> {
+    let turn = app.items.iter().rev().find_map(|item| match item {
+        Item::Turn(turn) if turn.running && !turn.live_expanded => Some(turn),
+        _ => None,
+    })?;
+    if let Some(line) = normalized_last_line(&turn.pending_text) {
+        return Some(line);
+    }
+    for work in turn.work.iter().rev() {
+        if let WorkItem::Narration(text) = work
+            && let Some(line) = normalized_last_line(text)
+        {
+            return Some(line);
+        }
+    }
+    None
+}
+
 /// Running/thinking status row shown in its own band between the transcript
 /// and the jobs strip (no background, separated from the chat body).
 pub(super) fn draw_thinking_line(frame: &mut Frame, area: Rect, app: &mut App) {
@@ -1212,27 +1233,48 @@ pub(super) fn draw_thinking_line(frame: &mut Frame, area: Rect, app: &mut App) {
     let symbol_text = format!(" {symbol} ");
     let prefix_width =
         UnicodeWidthStr::width(symbol_text.as_str()) + UnicodeWidthStr::width(verb.as_str());
+    let body = collapsed_running_body_line(app);
     let long_tail = format!(
         " · ↓ {} tokens · {:.1} tok/s",
         format_tokens(tokens),
         token_rate
     );
     let short_tail = format!(" · {:.1} tok/s", token_rate);
-    let tail = if prefix_width + UnicodeWidthStr::width(long_tail.as_str()) <= budget {
+    let sep = " · ";
+    let sep_width = UnicodeWidthStr::width(sep);
+    let long_tail_width = UnicodeWidthStr::width(long_tail.as_str());
+    let tail = if body.is_some() {
+        if prefix_width + sep_width + 4 + long_tail_width <= budget {
+            long_tail
+        } else if prefix_width + long_tail_width <= budget {
+            long_tail
+        } else {
+            short_tail
+        }
+    } else if prefix_width + long_tail_width <= budget {
         long_tail
     } else {
         short_tail
     };
-    let width = (prefix_width + UnicodeWidthStr::width(tail.as_str()))
-        .min(budget)
-        .max(1) as u16;
+    let tail_width = UnicodeWidthStr::width(tail.as_str());
+    let mut used = prefix_width + tail_width;
     let mut parts: Vec<(String, Style)> = vec![(symbol_text, accent_style())];
     parts.extend(
         shimmer_line(&verb, app.tick)
             .into_iter()
             .map(|span| (span.content.into_owned(), span.style)),
     );
+    if let Some(body) = body {
+        let remaining = budget.saturating_sub(prefix_width + sep_width + tail_width);
+        if remaining >= 4 {
+            let shown = truncate_display(&body, remaining);
+            used += sep_width + UnicodeWidthStr::width(shown.as_str());
+            parts.push((sep.to_string(), dim_style()));
+            parts.push((shown, Style::default()));
+        }
+    }
     parts.push((tail, dim_style()));
+    let width = used.min(budget).max(1) as u16;
     frame.render_widget(
         Paragraph::new(Line::from(fit_spans(parts, width as usize))),
         Rect::new(area.x, area.y, width, 1),
