@@ -102,6 +102,14 @@ pub fn serve(home: Home, config: Config, extra_dirs: Vec<PathBuf>) -> Result<(),
         // Accept new connections (non-blocking listener).
         match listener.accept() {
             Ok((stream, _)) => {
+                // On macOS/BSD, `accept()` inherits O_NONBLOCK from the
+                // non-blocking listener, which would make the per-connection
+                // reader thread treat "no data yet" as a disconnect. The
+                // connection reader/writer use blocking I/O, so clear it.
+                if let Err(error) = stream.set_nonblocking(false) {
+                    eprintln!("dot-code: cannot configure client socket: {error}");
+                    continue;
+                }
                 last_activity = Instant::now();
                 let id = format!("c{next_conn}");
                 next_conn += 1;

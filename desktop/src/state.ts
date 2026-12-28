@@ -64,7 +64,7 @@ export type ToolRow = {
 };
 
 export type UiRow =
-  | { kind: "user"; id: string; text: string }
+  | { kind: "user"; id: string; text: string; local?: boolean }
   | { kind: "assistant"; id: string; text: string; streaming?: boolean }
   | { kind: "reasoning"; id: string; text: string; streaming?: boolean }
   | { kind: "error"; id: string; message: string }
@@ -348,7 +348,20 @@ function applyAgentEvent(event: any) {
       break;
     case "UserMessage": {
       const text = String(data.text ?? "");
-      if (text) appendRow({ kind: "user", id: newId("user"), text });
+      if (!text) break;
+      // A submission echoes the user message optimistically; adopt the wire
+      // event instead of rendering the same message twice.
+      const current = rows();
+      const localIndex = current.findIndex(
+        (row) => row.kind === "user" && row.local && row.text === text,
+      );
+      if (localIndex >= 0) {
+        const copy = current.slice();
+        copy[localIndex] = { kind: "user", id: current[localIndex].id, text };
+        rows.set(copy);
+      } else {
+        appendRow({ kind: "user", id: newId("user"), text });
+      }
       break;
     }
     case "Steer": {
@@ -516,15 +529,27 @@ export async function newSession() {
 }
 
 export async function submit() {
-  const sessionId = activeId();
   const text = input().trim();
-  if (!sessionId || !text) return;
+  if (!text) return;
+  // The composer is usable as soon as the daemon connects, which can be
+  // before the first session finished opening; wait for it (and create one
+  // when the workspace still has none) so the first message is not dropped.
+  await bootstrap();
+  let sessionId = activeId();
+  if (!sessionId) {
+    await newSession();
+    sessionId = activeId();
+  }
+  if (!sessionId) return;
   input.set("");
+  const localId = newId("user-local");
+  appendRow({ kind: "user", id: localId, text, local: true });
   try {
     if (streaming() || running()) await daemon.queueMessage(sessionId, text);
     else await daemon.submit(sessionId, text);
   } catch (error) {
     statusError.set(String(error));
+    rows.set(rows().filter((row) => row.id !== localId));
   }
 }
 
@@ -570,31 +595,34 @@ export async function clearContext() {
   }
 }
 
-let booted = false;
+let bootPromise: Promise<void> | null = null;
 
-export async function bootstrap() {
-  if (booted) return;
-  booted = true;
+async function runBootstrap(): Promise<void> {
   status.set("connecting");
   statusError.set("");
   try {
     const home = await daemon.connect();
     homePath.set(home);
-    status.set("ready");
     await refreshSessions();
     void refreshModels();
     const list = sessions();
     const pick = list.find((session) => !session.archived) ?? list[0];
     if (pick?.id) await openSession(pick.id);
     else await newSession();
+    status.set("ready");
   } catch (error) {
     status.set("error");
     statusError.set(String(error));
-    booted = false;
+    bootPromise = null;
   }
 }
 
+export function bootstrap(): Promise<void> {
+  if (!bootPromise) bootPromise = runBootstrap();
+  return bootPromise;
+}
+
 export function retryBootstrap() {
-  booted = false;
+  bootPromise = null;
   void bootstrap();
 }
