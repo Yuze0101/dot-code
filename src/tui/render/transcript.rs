@@ -756,13 +756,14 @@ fn running_task_description(turn: &TurnView) -> Option<String> {
 
 /// Only the latest execution instruction is previewed below the header:
 /// commands are wrapped to at most five dim rows; edits keep the regular
-/// diff colors.
+/// diff colors. Declared editing paths without any diff yet fall back to the
+/// command/description preview instead of showing an all-zero edit row.
 fn running_instruction_lines(turn: &TurnView, width: usize) -> Vec<Line<'static>> {
     let Some(cell) = latest_instruction_cell(turn) else {
         return Vec::new();
     };
     let mut raw: Vec<Line<'static>> = Vec::new();
-    if !cell.editing.is_empty() || !cell.edits.is_empty() {
+    if !cell.edits.is_empty() {
         let merged = merge_file_edits(cell.edits.iter());
         if let Some(edit) = merged.first() {
             let mut ignored_headers = Vec::new();
@@ -778,42 +779,47 @@ fn running_instruction_lines(turn: &TurnView, width: usize) -> Vec<Line<'static>
             let mut paths = std::collections::BTreeSet::new();
             paths.extend(cell.editing.iter().cloned());
             let (added, removed) = edit_totals(&cell.edits);
-            raw.push(Line::from(vec![
-                Span::styled("  └ editing ".to_string(), dim_style()),
-                Span::styled(
-                    format!("{} ", plural(paths.len().max(1), "file", "files")),
-                    dim_style(),
-                ),
-                Span::styled(format!("+{added}"), success_style()),
-                Span::styled(" ".to_string(), Style::default()),
-                Span::styled(format!("-{removed}"), error_style()),
-            ]));
-        }
-    } else if !cell.code.trim().is_empty() {
-        let mut first = true;
-        let wrap_width = width.saturating_sub(8).max(8);
-        for source_line in cell.code.trim().lines() {
-            if source_line.trim().is_empty() {
-                continue;
+            if added > 0 || removed > 0 {
+                raw.push(Line::from(vec![
+                    Span::styled("  └ editing ".to_string(), dim_style()),
+                    Span::styled(
+                        format!("{} ", plural(paths.len().max(1), "file", "files")),
+                        dim_style(),
+                    ),
+                    Span::styled(format!("+{added}"), success_style()),
+                    Span::styled(" ".to_string(), Style::default()),
+                    Span::styled(format!("-{removed}"), error_style()),
+                ]));
             }
-            for piece in wrap_text(source_line, wrap_width) {
-                let prefix = if first { "  └ $ " } else { "      " };
+        }
+    }
+    if raw.is_empty() {
+        if !cell.code.trim().is_empty() {
+            let mut first = true;
+            let wrap_width = width.saturating_sub(8).max(8);
+            for source_line in cell.code.trim().lines() {
+                if source_line.trim().is_empty() {
+                    continue;
+                }
+                for piece in wrap_text(source_line, wrap_width) {
+                    let prefix = if first { "  └ $ " } else { "      " };
+                    first = false;
+                    raw.push(Line::from(vec![
+                        Span::styled(prefix.to_string(), dim_style()),
+                        Span::styled(piece, dim_style()),
+                    ]));
+                }
+            }
+        } else if let Some(description) = cell_description(cell) {
+            let mut first = true;
+            for piece in wrap_text(&description, width.saturating_sub(6).max(8)) {
+                let prefix = if first { "  └ " } else { "    " };
                 first = false;
                 raw.push(Line::from(vec![
                     Span::styled(prefix.to_string(), dim_style()),
                     Span::styled(piece, dim_style()),
                 ]));
             }
-        }
-    } else if let Some(description) = cell_description(cell) {
-        let mut first = true;
-        for piece in wrap_text(&description, width.saturating_sub(6).max(8)) {
-            let prefix = if first { "  └ " } else { "    " };
-            first = false;
-            raw.push(Line::from(vec![
-                Span::styled(prefix.to_string(), dim_style()),
-                Span::styled(piece, dim_style()),
-            ]));
         }
     }
     raw.into_iter().take(RUNNING_PREVIEW_LINES).collect()
@@ -837,22 +843,27 @@ fn render_running_compact(
     let (files, added, removed) = turn_edit_stats(turn);
     let description = running_task_description(turn);
     let counters = running_work_counters(turn);
-    let prefix = "  ● ";
+    let prefix = "● ";
     let separator = " · ";
     let sep_width = UnicodeWidthStr::width(separator);
     let changes_label = if files > 0 {
-        format!("editing {} ", plural(files, "file", "files"))
+        format!("editing {}", plural(files, "file", "files"))
     } else {
         String::new()
     };
+    let has_diff_stats = added > 0 || removed > 0;
     let plus = format!("+{added}");
     let minus = format!("-{removed}");
     let changes_width = if files > 0 {
         sep_width
             + UnicodeWidthStr::width(changes_label.as_str())
-            + UnicodeWidthStr::width(plus.as_str())
-            + 1
-            + UnicodeWidthStr::width(minus.as_str())
+            + if has_diff_stats {
+                1 + UnicodeWidthStr::width(plus.as_str())
+                    + 1
+                    + UnicodeWidthStr::width(minus.as_str())
+            } else {
+                0
+            }
     } else {
         0
     };
@@ -873,9 +884,12 @@ fn render_running_compact(
     if files > 0 {
         spans.push((separator.to_string(), dim_style()));
         spans.push((changes_label, dim_style()));
-        spans.push((plus, success_style()));
-        spans.push((" ".to_string(), Style::default()));
-        spans.push((minus, error_style()));
+        if has_diff_stats {
+            spans.push((" ".to_string(), dim_style()));
+            spans.push((plus, success_style()));
+            spans.push((" ".to_string(), Style::default()));
+            spans.push((minus, error_style()));
+        }
     }
     let has_counters = !counters.is_empty();
     for counter in counters {
@@ -934,14 +948,17 @@ pub(super) fn render_turn(
             let count = turn.files.len();
             parts.push((
                 format!(
-                    " · {count} file{} changed ",
+                    " · {count} file{} changed",
                     if count == 1 { "" } else { "s" }
                 ),
                 dim,
             ));
-            parts.push((format!("+{}", turn.lines_added), success_style()));
-            parts.push((" ".to_string(), dim));
-            parts.push((format!("-{}", turn.lines_removed), error_style()));
+            if turn.lines_added > 0 || turn.lines_removed > 0 {
+                parts.push((" ".to_string(), dim));
+                parts.push((format!("+{}", turn.lines_added), success_style()));
+                parts.push((" ".to_string(), dim));
+                parts.push((format!("-{}", turn.lines_removed), error_style()));
+            }
         }
         if turn.failures > 0 {
             parts.push((

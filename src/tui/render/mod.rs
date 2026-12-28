@@ -947,6 +947,79 @@ mod tests {
     }
 
     #[test]
+    fn collapsed_views_hide_all_zero_edit_rows() {
+        let mut turn = TurnView::new(0, false);
+        let mut cell = sample_cell("c1", "eval", Vec::new());
+        cell.running = true;
+        cell.description = "edit parser".into();
+        cell.editing = vec!["src/a.rs".into()];
+        cell.code = "apply patch".into();
+        turn.work.push(WorkItem::Activity(ActivityView {
+            id: "c1".into(),
+            kind: ActivityKind::Edits,
+            cells: vec![cell],
+            expanded: true,
+        }));
+        let mut lines = Vec::new();
+        let mut headers = Vec::new();
+        render_item_at(
+            &Item::Turn(turn),
+            Some(0),
+            100,
+            "⠋",
+            &mut lines,
+            &mut headers,
+        );
+        let text = lines.iter().map(line_text).collect::<Vec<_>>().join("\n");
+        assert!(text.contains("editing 1 file"), "{text}");
+        assert!(
+            !text.contains("+0") && !text.contains("-0"),
+            "declared editing without a diff must not show zero stats: {text}"
+        );
+        assert!(text.contains("└ $ apply patch"), "{text}");
+        assert!(!text.contains("└ editing"), "{text}");
+
+        let mut done = TurnView::new(0, false);
+        let mut edited = sample_cell(
+            "c2",
+            "eval",
+            vec![FileEdit {
+                path: "src/a.rs".into(),
+                status: "modified".into(),
+                added: 0,
+                removed: 0,
+                diff: "@@ -1 +1 @@\n same".into(),
+            }],
+        );
+        edited.editing = vec!["src/a.rs".into()];
+        done.work.push(WorkItem::Activity(ActivityView {
+            id: "c2".into(),
+            kind: ActivityKind::Edits,
+            cells: vec![edited],
+            expanded: true,
+        }));
+        done.running = false;
+        done.collapsed = true;
+        done.recompute_stats();
+        let mut worked = Vec::new();
+        let mut ignored = Vec::new();
+        render_item_at(
+            &Item::Turn(done),
+            Some(0),
+            100,
+            "⠋",
+            &mut worked,
+            &mut ignored,
+        );
+        let header = line_text(&worked[0]);
+        assert!(header.contains("1 file changed"), "{header}");
+        assert!(
+            !header.contains("+0") && !header.contains("-0"),
+            "Worked header omits zero diff stats: {header}"
+        );
+    }
+
+    #[test]
     fn compact_running_edit_preview_keeps_diff_colors() {
         let mut turn = TurnView::new(0, false);
         let mut edit_cell = sample_cell("c0", "eval", vec![sample_edit()]);
