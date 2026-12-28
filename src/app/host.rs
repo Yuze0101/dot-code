@@ -20,6 +20,7 @@ use crate::host::{Config, Home, SessionMeta};
 use crate::runtime::{Handle, WorkerEvent};
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
+use std::collections::VecDeque;
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{self, Receiver, Sender};
 
@@ -86,6 +87,14 @@ pub enum HostRequest {
         session_id: String,
         tool: String,
     },
+    /// Set the human/agent-readable peer name and/or role.
+    SetIdentity {
+        session_id: String,
+        #[serde(default)]
+        name: Option<String>,
+        #[serde(default)]
+        role: Option<String>,
+    },
     SetContextWindow {
         session_id: String,
         #[serde(default)]
@@ -121,6 +130,26 @@ pub enum HostRequest {
         text: String,
         #[serde(default)]
         images: Vec<WireImage>,
+        /// Optional frontend follow-up id so the queue entry can be removed later.
+        #[serde(default)]
+        id: Option<u64>,
+    },
+    /// Remove a queued follow-up by its frontend id.
+    RemoveQueued {
+        session_id: String,
+        id: u64,
+    },
+    /// Execute a direct user cell (`/run <tool> <code>`) on the session.
+    RunCell {
+        session_id: String,
+        tool: String,
+        code: String,
+        call_id: String,
+    },
+    /// Archive or unarchive a session (hosted or saved).
+    ArchiveSession {
+        session_id: String,
+        archived: bool,
     },
     SteerMessage {
         session_id: String,
@@ -164,28 +193,11 @@ pub enum HostResponse {
     Models {
         models: Vec<ModelInfo>,
     },
-}
-
-/// Session id for requests that mutate a session (used for writer-lease checks).
-fn mutating_session(request: &HostRequest) -> Option<&str> {
-    match request {
-        HostRequest::SetModel { session_id, .. }
-        | HostRequest::SetEffort { session_id, .. }
-        | HostRequest::SetTool { session_id, .. }
-        | HostRequest::SetContextWindow { session_id, .. }
-        | HostRequest::Rename { session_id, .. }
-        | HostRequest::ClearContext { session_id }
-        | HostRequest::RestoreContext { session_id }
-        | HostRequest::DropContextItem { session_id, .. }
-        | HostRequest::CancelTurn { session_id }
-        | HostRequest::SubmitTurn { session_id, .. }
-        | HostRequest::QueueMessage { session_id, .. }
-        | HostRequest::SteerMessage { session_id, .. }
-        | HostRequest::CancelJob { session_id, .. }
-        | HostRequest::CloseSession { session_id }
-        | HostRequest::RemoveSession { session_id } => Some(session_id),
-        _ => None,
-    }
+    /// A turn was submitted; `ahead` is the number of other turns that must
+    /// finish before it starts (0 means it started immediately).
+    TurnSubmitted {
+        ahead: usize,
+    },
 }
 
 /// Dispatch result: response plus an optional live subscription (only for
@@ -193,6 +205,33 @@ fn mutating_session(request: &HostRequest) -> Option<&str> {
 pub struct HostDispatch {
     pub response: HostResponse,
     pub subscriber: Option<Receiver<EventEnvelope>>,
+}
+
+/// A turn waiting for the session's current turn to finish.
+struct PendingTurn {
+    text: String,
+    images: Vec<PreparedImage>,
+}
+
+/// Snapshot for a saved (not hosted) session, built from its meta.json.
+fn snapshot_from_meta(meta: SessionMeta) -> SessionSnapshot {
+    SessionSnapshot {
+        session_id: meta.id,
+        title: meta.title,
+        cwd: meta.cwd,
+        tool: meta.tool,
+        model: meta.model,
+        effort: meta.reasoning_effort,
+        name: meta.name,
+        role: meta.role,
+        context_window_override: meta.context_window_override,
+        archived: meta.archived,
+        tools: Vec::new(),
+        running: false,
+        jobs_running: Vec::new(),
+        peer_alerts: Vec::new(),
+        history: None,
+    }
 }
 
 /// Outcome of one `SessionHost::tick`.
@@ -211,6 +250,12 @@ pub struct SessionHost {
     controllers: HashMap<String, SessionController>,
     /// Single-writer lease holder per session (connected client id).
     writers: HashMap<String, String>,
+    /// Attached client count per session; the host closes a session once the
+    /// last attachment detaches and no turn is running (releasing the lock).
+    attachments: HashMap<String, usize>,
+    /// Inputs submitted while a turn was already running; started at the next
+    /// turn boundary so any client can send messages without fighting.
+    pending_turns: HashMap<String, VecDeque<PendingTurn>>,
     shutdown_requested: bool,
     bus: SessionEventBus,
     worker_tx: Sender<WorkerEvent>,
@@ -226,6 +271,8 @@ impl SessionHost {
             extra_dirs,
             controllers: HashMap::new(),
             writers: HashMap::new(),
+            attachments: HashMap::new(),
+            pending_turns: HashMap::new(),
             shutdown_requested: false,
             bus: SessionEventBus::new(),
             worker_tx,
@@ -369,7 +416,32 @@ impl SessionHost {
             }
         }
         response.writer_client = self.writers.get(&id).cloned();
+        *self.attachments.entry(id).or_default() += 1;
         Ok((response, rx))
+    }
+
+    /// Release one attachment for a session. When no attachments remain and no
+    /// turn is in flight, the session is closed so its `.lock` is released.
+    pub fn detach_session(&mut self, session_id: &str) {
+        let id =
+            session::resolve_id(&self.home, session_id).unwrap_or_else(|_| session_id.to_string());
+        if let Some(count) = self.attachments.get_mut(&id) {
+            *count = count.saturating_sub(1);
+        }
+        let count = self.attachments.get(&id).copied().unwrap_or(0);
+        if count > 0 {
+            return;
+        }
+        self.attachments.remove(&id);
+        self.pending_turns.remove(&id);
+        self.writers.remove(&id);
+        let idle = self
+            .controllers
+            .get(&id)
+            .is_some_and(|controller| !controller.is_running());
+        if idle {
+            let _ = self.close_session(&id);
+        }
     }
 
     /// Release all writer leases held by a disconnected client.
@@ -395,18 +467,6 @@ impl SessionHost {
                     .insert(session_id.to_string(), client.to_string());
                 Ok(())
             }
-        }
-    }
-
-    fn check_writer(&self, session_id: &str, client: Option<&str>) -> Result<(), String> {
-        let Some(holder) = self.writers.get(session_id) else {
-            return Ok(());
-        };
-        match client {
-            Some(client) if client != holder => Err(format!(
-                "session {session_id} is write-leased by {holder}; client {client} is read-only"
-            )),
-            _ => Ok(()),
         }
     }
 
@@ -491,6 +551,11 @@ impl SessionHost {
     }
 
     pub fn set_model(&mut self, id: &str, model: Option<&str>) -> Result<SessionSnapshot, String> {
+        if !self.controllers.contains_key(id) {
+            let mut session = session::open(&self.home, id)?;
+            session::set_model(&mut session, model)?;
+            return Ok(snapshot_from_meta(session.meta));
+        }
         {
             let controller = self
                 .controllers
@@ -506,6 +571,11 @@ impl SessionHost {
         id: &str,
         effort: Option<&str>,
     ) -> Result<SessionSnapshot, String> {
+        if !self.controllers.contains_key(id) {
+            let mut session = session::open(&self.home, id)?;
+            session::set_effort(&mut session, effort)?;
+            return Ok(snapshot_from_meta(session.meta));
+        }
         {
             let controller = self
                 .controllers
@@ -518,6 +588,11 @@ impl SessionHost {
     }
 
     pub fn set_tool(&mut self, id: &str, tool: &str) -> Result<SessionSnapshot, String> {
+        if !self.controllers.contains_key(id) {
+            let mut session = session::open(&self.home, id)?;
+            session::set_tool(&mut session, tool)?;
+            return Ok(snapshot_from_meta(session.meta));
+        }
         {
             let controller = self
                 .controllers
@@ -533,6 +608,11 @@ impl SessionHost {
         id: &str,
         window: Option<u64>,
     ) -> Result<SessionSnapshot, String> {
+        if !self.controllers.contains_key(id) {
+            let mut session = session::open(&self.home, id)?;
+            session::set_context_window(&mut session, window)?;
+            return Ok(snapshot_from_meta(session.meta));
+        }
         {
             let controller = self
                 .controllers
@@ -544,6 +624,10 @@ impl SessionHost {
     }
 
     pub fn rename(&mut self, id: &str, title: &str) -> Result<SessionSnapshot, String> {
+        if !self.controllers.contains_key(id) {
+            session::rename_saved(&self.home, id, title)?;
+            return Ok(snapshot_from_meta(session::meta(&self.home, id)?));
+        }
         {
             let controller = self
                 .controllers
@@ -630,19 +714,29 @@ impl SessionHost {
         text: String,
         images: Vec<PreparedImage>,
         pending_steers: Vec<SteerMessage>,
-    ) -> Result<(), String> {
+    ) -> Result<usize, String> {
         let home = self.home.clone();
         let config = self.config.clone();
         let tx = self.worker_tx.clone();
-        {
-            let controller = self
-                .controllers
-                .get_mut(id)
-                .ok_or_else(|| format!("session {id} is not hosted"))?;
+        let running = self
+            .controllers
+            .get(id)
+            .ok_or_else(|| format!("session {id} is not hosted"))?
+            .is_running();
+        let ahead = if running {
+            // Another turn is in flight (possibly from another client): keep
+            // this input and start it at the next turn boundary.
+            let queue = self.pending_turns.entry(id.to_string()).or_default();
+            let ahead = 1 + queue.len();
+            queue.push_back(PendingTurn { text, images });
+            ahead
+        } else {
+            let controller = self.controllers.get_mut(id).unwrap();
             controller.start_turn(&home, &config, text, images, pending_steers, Vec::new(), tx)?;
-        }
+            0
+        };
         self.refresh_snapshot(id)?;
-        Ok(())
+        Ok(ahead)
     }
 
     /// Publish an application-originated event (jobs/peers/custom) on a
@@ -684,10 +778,54 @@ impl SessionHost {
                         self.controllers.insert(id.clone(), controller);
                     }
                     let _ = self.refresh_snapshot(&id);
+                    self.start_pending_turn(&id);
                 }
             }
         }
         drained
+    }
+
+    /// Start the next queued input for a session once it has gone idle.
+    fn start_pending_turn(&mut self, id: &str) {
+        let Some(next) = self
+            .pending_turns
+            .get_mut(id)
+            .and_then(|queue| queue.pop_front())
+        else {
+            self.pending_turns.remove(id);
+            return;
+        };
+        let home = self.home.clone();
+        let config = self.config.clone();
+        let tx = self.worker_tx.clone();
+        let started = match self.controllers.get_mut(id) {
+            Some(controller) if !controller.is_running() => controller
+                .start_turn(
+                    &home,
+                    &config,
+                    next.text,
+                    next.images,
+                    Vec::new(),
+                    Vec::new(),
+                    tx,
+                )
+                .is_ok(),
+            Some(_) => {
+                // A new turn started in between: keep it for the next boundary.
+                self.pending_turns
+                    .entry(id.to_string())
+                    .or_default()
+                    .push_front(next);
+                false
+            }
+            None => false,
+        };
+        if started {
+            let _ = self.refresh_snapshot(id);
+        }
+        if self.pending_turns.get(id).is_some_and(VecDeque::is_empty) {
+            self.pending_turns.remove(id);
+        }
     }
 }
 
@@ -705,9 +843,10 @@ impl SessionHost {
         client: Option<&str>,
         request: HostRequest,
     ) -> Result<HostDispatch, String> {
-        if let Some(session_id) = mutating_session(&request) {
-            self.check_writer(session_id, client)?;
-        }
+        // Leases are advisory: the host serializes all commands so any attached
+        // client can send messages and change settings. `writer` only tells a
+        // frontend whether it is the primary controller.
+        let _ = client;
         let response = match request {
             HostRequest::ListSessions => HostResponse::Sessions {
                 sessions: self.list_sessions(),
@@ -754,11 +893,12 @@ impl SessionHost {
                 });
             }
             HostRequest::Detach { session_id } => {
-                if let Some(holder) = self.writers.get(&session_id)
-                    && client == Some(holder.as_str())
+                if let Some(holder) = self.writers.get(&session_id).cloned()
+                    && (client.is_none() || client == Some(holder.as_str()))
                 {
                     self.writers.remove(&session_id);
                 }
+                self.detach_session(&session_id);
                 HostResponse::Done
             }
             HostRequest::Stats { session, cwd } => {
@@ -793,6 +933,22 @@ impl SessionHost {
             HostRequest::SetTool { session_id, tool } => HostResponse::Snapshot {
                 snapshot: self.set_tool(&session_id, &tool)?,
             },
+            HostRequest::SetIdentity {
+                session_id,
+                name,
+                role,
+            } => {
+                {
+                    let controller = self
+                        .controllers
+                        .get_mut(&session_id)
+                        .ok_or_else(|| format!("session {session_id} is not hosted"))?;
+                    controller.set_identity(name.as_deref(), role.as_deref())?;
+                }
+                HostResponse::Snapshot {
+                    snapshot: self.refresh_snapshot(&session_id)?,
+                }
+            }
             HostRequest::SetContextWindow { session_id, window } => HostResponse::Snapshot {
                 snapshot: self.set_context_window(&session_id, window)?,
             },
@@ -826,18 +982,59 @@ impl SessionHost {
                 for (index, steer) in steers.iter().enumerate() {
                     pending_steers.push(steer.to_message(Some(index as u64))?);
                 }
-                self.submit_turn(&session_id, text, prepared, pending_steers)?;
-                HostResponse::Done
+                let ahead = self.submit_turn(&session_id, text, prepared, pending_steers)?;
+                HostResponse::TurnSubmitted { ahead }
             }
             HostRequest::QueueMessage {
                 session_id,
                 text,
                 images,
+                id,
             } => {
-                let message = WireSteer { text, images }.to_message(None)?;
+                let message = WireSteer { text, images }.to_message(id)?;
                 HostResponse::Bool {
                     value: self.queue_message(&session_id, message)?,
                 }
+            }
+            HostRequest::RemoveQueued { session_id, id } => {
+                let controller = self
+                    .controllers
+                    .get_mut(&session_id)
+                    .ok_or_else(|| format!("session {session_id} is not hosted"))?;
+                controller.remove_queued_id(id);
+                HostResponse::Done
+            }
+            HostRequest::RunCell {
+                session_id,
+                tool,
+                code,
+                call_id,
+            } => {
+                let tx = self.worker_tx.clone();
+                let controller = self
+                    .controllers
+                    .get_mut(&session_id)
+                    .ok_or_else(|| format!("session {session_id} is not hosted"))?;
+                controller.start_user_cell(tool, code, call_id, tx)?;
+                self.refresh_snapshot(&session_id)?;
+                HostResponse::Done
+            }
+            HostRequest::ArchiveSession {
+                session_id,
+                archived,
+            } => {
+                if self.controllers.contains_key(&session_id) {
+                    let controller = self.controllers.get_mut(&session_id).unwrap();
+                    controller.archive_current(archived)?;
+                } else {
+                    session::archive_saved(&self.home, &session_id, archived)?;
+                }
+                let snapshot = if self.controllers.contains_key(&session_id) {
+                    self.refresh_snapshot(&session_id)?
+                } else {
+                    snapshot_from_meta(session::meta(&self.home, &session_id)?)
+                };
+                HostResponse::Snapshot { snapshot }
             }
             HostRequest::SteerMessage {
                 session_id,
@@ -1033,6 +1230,7 @@ mod tests {
                 session_id: id.clone(),
                 text: "later".to_string(),
                 images: Vec::new(),
+                id: None,
             })
             .unwrap();
         assert!(matches!(

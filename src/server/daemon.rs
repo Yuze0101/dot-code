@@ -54,7 +54,9 @@ pub fn ensure_run_dir(home: &Home) -> Result<PathBuf, String> {
 struct Connection {
     id: String,
     stream: UnixStream,
-    subscriber: Option<Receiver<crate::app::protocol::EventEnvelope>>,
+    /// Session event subscriptions on this connection, keyed by session id.
+    /// A client may attach to multiple sessions over one socket.
+    subscribers: std::collections::HashMap<String, Receiver<crate::app::protocol::EventEnvelope>>,
 }
 
 fn write_line(stream: &mut UnixStream, line: &str) -> bool {
@@ -129,7 +131,7 @@ pub fn serve(home: Home, config: Config, extra_dirs: Vec<PathBuf>) -> Result<(),
                 connections.push(Connection {
                     id,
                     stream,
-                    subscriber: None,
+                    subscribers: std::collections::HashMap::new(),
                 });
             }
             Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {}
@@ -145,10 +147,15 @@ pub fn serve(home: Home, config: Config, extra_dirs: Vec<PathBuf>) -> Result<(),
             };
             match line {
                 Some(line) => {
-                    let (response, subscriber) =
-                        rpc::handle_line_dispatch(&mut host, Some(&id), &line);
-                    if let Some(rx) = subscriber {
-                        connections[index].subscriber = Some(rx);
+                    let (response, change) = rpc::handle_line_dispatch(&mut host, Some(&id), &line);
+                    match change {
+                        Some(rpc::SubscriberChange::Attach { session_id, rx }) => {
+                            connections[index].subscribers.insert(session_id, rx);
+                        }
+                        Some(rpc::SubscriberChange::Detach { session_id }) => {
+                            connections[index].subscribers.remove(&session_id);
+                        }
+                        None => {}
                     }
                     if !write_line(&mut connections[index].stream, &response) {
                         let conn = connections.remove(index);
@@ -158,42 +165,55 @@ pub fn serve(home: Home, config: Config, extra_dirs: Vec<PathBuf>) -> Result<(),
                 None => {
                     let conn = connections.remove(index);
                     host.release_client(&conn.id);
+                    for session_id in conn.subscribers.keys() {
+                        host.detach_session(session_id);
+                    }
                     let _ = conn.stream.shutdown(std::net::Shutdown::Both);
                 }
             }
         }
 
-        // Periodically pump worker events and jobs/peers changes.
+        // Pump finished/pending worker events quickly so streaming stays snappy.
+        host.drain_worker_events();
+
+        // Periodically run the jobs/peers refresh tick.
         if last_tick.elapsed() >= TICK_INTERVAL {
             host.tick();
             last_tick = Instant::now();
         }
 
-        // Forward queued events to every subscriber.
+        // Forward queued events to every subscriber (one receiver per attached
+        // session on each connection).
         let mut failed: Vec<usize> = Vec::new();
         for (index, conn) in connections.iter_mut().enumerate() {
-            let Some(rx) = &conn.subscriber else {
-                continue;
-            };
-            loop {
-                match rx.try_recv() {
-                    Ok(envelope) => {
-                        if !write_line(&mut conn.stream, &rpc::encode_event(&envelope)) {
-                            failed.push(index);
+            let mut dead = Vec::new();
+            for (session_id, rx) in conn.subscribers.iter() {
+                loop {
+                    match rx.try_recv() {
+                        Ok(envelope) => {
+                            if !write_line(&mut conn.stream, &rpc::encode_event(&envelope)) {
+                                failed.push(index);
+                                break;
+                            }
+                        }
+                        Err(std::sync::mpsc::TryRecvError::Empty) => break,
+                        Err(std::sync::mpsc::TryRecvError::Disconnected) => {
+                            dead.push(session_id.clone());
                             break;
                         }
                     }
-                    Err(std::sync::mpsc::TryRecvError::Empty) => break,
-                    Err(std::sync::mpsc::TryRecvError::Disconnected) => {
-                        conn.subscriber = None;
-                        break;
-                    }
                 }
+            }
+            for session_id in dead {
+                conn.subscribers.remove(&session_id);
             }
         }
         for index in failed.into_iter().rev() {
             let conn = connections.remove(index);
             host.release_client(&conn.id);
+            for session_id in conn.subscribers.keys() {
+                host.detach_session(session_id);
+            }
             let _ = conn.stream.shutdown(std::net::Shutdown::Both);
         }
 

@@ -34,14 +34,33 @@ pub mod client {
         pub fn attach(&mut self, _request: AttachRequest) -> Result<AttachResponse, String> {
             Err("local daemon transport is only implemented on Unix".to_string())
         }
+        pub fn detach(&mut self, _session_id: &str) -> Result<(), String> {
+            Err("local daemon transport is only implemented on Unix".to_string())
+        }
         pub fn next_event(
             &mut self,
             _timeout: Option<Duration>,
         ) -> Result<Option<EventEnvelope>, String> {
             Err("local daemon transport is only implemented on Unix".to_string())
         }
+        pub fn next_event_for(
+            &mut self,
+            _session_id: &str,
+            _timeout: Option<Duration>,
+        ) -> Result<Option<EventEnvelope>, String> {
+            Err("local daemon transport is only implemented on Unix".to_string())
+        }
         pub fn take_events(&mut self) -> Vec<EventEnvelope> {
             Vec::new()
+        }
+        pub fn take_events_for(&mut self, _session_id: &str) -> Vec<EventEnvelope> {
+            Vec::new()
+        }
+        pub fn drain_available(&mut self) -> Vec<EventEnvelope> {
+            Vec::new()
+        }
+        pub fn shutdown(&mut self) -> Result<(), String> {
+            Err("local daemon transport is only implemented on Unix".to_string())
         }
     }
 }

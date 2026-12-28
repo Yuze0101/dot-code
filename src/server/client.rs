@@ -1,4 +1,8 @@
 //! Blocking local daemon client (Unix domain socket + JSON-RPC lines).
+//!
+//! One connection can attach to several sessions: event notifications carry a
+//! `session_id` in their `EventEnvelope`, and `next_event_for` returns the next
+//! event for a specific session while buffering events for other sessions.
 use crate::app::host::{HostRequest, HostResponse};
 use crate::app::protocol::{
     AttachRequest, AttachResponse, EventEnvelope, JsonRpcError, JsonRpcRequest, RPC_METHOD_REQUEST,
@@ -18,7 +22,8 @@ pub struct Client {
     writer: UnixStream,
     reader: BufReader<UnixStream>,
     next_id: u64,
-    pending: VecDeque<EventEnvelope>,
+    /// Received events not yet consumed by `next_event*`/`take_*`.
+    incoming: VecDeque<EventEnvelope>,
 }
 
 impl Client {
@@ -32,14 +37,27 @@ impl Client {
     /// `DOT_CODE_DAEMON_BIN`, a sibling `dot-code` binary, the current
     /// executable, or `PATH`.
     pub fn connect_or_spawn(home: &Home) -> Result<Self, String> {
+        Self::connect_or_spawn_with_dirs(home, &[])
+    }
+
+    /// Like `connect_or_spawn`, but passes extra code-mode directories to a
+    /// newly spawned daemon (`--code-modes-dir`). An already-running daemon is
+    /// used as-is.
+    pub fn connect_or_spawn_with_dirs(
+        home: &Home,
+        extra_dirs: &[std::path::PathBuf],
+    ) -> Result<Self, String> {
         if let Ok(client) = Self::connect(home) {
             return Ok(client);
         }
         ensure_run_dir(home)?;
         let exe = Self::resolve_daemon_exe()?;
         let mut command = Command::new(exe);
+        command.arg("daemon");
+        for dir in extra_dirs {
+            command.arg("--code-modes-dir").arg(dir);
+        }
         command
-            .arg("daemon")
             .env("DOT_CODE_HOME", home.root())
             .stdin(Stdio::null())
             .stdout(Stdio::null())
@@ -74,8 +92,8 @@ impl Client {
     }
 
     /// Resolve the `dot-code` executable used to auto-spawn a daemon.
-    /// Preference order: explicit env override, sibling of the current exe,
-    /// the current exe itself when it is the CLI binary, then `PATH`.
+    /// Preference order: explicit env override, the current exe itself when it
+    /// is the CLI binary, a sibling `dot-code`, then `PATH`.
     fn resolve_daemon_exe() -> Result<std::path::PathBuf, String> {
         if let Some(path) =
             std::env::var_os("DOT_CODE_DAEMON_BIN").filter(|value| !value.is_empty())
@@ -111,31 +129,23 @@ impl Client {
             writer,
             reader: BufReader::new(stream),
             next_id: 1,
-            pending: VecDeque::new(),
+            incoming: VecDeque::new(),
         })
     }
 
     /// Send a request and wait for its response. Any event notifications
-    /// arriving before the response are queued for `next_event`/`take_events`.
+    /// arriving before the response are buffered for `next_event*`.
     pub fn request(&mut self, request: HostRequest) -> Result<HostResponse, JsonRpcError> {
         let id = self.next_id;
         self.next_id += 1;
         let line = JsonRpcRequest::new(id, RPC_METHOD_REQUEST, request)
             .map(|request| serde_json::to_string(&request).unwrap_or_default())
             .unwrap_or_default();
-        self.write_line(&line).map_err(|message| JsonRpcError {
-            code: crate::app::protocol::RPC_INTERNAL_ERROR,
-            message,
-            data: None,
-        })?;
+        self.write_line(&line).map_err(internal_error)?;
         loop {
-            let line = self.read_line().map_err(|message| JsonRpcError {
-                code: crate::app::protocol::RPC_INTERNAL_ERROR,
-                message,
-                data: None,
-            })?;
+            let line = self.read_line().map_err(internal_error)?;
             if let Ok(Some(envelope)) = rpc::parse_event(&line) {
-                self.pending.push_back(envelope);
+                self.incoming.push_back(envelope);
                 continue;
             }
             match rpc::parse_response(&line) {
@@ -152,63 +162,109 @@ impl Client {
     }
 
     /// Attach to a session and return its snapshot + replay; subsequent events
-    /// arrive via `next_event`.
+    /// arrive via `next_event_for` / `next_event`.
     pub fn attach(&mut self, request: AttachRequest) -> Result<AttachResponse, JsonRpcError> {
         match self.request(HostRequest::Attach(request))? {
             HostResponse::Attached { attach } => Ok(attach),
-            other => Err(JsonRpcError {
-                code: crate::app::protocol::RPC_INTERNAL_ERROR,
-                message: format!("unexpected attach response: {other:?}"),
-                data: None,
-            }),
+            other => Err(internal_error(format!(
+                "unexpected attach response: {other:?}"
+            ))),
         }
     }
 
-    /// Next queued or incoming event, waiting up to `timeout` (blocking when
-    /// `None`).
+    /// Detach from a session (its events stay buffered if already received).
+    pub fn detach(&mut self, session_id: &str) -> Result<(), JsonRpcError> {
+        self.request(HostRequest::Detach {
+            session_id: session_id.to_string(),
+        })
+        .map(|_| ())
+    }
+
+    /// Next event for any attached session, waiting up to `timeout` (blocking
+    /// when `None`).
     pub fn next_event(
         &mut self,
         timeout: Option<Duration>,
     ) -> Result<Option<EventEnvelope>, String> {
-        if let Some(event) = self.pending.pop_front() {
+        if let Some(event) = self.incoming.pop_front() {
             return Ok(Some(event));
         }
-        self.reader
-            .get_ref()
-            .set_read_timeout(timeout)
-            .map_err(|error| format!("cannot set read timeout: {error}"))?;
-        let deadline = timeout.map(|timeout| Instant::now() + timeout);
-        let result = loop {
-            let mut line = String::new();
-            match self.reader.read_line(&mut line) {
-                Ok(0) => break Ok(None),
-                Ok(_) => {
-                    if let Ok(Some(envelope)) = rpc::parse_event(line.trim_end()) {
-                        break Ok(Some(envelope));
-                    }
-                    // Ignore unrelated response lines.
-                }
-                Err(error)
-                    if error.kind() == std::io::ErrorKind::WouldBlock
-                        || error.kind() == std::io::ErrorKind::TimedOut =>
-                {
-                    break Ok(None);
-                }
-                Err(error) => break Err(format!("read failed: {error}")),
-            }
-            if let Some(deadline) = deadline
-                && Instant::now() >= deadline
-            {
-                break Ok(None);
-            }
-        };
-        let _ = self.reader.get_ref().set_read_timeout(None);
-        result
+        self.wait_for_event(None, timeout)
     }
 
-    /// Drain events already buffered by earlier requests.
+    /// Next event for a specific session. Events for other sessions stay
+    /// buffered in arrival order.
+    pub fn next_event_for(
+        &mut self,
+        session_id: &str,
+        timeout: Option<Duration>,
+    ) -> Result<Option<EventEnvelope>, String> {
+        if let Some(position) = self
+            .incoming
+            .iter()
+            .position(|envelope| envelope.session_id == session_id)
+        {
+            return Ok(self.incoming.remove(position));
+        }
+        self.wait_for_event(Some(session_id), timeout)
+    }
+
+    /// Max cursor seen for a session among buffered events (if any).
+    pub fn buffered_cursor(&self, session_id: &str) -> Option<u64> {
+        self.incoming
+            .iter()
+            .filter(|envelope| envelope.session_id == session_id)
+            .map(|envelope| envelope.seq)
+            .max()
+    }
+
+    /// Take all buffered events (for every session).
     pub fn take_events(&mut self) -> Vec<EventEnvelope> {
-        self.pending.drain(..).collect()
+        self.incoming.drain(..).collect()
+    }
+
+    /// Take buffered events for one session, preserving other sessions' events.
+    pub fn take_events_for(&mut self, session_id: &str) -> Vec<EventEnvelope> {
+        let mut kept = VecDeque::new();
+        let mut taken = Vec::new();
+        while let Some(envelope) = self.incoming.pop_front() {
+            if envelope.session_id == session_id {
+                taken.push(envelope);
+            } else {
+                kept.push_back(envelope);
+            }
+        }
+        self.incoming = kept;
+        taken
+    }
+
+    /// Non-blocking read of any lines the daemon has already sent, buffering
+    /// event notifications and discarding responses (only call this when no
+    /// request is outstanding, or responses will be lost).
+    pub fn drain_available(&mut self) -> Vec<EventEnvelope> {
+        let mut lines = Vec::new();
+        if self
+            .reader
+            .get_ref()
+            .set_read_timeout(Some(Duration::from_millis(1)))
+            .is_ok()
+        {
+            loop {
+                let mut line = String::new();
+                match self.reader.read_line(&mut line) {
+                    Ok(0) => break,
+                    Ok(_) => lines.push(line),
+                    Err(_) => break,
+                }
+            }
+            let _ = self.reader.get_ref().set_read_timeout(None);
+        }
+        for line in lines {
+            if let Ok(Some(envelope)) = rpc::parse_event(line.trim_end()) {
+                self.incoming.push_back(envelope);
+            }
+        }
+        self.take_events()
     }
 
     /// Ask the daemon to stop (best effort).
@@ -216,6 +272,54 @@ impl Client {
         match self.request(HostRequest::Shutdown) {
             Ok(_) => Ok(()),
             Err(error) => Err(error.message),
+        }
+    }
+
+    fn wait_for_event(
+        &mut self,
+        session_filter: Option<&str>,
+        timeout: Option<Duration>,
+    ) -> Result<Option<EventEnvelope>, String> {
+        let matches = |envelope: &EventEnvelope| {
+            session_filter.is_none_or(|session_id| envelope.session_id == session_id)
+        };
+        let deadline = timeout.map(|timeout| Instant::now() + timeout);
+        loop {
+            if let Some(position) = self.incoming.iter().position(|envelope| matches(envelope)) {
+                return Ok(self.incoming.remove(position));
+            }
+            let remaining = match deadline {
+                Some(deadline) => {
+                    let remaining = deadline.saturating_duration_since(Instant::now());
+                    if remaining.is_zero() {
+                        return Ok(None);
+                    }
+                    Some(remaining)
+                }
+                None => None,
+            };
+            self.reader
+                .get_ref()
+                .set_read_timeout(remaining)
+                .map_err(|error| format!("cannot set read timeout: {error}"))?;
+            let mut line = String::new();
+            let outcome = self.reader.read_line(&mut line);
+            let _ = self.reader.get_ref().set_read_timeout(None);
+            match outcome {
+                Ok(0) => return Ok(None),
+                Ok(_) => {
+                    if let Ok(Some(envelope)) = rpc::parse_event(line.trim_end()) {
+                        self.incoming.push_back(envelope);
+                    }
+                }
+                Err(error)
+                    if error.kind() == std::io::ErrorKind::WouldBlock
+                        || error.kind() == std::io::ErrorKind::TimedOut =>
+                {
+                    return Ok(None);
+                }
+                Err(error) => return Err(format!("read failed: {error}")),
+            }
         }
     }
 
@@ -236,5 +340,13 @@ impl Client {
             return Err("daemon closed the connection".to_string());
         }
         Ok(line)
+    }
+}
+
+fn internal_error(message: String) -> JsonRpcError {
+    JsonRpcError {
+        code: crate::app::protocol::RPC_INTERNAL_ERROR,
+        message,
+        data: None,
     }
 }

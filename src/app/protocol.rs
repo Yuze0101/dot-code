@@ -88,6 +88,17 @@ pub struct SessionSnapshot {
     pub tool: String,
     pub model: Option<String>,
     pub effort: Option<String>,
+    #[serde(default)]
+    pub name: Option<String>,
+    #[serde(default)]
+    pub role: Option<String>,
+    #[serde(default)]
+    pub context_window_override: Option<u64>,
+    #[serde(default)]
+    pub archived: bool,
+    /// Code mode IDs available in this workspace (for frontend `/tool` pickers).
+    #[serde(default)]
+    pub tools: Vec<String>,
     pub running: bool,
     pub jobs_running: Vec<WireJob>,
     pub peer_alerts: Vec<String>,
@@ -358,6 +369,11 @@ mod tests {
             tool: "auto".to_string(),
             model: None,
             effort: None,
+            name: None,
+            role: None,
+            context_window_override: None,
+            archived: false,
+            tools: Vec::new(),
             running: false,
             jobs_running: Vec::new(),
             peer_alerts: Vec::new(),

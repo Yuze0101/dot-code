@@ -37,6 +37,7 @@ pub struct SessionController {
     session_id: Option<String>,
     cached_meta: Option<SessionMeta>,
     cached_dir: Option<PathBuf>,
+    cached_tools: Vec<String>,
     jobs_control: Option<JobControl>,
     job_monitor: JobMonitor,
     jobs_running: Vec<JobView>,
@@ -121,6 +122,11 @@ impl SessionController {
             tool: meta.tool.clone(),
             model: meta.model.clone(),
             effort: meta.reasoning_effort.clone(),
+            name: meta.name.clone(),
+            role: meta.role.clone(),
+            context_window_override: meta.context_window_override,
+            archived: meta.archived,
+            tools: self.cached_tools.clone(),
             running: self.is_running(),
             jobs_running: self.jobs_running.iter().map(WireJob::from).collect(),
             peer_alerts: self.peer_alerts.clone(),
@@ -147,6 +153,7 @@ impl SessionController {
         let changed = self.session_id.as_deref() != Some(session_id.as_str());
         self.cached_meta = Some(handle.session.meta.clone());
         self.cached_dir = Some(handle.session.dir.clone());
+        self.cached_tools = handle.runtime.manifests().keys().cloned().collect();
         if changed {
             self.job_monitor.reset();
             self.jobs_running.clear();
@@ -169,6 +176,7 @@ impl SessionController {
         self.session_id = None;
         self.cached_meta = None;
         self.cached_dir = None;
+        self.cached_tools.clear();
         self.handle.take()
     }
 
@@ -328,6 +336,15 @@ impl SessionController {
             self.pending.tool = Some(tool.to_string());
             Ok(false)
         }
+    }
+
+    pub fn set_identity(&mut self, name: Option<&str>, role: Option<&str>) -> Result<(), String> {
+        let Some(handle) = self.handle.as_mut() else {
+            return Err("No active session".to_string());
+        };
+        session::set_identity(&mut handle.session, name, role)?;
+        self.sync_cached_meta();
+        Ok(())
     }
 
     pub fn set_context_window(&mut self, window: Option<u64>) -> Result<bool, String> {

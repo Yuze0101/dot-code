@@ -12,14 +12,25 @@ use crate::app::protocol::{
 };
 use serde_json::Value;
 
+/// Subscriber bookkeeping a transport must apply after a request.
+pub enum SubscriberChange {
+    /// A session subscription was created; forward its events to the client.
+    Attach {
+        session_id: String,
+        rx: std::sync::mpsc::Receiver<EventEnvelope>,
+    },
+    /// The client detached from a session; drop its subscription.
+    Detach { session_id: String },
+}
+
 /// Decode one newline-delimited request line and route it to the host.
-/// Returns the response line plus an optional subscription receiver (for
-/// `attach`), which the daemon keeps to forward live events.
+/// Returns the response line plus an optional subscriber change (attach or
+/// detach) for the transport to apply.
 pub fn handle_line_dispatch(
     host: &mut crate::app::host::SessionHost,
     client: Option<&str>,
     line: &str,
-) -> (String, Option<std::sync::mpsc::Receiver<EventEnvelope>>) {
+) -> (String, Option<SubscriberChange>) {
     let request: JsonRpcRequest = match serde_json::from_str(line) {
         Ok(request) => request,
         Err(error) => {
@@ -67,13 +78,29 @@ pub fn handle_line_dispatch(
             );
         }
     };
+    let detach_id = match &host_request {
+        HostRequest::Detach { session_id } => Some(session_id.clone()),
+        _ => None,
+    };
     match host.dispatch_from(client, host_request) {
         Ok(dispatch) => {
+            let change = match dispatch.response {
+                HostResponse::Attached { ref attach } if dispatch.subscriber.is_some() => {
+                    Some(SubscriberChange::Attach {
+                        session_id: attach.session_id.clone(),
+                        rx: dispatch.subscriber.unwrap(),
+                    })
+                }
+                _ if detach_id.is_some() => Some(SubscriberChange::Detach {
+                    session_id: detach_id.unwrap(),
+                }),
+                _ => None,
+            };
             let response = match JsonRpcResponse::success(id.clone(), dispatch.response) {
                 Ok(response) => response,
                 Err(error) => JsonRpcResponse::error(id, RPC_INTERNAL_ERROR, error),
             };
-            (encode_response(response), dispatch.subscriber)
+            (encode_response(response), change)
         }
         Err(error) => {
             let code = rpc_error_code(&error);
@@ -307,7 +334,8 @@ mod tests {
         assert!(!attach.writer);
         assert_eq!(attach.writer_client.as_deref(), Some("c1"));
 
-        // c2 mutating the session is rejected; c1 is allowed.
+        // Leases are advisory: a non-owner mutating request is accepted and the
+        // host applies commands in order.
         let rename_line = request_line(
             4,
             &HostRequest::Rename {
@@ -315,14 +343,12 @@ mod tests {
                 title: "new".to_string(),
             },
         );
-        let denied = parse_response(&handle_line(&mut host, Some("c2"), &rename_line))
+        let renamed = parse_response(&handle_line(&mut host, Some("c2"), &rename_line))
             .unwrap()
-            .unwrap_err();
-        assert_eq!(denied.code, RPC_SESSION_ERROR);
-        assert!(
-            parse_response(&handle_line(&mut host, Some("c1"), &rename_line))
-                .unwrap()
-                .is_ok()
-        );
+            .unwrap();
+        let HostResponse::Snapshot { snapshot } = renamed else {
+            panic!("expected snapshot");
+        };
+        assert_eq!(snapshot.title, "new");
     }
 }

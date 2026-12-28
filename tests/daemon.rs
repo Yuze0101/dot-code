@@ -105,7 +105,7 @@ fn daemon_serves_create_attach_and_forwards_events_over_socket() {
 }
 
 #[test]
-fn daemon_enforces_single_writer_lease_and_releases_on_detach() {
+fn daemon_lease_is_advisory_and_host_serializes_commands_from_any_client() {
     let temp = tempfile::tempdir().unwrap();
     let home = Home::at(temp.path().join("home"));
     home.ensure().unwrap();
@@ -140,7 +140,8 @@ fn daemon_enforces_single_writer_lease_and_releases_on_detach() {
     assert!(attach_first.writer);
     let owner = attach_first.writer_client.clone().expect("owner id");
 
-    // Second writer request is attached read-only.
+    // Second writer request reports the lease holder, but does not block it
+    // from sending commands: the host serializes all client input.
     let attach_second = second
         .attach(AttachRequest {
             session_id: id.clone(),
@@ -151,28 +152,31 @@ fn daemon_enforces_single_writer_lease_and_releases_on_detach() {
     assert!(!attach_second.writer);
     assert_eq!(attach_second.writer_client.as_deref(), Some(owner.as_str()));
 
-    // Second client cannot rename while first owns the lease.
-    let denied = second
+    // A non-owner client can still rename; the host applies it in order.
+    let renamed_by_second = second
         .request(HostRequest::Rename {
             session_id: id.clone(),
-            title: "nope".to_string(),
+            title: "renamed-by-second".to_string(),
         })
-        .expect_err("read-only client rejected");
-    assert!(denied.message.contains("write-leased"), "{denied:?}");
-
-    // Owner can rename.
-    let renamed = first
-        .request(HostRequest::Rename {
-            session_id: id.clone(),
-            title: "renamed".to_string(),
-        })
-        .expect("owner rename");
-    let HostResponse::Snapshot { snapshot } = renamed else {
+        .expect("non-owner rename accepted");
+    let HostResponse::Snapshot { snapshot } = renamed_by_second else {
         panic!("expected snapshot");
     };
-    assert_eq!(snapshot.title, "renamed");
+    assert_eq!(snapshot.title, "renamed-by-second");
 
-    // Detach releases the lease; second client can claim it.
+    // The owner can rename too and sees the latest state.
+    let renamed_by_owner = first
+        .request(HostRequest::Rename {
+            session_id: id.clone(),
+            title: "renamed-by-owner".to_string(),
+        })
+        .expect("owner rename");
+    let HostResponse::Snapshot { snapshot } = renamed_by_owner else {
+        panic!("expected snapshot");
+    };
+    assert_eq!(snapshot.title, "renamed-by-owner");
+
+    // Detach releases the lease; the second client can claim it.
     first
         .request(HostRequest::Detach {
             session_id: id.clone(),
@@ -423,17 +427,52 @@ fn two_clients_share_one_live_turn_and_stats_models_over_daemon() {
     assert_eq!(records.len(), 1, "one recorded turn");
     assert!(summary.turns >= 1, "summary: {summary:?}");
 
-    // A read-only observer cannot submit turns while the writer holds the lease.
-    let denied = observer.request(HostRequest::SubmitTurn {
-        session_id: id.clone(),
-        text: "bash task".to_string(),
-        images: Vec::new(),
-        steers: Vec::new(),
-    });
-    assert!(
-        denied.is_err(),
-        "observer must be rejected while writer owns lease"
-    );
+    // The observer (read-only attach) can submit too; the session is idle so
+    // it starts immediately. This is what lets TUI and desktop share a session.
+    let submitted = observer
+        .request(HostRequest::SubmitTurn {
+            session_id: id.clone(),
+            text: "bash task".to_string(),
+            images: Vec::new(),
+            steers: Vec::new(),
+        })
+        .expect("observer submit accepted");
+    let HostResponse::TurnSubmitted { ahead } = submitted else {
+        panic!("expected TurnSubmitted, got {submitted:?}");
+    };
+    assert_eq!(ahead, 0, "idle session starts the turn immediately");
+
+    // Wait for the observer's turn to finish.
+    let deadline = std::time::Instant::now() + Duration::from_secs(30);
+    let mut finishes = 0;
+    while std::time::Instant::now() < deadline && finishes < 1 {
+        match observer
+            .next_event_for(&id, Some(Duration::from_millis(500)))
+            .unwrap()
+        {
+            Some(envelope) => {
+                if let SessionEvent::TurnFinished { status, error, .. } = envelope.event {
+                    assert!(error.is_none(), "turn error: {error:?}");
+                    assert_eq!(status, "completed");
+                    finishes += 1;
+                }
+            }
+            None => {}
+        }
+    }
+    assert_eq!(finishes, 1, "observer saw its turn complete");
+
+    // The transcript now has two recorded turns.
+    let stats = writer
+        .request(HostRequest::Stats {
+            session: Some(id.clone()),
+            cwd: None,
+        })
+        .expect("stats after observer turn");
+    let HostResponse::Stats { records, .. } = stats else {
+        panic!("expected stats");
+    };
+    assert_eq!(records.len(), 2, "two recorded turns");
 
     writer.shutdown().expect("shutdown");
     handle.join().unwrap().unwrap();

@@ -1,9 +1,14 @@
-//! Lean Agent Client Protocol v1 stdio server.
-use crate::app;
-use crate::core::agent::{AgentEvent, TurnOutcome};
-use crate::core::cancel::CancelToken;
-use crate::host::{Config, Home, Session, SessionMeta};
-use crate::runtime::Handle;
+//! Lean Agent Client Protocol v1 stdio server backed by the local session
+//! daemon. ACP is a thin adapter: control commands go through the daemon
+//! client, and each prompt opens its own connection so live `session/update`
+//! events can be forwarded while other ACP requests continue on the control
+//! connection. This also means a TUI (or desktop client) attached to the same
+//! daemon sees the same live session.
+use crate::app::host::{HostRequest, HostResponse};
+use crate::app::protocol::{AttachRequest, JsonRpcError, SessionEvent, SessionSnapshot};
+use crate::core::agent::AgentEvent;
+use crate::host::{Config, Home, SessionMeta};
+use crate::server::client::Client;
 use anyhow::Result;
 use serde_json::{Value, json};
 use std::collections::{HashMap, HashSet};
@@ -12,8 +17,10 @@ use std::path::{Path, PathBuf};
 use std::sync::mpsc::channel;
 use std::sync::{Arc, Mutex};
 use std::thread;
+use std::time::Duration;
 
 const PAGE: usize = 50;
+const EVENT_WAIT: Duration = Duration::from_millis(500);
 
 #[derive(Clone)]
 pub struct AcpDefaults {
@@ -31,7 +38,6 @@ enum Event {
         id: Value,
         reply: Result<Value, (i64, String)>,
         session_id: String,
-        entry: Option<Handle>,
     },
 }
 
@@ -75,6 +81,8 @@ pub fn serve(home: Home, config: Config, defaults: AcpDefaults) -> Result<()> {
     let output = Output {
         stdout: Arc::new(Mutex::new(std::io::stdout())),
     };
+    let mut control = Client::connect_or_spawn_with_dirs(&home, &defaults.extra_dirs)
+        .map_err(anyhow::Error::msg)?;
     let (tx, rx) = channel::<Event>();
     let input_tx = tx.clone();
     thread::spawn(move || {
@@ -96,16 +104,17 @@ pub fn serve(home: Home, config: Config, defaults: AcpDefaults) -> Result<()> {
         }
     });
 
-    let mut sessions: HashMap<String, Handle> = HashMap::new();
-    let mut busy: HashMap<String, CancelToken> = HashMap::new();
-    let mut pending_close: HashSet<String> = HashSet::new();
+    let mut sessions: HashMap<String, SessionSnapshot> = HashMap::new();
+    let mut busy: HashSet<String> = HashSet::new();
     let mut initialized = false;
 
     for event in rx {
         match event {
             Event::Input(None) => {
-                for cancel in busy.values() {
-                    cancel.cancel();
+                for session_id in &busy {
+                    let _ = control.request(HostRequest::CancelTurn {
+                        session_id: session_id.clone(),
+                    });
                 }
                 break;
             }
@@ -116,9 +125,9 @@ pub fn serve(home: Home, config: Config, defaults: AcpDefaults) -> Result<()> {
                 if id.is_none() {
                     if method == "session/cancel" {
                         if let Some(session_id) = params.get("sessionId").and_then(Value::as_str) {
-                            if let Some(cancel) = busy.get(session_id) {
-                                cancel.cancel();
-                            }
+                            let _ = control.request(HostRequest::CancelTurn {
+                                session_id: session_id.to_string(),
+                            });
                         }
                     }
                     continue;
@@ -170,67 +179,97 @@ pub fn serve(home: Home, config: Config, defaults: AcpDefaults) -> Result<()> {
                     "auth/status" => {
                         output.reply(&id, Ok(json!({"state":"authenticated"})));
                     }
-                    "session/new" => match handle_new(&home, &config, &defaults, &params) {
-                        Ok((session_id, entry, config_options)) => {
-                            sessions.insert(session_id.clone(), entry);
+                    "session/new" => match handle_new(&mut control, &config, &defaults, &params) {
+                        Ok((session_id, snapshot, config_options)) => {
+                            sessions.insert(session_id.clone(), snapshot);
                             output.reply(
                                 &id,
-                                Ok(json!({"sessionId":session_id,"configOptions":config_options})),
+                                Ok(json!({
+                                    "sessionId": session_id,
+                                    "configOptions": config_options
+                                })),
                             );
                         }
-                        Err((code, message)) => output.reply(&id, Err((code, message))),
+                        Err(error) => output.reply(&id, Err(error)),
                     },
                     "session/load" | "session/resume" => {
-                        match handle_load(&home, &config, &defaults, &params) {
-                            Ok((session_id, entry, config_options)) => {
-                                sessions.insert(session_id.clone(), entry);
-                                output.reply(&id, Ok(json!({"configOptions":config_options})));
+                        let Some(session_id) = params
+                            .get("sessionId")
+                            .and_then(Value::as_str)
+                            .map(ToString::to_string)
+                        else {
+                            output.reply(&id, Err((-32602, "Expected sessionId".to_string())));
+                            continue;
+                        };
+                        match host_snapshot(&mut control, &session_id) {
+                            Ok(snapshot) => {
+                                let options = config_options(&config, &mut control, &snapshot);
+                                sessions.insert(session_id.clone(), snapshot);
+                                output.reply(&id, Ok(json!({"configOptions": options})));
                             }
-                            Err((code, message)) => output.reply(&id, Err((code, message))),
+                            Err(error) => output.reply(&id, Err((-32002, error))),
                         }
                     }
-                    "session/list" => {
-                        let result = handle_list(&home, &params);
-                        output.reply(&id, Ok(result));
-                    }
-                    "session/set_title" => match handle_set_title(&home, &mut sessions, &params) {
-                        Ok(title) => output.reply(&id, Ok(json!({"title":title}))),
+                    "session/list" => match handle_list(&mut control, &params) {
+                        Ok(result) => output.reply(&id, Ok(result)),
+                        Err((code, message)) => output.reply(&id, Err((code, message))),
+                    },
+                    "session/set_title" => match handle_set_title(&mut control, &params) {
+                        Ok((title, snapshot)) => {
+                            let session_id = snapshot.session_id.clone();
+                            sessions.insert(session_id, snapshot);
+                            output.reply(&id, Ok(json!({"title":title})));
+                        }
                         Err(error) => output.reply(&id, Err(error)),
                     },
                     "session/set_config_option" => {
-                        match handle_set_config(&home, &config, &mut sessions, &params) {
+                        match handle_set_config(&mut control, &config, &mut sessions, &params) {
                             Ok(options) => output.reply(&id, Ok(json!({"configOptions": options}))),
                             Err(error) => output.reply(&id, Err(error)),
                         }
                     }
                     "session/close" => {
-                        if let Some(session_id) = params.get("sessionId").and_then(Value::as_str) {
-                            if let Some(cancel) = busy.get(session_id) {
-                                cancel.cancel();
-                                pending_close.insert(session_id.to_string());
-                                output.reply(&id, Ok(json!({})));
-                            } else if sessions.remove(session_id).is_some() {
-                                output.reply(&id, Ok(json!({})));
-                            } else {
-                                output.reply(&id, Ok(json!({})));
-                            }
-                        } else {
+                        let Some(session_id) = params
+                            .get("sessionId")
+                            .and_then(Value::as_str)
+                            .map(ToString::to_string)
+                        else {
                             output.reply(&id, Err((-32602, "Invalid params".to_string())));
+                            continue;
+                        };
+                        if busy.contains(&session_id) {
+                            let _ = control.request(HostRequest::CancelTurn {
+                                session_id: session_id.clone(),
+                            });
                         }
+                        sessions.remove(&session_id);
+                        let _ = control.request(HostRequest::Detach {
+                            session_id: session_id.clone(),
+                        });
+                        output.reply(&id, Ok(json!({})));
                     }
                     "session/delete" => {
-                        if let Some(session_id) = params.get("sessionId").and_then(Value::as_str) {
-                            if busy.contains_key(session_id) {
-                                output.reply(&id, Err((1001, "Session busy".to_string())));
-                            } else {
-                                sessions.remove(session_id);
-                                match app::session::remove(&home, session_id) {
-                                    Ok(()) => output.reply(&id, Ok(json!({}))),
-                                    Err(error) => output.reply(&id, Err((-32603, error))),
-                                }
-                            }
-                        } else {
+                        let Some(session_id) = params
+                            .get("sessionId")
+                            .and_then(Value::as_str)
+                            .map(ToString::to_string)
+                        else {
                             output.reply(&id, Err((-32602, "Invalid params".to_string())));
+                            continue;
+                        };
+                        if busy.contains(&session_id) {
+                            output.reply(&id, Err((1001, "Session busy".to_string())));
+                            continue;
+                        }
+                        sessions.remove(&session_id);
+                        let _ = control.request(HostRequest::Detach {
+                            session_id: session_id.clone(),
+                        });
+                        match control.request(HostRequest::RemoveSession {
+                            session_id: session_id.clone(),
+                        }) {
+                            Ok(_) => output.reply(&id, Ok(json!({}))),
+                            Err(error) => output.reply(&id, Err((-32603, error.message))),
                         }
                     }
                     "session/prompt" => {
@@ -242,60 +281,35 @@ pub fn serve(home: Home, config: Config, defaults: AcpDefaults) -> Result<()> {
                             output.reply(&id, Err((-32602, "Invalid params".to_string())));
                             continue;
                         };
-                        if busy.contains_key(&session_id) {
+                        if busy.contains(&session_id) {
                             output.reply(&id, Err((1001, "Session busy".to_string())));
                             continue;
                         }
-                        let Some(entry) = sessions.remove(&session_id) else {
+                        if !sessions.contains_key(&session_id) {
                             output.reply(&id, Err((-32002, "Session not found".to_string())));
                             continue;
-                        };
+                        }
                         let text = prompt_text(&params);
                         if text.trim().is_empty() {
-                            sessions.insert(session_id.clone(), entry);
                             output.reply(
                                 &id,
                                 Err((-32602, "Prompt has no usable content".to_string())),
                             );
                             continue;
                         }
-                        let cancel = CancelToken::new();
-                        busy.insert(session_id.clone(), cancel.clone());
+                        busy.insert(session_id.clone());
                         let tx = tx.clone();
                         let output_for_thread = output.clone();
                         let home = home.clone();
-                        let config = config.clone();
+                        let extra_dirs = defaults.extra_dirs.clone();
                         let sid = session_id.clone();
                         thread::spawn(move || {
-                            let mut handle = entry;
-                            let model_override = handle.session.meta.model.clone();
-                            let mut emit = |event: AgentEvent| {
-                                acp_update(&output_for_thread, &sid, event);
-                            };
-                            let result = handle.session.run_turn(
-                                &home,
-                                &mut handle.runtime,
-                                Some(&mut handle.peer),
-                                &config,
-                                model_override.as_deref(),
-                                &text,
-                                &[],
-                                &cancel,
-                                None,
-                                None,
-                                &mut emit,
-                            );
-                            let reply = match result {
-                                Ok(outcome) => Ok(json!({
-                                    "stopReason": if outcome.cancelled { "cancelled" } else { "end_turn" }
-                                })),
-                                Err(error) => Err((-32603, error)),
-                            };
+                            let reply =
+                                run_prompt(&home, &extra_dirs, &sid, &text, &output_for_thread);
                             let _ = tx.send(Event::Done {
                                 id,
                                 reply,
                                 session_id: sid,
-                                entry: Some(handle),
                             });
                         });
                     }
@@ -306,16 +320,8 @@ pub fn serve(home: Home, config: Config, defaults: AcpDefaults) -> Result<()> {
                 id,
                 reply,
                 session_id,
-                entry,
             } => {
                 busy.remove(&session_id);
-                if let Some(entry) = entry {
-                    if pending_close.remove(&session_id) {
-                        drop(entry);
-                    } else {
-                        sessions.insert(session_id.clone(), entry);
-                    }
-                }
                 output.reply(&id, reply);
             }
         }
@@ -350,65 +356,137 @@ fn prompt_text(params: &Value) -> String {
     parts.join("\n")
 }
 
-fn handle_new(
+/// Run one prompt: attach a dedicated connection to the session, submit the
+/// turn, forward agent events as ACP updates until this turn's `TurnFinished`.
+fn run_prompt(
     home: &Home,
+    extra_dirs: &[PathBuf],
+    session_id: &str,
+    text: &str,
+    output: &Output,
+) -> Result<Value, (i64, String)> {
+    let mut client =
+        Client::connect_or_spawn_with_dirs(home, extra_dirs).map_err(|error| (-32603, error))?;
+    client
+        .attach(AttachRequest {
+            session_id: session_id.to_string(),
+            cursor: None,
+            writer: true,
+        })
+        .map_err(|error| (-32603, error.message))?;
+    let submitted = client
+        .request(HostRequest::SubmitTurn {
+            session_id: session_id.to_string(),
+            text: text.to_string(),
+            images: Vec::new(),
+            steers: Vec::new(),
+        })
+        .map_err(|error| (-32603, error.message))?;
+    let mut ahead = match submitted {
+        HostResponse::TurnSubmitted { ahead } => ahead,
+        other => {
+            return Err((-32603, format!("unexpected submit response: {other:?}")));
+        }
+    };
+    loop {
+        match client.next_event_for(session_id, Some(EVENT_WAIT)) {
+            Ok(Some(envelope)) => match envelope.event {
+                SessionEvent::Agent { event } => {
+                    acp_update(output, session_id, event);
+                }
+                SessionEvent::TurnFinished {
+                    status,
+                    outcome,
+                    error,
+                } => {
+                    if ahead > 0 {
+                        ahead -= 1;
+                        continue;
+                    }
+                    let _ = client.detach(session_id);
+                    if let Some(error) = error {
+                        return Err((-32603, error));
+                    }
+                    let cancelled = outcome.as_ref().is_some_and(|outcome| outcome.cancelled)
+                        || status == "cancelled";
+                    return Ok(json!({
+                        "stopReason": if cancelled { "cancelled" } else { "end_turn" }
+                    }));
+                }
+                _ => {}
+            },
+            Ok(None) => continue,
+            Err(error) => {
+                let _ = client.detach(session_id);
+                return Err((-32603, error));
+            }
+        }
+    }
+}
+
+fn handle_new(
+    control: &mut Client,
     config: &Config,
     defaults: &AcpDefaults,
     params: &Value,
-) -> Result<(String, Handle, Value), (i64, String)> {
+) -> Result<(String, SessionSnapshot, Value), (i64, String)> {
     let cwd = params
         .get("cwd")
         .and_then(Value::as_str)
         .ok_or_else(|| (-32602, "Expected absolute cwd".to_string()))?;
-    let cwd = Path::new(cwd);
-    if !cwd.is_absolute() {
+    let cwd_path = Path::new(cwd);
+    if !cwd_path.is_absolute() {
         return Err((-32602, "Expected absolute cwd".to_string()));
     }
     let tool = defaults
         .tool
-        .as_deref()
-        .or(config.tool.as_deref())
-        .unwrap_or("auto");
+        .clone()
+        .or_else(|| config.tool.clone())
+        .unwrap_or_else(|| "auto".to_string());
     let effort = defaults
         .effort
-        .as_deref()
-        .or(config.reasoning_effort.as_deref());
-    let spec = app::session::SessionSpec {
-        tool: Some(tool),
-        model: defaults.model.as_deref(),
-        effort,
-        name: defaults.name.as_deref(),
-        role: defaults.role.as_deref(),
-        ..Default::default()
+        .clone()
+        .or_else(|| config.reasoning_effort.clone());
+    let response = control
+        .request(HostRequest::CreateSession {
+            cwd: cwd.to_string(),
+            title: None,
+            tool: Some(tool),
+            model: defaults.model.clone(),
+            effort,
+            name: defaults.name.clone(),
+            role: defaults.role.clone(),
+        })
+        .map_err(|error| (-32603, error.message))?;
+    let HostResponse::Snapshot { snapshot } = response else {
+        return Err((-32603, format!("unexpected create response: {response:?}")));
     };
-    let handle = app::session::create_configured(home, cwd, &defaults.extra_dirs, &spec)
-        .map_err(|error| (-32603, error))?;
-    let options = config_options(config, &handle.session.meta);
-    let id = handle.session.meta.id.clone();
-    Ok((id, handle, options))
+    let options = config_options(config, control, &snapshot);
+    let id = snapshot.session_id.clone();
+    Ok((id, snapshot, options))
 }
 
-fn handle_load(
-    home: &Home,
-    config: &Config,
-    defaults: &AcpDefaults,
-    params: &Value,
-) -> Result<(String, Handle, Value), (i64, String)> {
-    let session_id = params
-        .get("sessionId")
-        .and_then(Value::as_str)
-        .ok_or_else(|| (-32602, "Expected sessionId".to_string()))?;
-    let session = app::session::open(home, session_id).map_err(|error| (-32002, error))?;
-    let handle = app::session::build_handle(home, &defaults.extra_dirs, session)
-        .map_err(|error| (-32603, error))?;
-    let options = config_options(config, &handle.session.meta);
-    let id = handle.session.meta.id.clone();
-    Ok((id, handle, options))
+/// Fetch a session snapshot, hosting it on the daemon if it is only on disk.
+fn host_snapshot(control: &mut Client, session_id: &str) -> Result<SessionSnapshot, String> {
+    let opened = control
+        .request(HostRequest::OpenSession {
+            session_id: session_id.to_string(),
+        })
+        .map_err(|error| error.message)?;
+    match opened {
+        HostResponse::Snapshot { snapshot } => Ok(snapshot),
+        other => Err(format!("unexpected open response: {other:?}")),
+    }
 }
 
-fn handle_list(home: &Home, params: &Value) -> Value {
+fn handle_list(control: &mut Client, params: &Value) -> Result<Value, (i64, String)> {
     let cwd_filter = params.get("cwd").and_then(Value::as_str);
-    let sessions = app::session::list(home);
+    let response = control
+        .request(HostRequest::ListSessions)
+        .map_err(|error| (-32603, error.message))?;
+    let HostResponse::Sessions { sessions } = response else {
+        return Err((-32603, format!("unexpected list response: {response:?}")));
+    };
     let filtered: Vec<SessionMeta> = sessions
         .into_iter()
         .filter(|meta| {
@@ -444,14 +522,13 @@ fn handle_list(home: &Home, params: &Value) -> Value {
     if start + PAGE < filtered.len() {
         page["nextCursor"] = json!(filtered[start + PAGE - 1].id);
     }
-    page
+    Ok(page)
 }
 
 fn handle_set_title(
-    home: &Home,
-    sessions: &mut HashMap<String, Handle>,
+    control: &mut Client,
     params: &Value,
-) -> Result<String, (i64, String)> {
+) -> Result<(String, SessionSnapshot), (i64, String)> {
     let session_id = params
         .get("sessionId")
         .and_then(Value::as_str)
@@ -467,29 +544,43 @@ fn handle_set_title(
         })
         .ok_or_else(|| (-32602, "Invalid title".to_string()))?
         .to_string();
-    if let Some(handle) = sessions.get_mut(session_id) {
-        app::session::rename(&mut handle.session, &title).map_err(|error| (-32603, error))?;
-    } else {
-        let mut session = app::session::open(home, session_id).map_err(|error| (-32002, error))?;
-        app::session::rename(&mut session, &title).map_err(|error| (-32603, error))?;
-    }
-    Ok(title)
+    let response = control
+        .request(HostRequest::Rename {
+            session_id: session_id.to_string(),
+            title: title.clone(),
+        })
+        .map_err(|error| {
+            if error.message.contains("session") {
+                (-32002, error.message)
+            } else {
+                (-32603, error.message)
+            }
+        })?;
+    let HostResponse::Snapshot { snapshot } = response else {
+        return Err((-32603, format!("unexpected rename response: {response:?}")));
+    };
+    Ok((title, snapshot))
 }
 
-fn config_options(config: &Config, meta: &SessionMeta) -> Value {
-    let model = meta
+fn list_model_ids(control: &mut Client) -> Vec<String> {
+    match control.request(HostRequest::ListModels) {
+        Ok(HostResponse::Models { models }) => models.into_iter().map(|model| model.id).collect(),
+        _ => Vec::new(),
+    }
+}
+
+fn config_options(config: &Config, control: &mut Client, snapshot: &SessionSnapshot) -> Value {
+    let model = snapshot
         .model
         .clone()
         .or_else(|| config.default_model.clone())
         .unwrap_or_default();
-    let effort = meta
-        .reasoning_effort
+    let effort = snapshot
+        .effort
         .clone()
         .or_else(|| config.reasoning_effort.clone())
         .unwrap_or_else(|| "auto".to_string());
-    let models = app::models::list_models(config)
-        .map(|models| models.into_iter().map(|model| model.id).collect::<Vec<_>>())
-        .unwrap_or_default();
+    let models = list_model_ids(control);
     let mut model_values = models;
     if !model.is_empty() && !model_values.contains(&model) {
         model_values.push(model.clone());
@@ -516,9 +607,9 @@ fn config_options(config: &Config, meta: &SessionMeta) -> Value {
 }
 
 fn handle_set_config(
-    home: &Home,
+    control: &mut Client,
     config: &Config,
-    sessions: &mut HashMap<String, Handle>,
+    sessions: &mut HashMap<String, SessionSnapshot>,
     params: &Value,
 ) -> Result<Value, (i64, String)> {
     let session_id = params
@@ -538,18 +629,47 @@ fn handle_set_config(
             .ok_or_else(|| (-32602, "Expected select value".to_string()))?,
         _ => return Err((-32602, "Expected config value".to_string())),
     };
-    let apply = |session: &mut Session| -> Result<(), String> {
-        app::session::set_config_option(session, config, config_id, &value)
+    let current = sessions.get(session_id).cloned();
+    let response = match config_id {
+        "model" => {
+            let models = list_model_ids(control);
+            let current_model = current.as_ref().and_then(|snapshot| snapshot.model.clone());
+            if !models.iter().any(|model| model == &value)
+                && current_model.as_deref() != Some(value.as_str())
+            {
+                return Err((-32602, format!("Unknown model {value}")));
+            }
+            control.request(HostRequest::SetModel {
+                session_id: session_id.to_string(),
+                model: Some(value),
+            })
+        }
+        "effort" => {
+            let allowed = ["auto", "low", "medium", "high", "xhigh", "max", "ultra"];
+            if !allowed.contains(&value.as_str()) {
+                return Err((-32602, format!("Unsupported effort {value}")));
+            }
+            let effort = if value == "auto" { None } else { Some(value) };
+            control.request(HostRequest::SetEffort {
+                session_id: session_id.to_string(),
+                effort,
+            })
+        }
+        _ => return Err((-32602, format!("Unknown config option {config_id}"))),
     };
-    let meta = if let Some(handle) = sessions.get_mut(session_id) {
-        apply(&mut handle.session).map_err(|message| (-32602, message))?;
-        handle.session.meta.clone()
-    } else {
-        let mut session = app::session::open(home, session_id).map_err(|error| (-32002, error))?;
-        apply(&mut session).map_err(|message| (-32602, message))?;
-        session.meta.clone()
+    let response = response.map_err(|error| {
+        if error.message.contains("session") {
+            (-32002, error.message)
+        } else {
+            (-32602, error.message)
+        }
+    })?;
+    let HostResponse::Snapshot { snapshot } = response else {
+        return Err((-32603, format!("unexpected config response: {response:?}")));
     };
-    Ok(config_options(config, &meta))
+    let options = config_options(config, control, &snapshot);
+    sessions.insert(session_id.to_string(), snapshot);
+    Ok(options)
 }
 
 fn acp_update(output: &Output, session_id: &str, event: AgentEvent) {
@@ -693,6 +813,6 @@ fn acp_update(output: &Output, session_id: &str, event: AgentEvent) {
     }
 }
 
-// Silence an unused import warning in minimal builds.
+// Silence unused import warnings in minimal builds.
 #[allow(dead_code)]
-fn _unused(_: TurnOutcome) {}
+fn _unused(_: JsonRpcError) {}
