@@ -344,6 +344,9 @@ pub fn draw(frame: &mut Frame, app: &mut App) {
 }
 
 fn apply_hover_highlight(frame: &mut Frame, app: &App) {
+    if app.pointer.drag_start.is_some() || app.pointer.range.is_some() {
+        return;
+    }
     let Some((column, row)) = app.pointer.hover else {
         return;
     };

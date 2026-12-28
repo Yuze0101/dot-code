@@ -419,6 +419,7 @@ fn event_loop(
     // immediately re-renders the running turn (and re-wraps its thinking) far
     // more often than the terminal needs.
     let mut pending_remote_stream: Vec<EventEnvelope> = Vec::new();
+    let mut pending_events: std::collections::VecDeque<Event> = std::collections::VecDeque::new();
     // Paint the welcome first so the capability query and its reply-drain window are not
     // visible as startup latency.
     terminal.draw(|frame| render::draw(frame, app))?;
@@ -532,30 +533,47 @@ fn event_loop(
         }
         let animating = app.controller.is_running();
         let poll_ms = if animating { 16 } else { 50 };
-        if event::poll(Duration::from_millis(poll_ms))? {
-            match event::read()? {
-                Event::Key(key) if key.kind == KeyEventKind::Press => {
-                    handle_key(app, key)?;
-                    dirty = true;
-                }
-                Event::Paste(text) => {
-                    if let Some(picker) = app.picker.as_mut() {
-                        picker.push_str(&text);
-                    } else {
-                        handle_pasted_text(app, &text);
-                    }
-                    dirty = true;
-                }
-                Event::Mouse(mouse) => {
-                    let previous = hover_target(app, app.pointer.hover);
-                    handle_mouse(app, mouse);
-                    let current = hover_target(app, app.pointer.hover);
-                    if mouse.kind != MouseEventKind::Moved || previous != current {
+        if !pending_events.is_empty() || event::poll(Duration::from_millis(poll_ms))? {
+            if pending_events.is_empty() {
+                pending_events.push_back(event::read()?);
+            }
+            // Drain everything already queued (mouse reports arriving faster
+            // than we draw, pastes, key repeats) and collapse motion bursts to
+            // the latest position; otherwise each report paints a frame and
+            // the selection highlight trails behind the cursor.
+            while event::poll(Duration::ZERO)? {
+                pending_events.push_back(event::read()?);
+            }
+            for event in coalesce_mouse_events(pending_events.drain(..).collect()) {
+                match event {
+                    Event::Key(key) if key.kind == KeyEventKind::Press => {
+                        handle_key(app, key)?;
                         dirty = true;
                     }
+                    Event::Paste(text) => {
+                        if let Some(picker) = app.picker.as_mut() {
+                            picker.push_str(&text);
+                        } else {
+                            handle_pasted_text(app, &text);
+                        }
+                        dirty = true;
+                    }
+                    Event::Mouse(mouse) => {
+                        let previous = hover_target(app, app.pointer.hover);
+                        let previous_range = app.pointer.range;
+                        handle_mouse(app, mouse);
+                        let current = hover_target(app, app.pointer.hover);
+                        let range_changed = app.pointer.range != previous_range;
+                        if range_changed
+                            || mouse.kind != MouseEventKind::Moved
+                            || previous != current
+                        {
+                            dirty = true;
+                        }
+                    }
+                    Event::Resize(_, _) => dirty = true,
+                    _ => {}
                 }
-                Event::Resize(_, _) => dirty = true,
-                _ => {}
             }
         }
     }
@@ -1121,8 +1139,49 @@ fn execute_click_action(app: &mut App, action: ClickAction) {
     }
 }
 
+/// Collapse consecutive mouse motion reports (Moved/Drag) in one batch down to
+/// the latest one. Button presses, releases and scrolls are preserved in order;
+/// the last motion before each of them still describes where the pointer was.
+fn coalesce_mouse_events(events: Vec<Event>) -> Vec<Event> {
+    let is_motion = |event: &Event| {
+        matches!(
+            event,
+            Event::Mouse(mouse) if matches!(mouse.kind, MouseEventKind::Moved | MouseEventKind::Drag(_))
+        )
+    };
+    let mut out: Vec<Event> = Vec::with_capacity(events.len());
+    let mut motion: Option<MouseEvent> = None;
+    for event in events {
+        if is_motion(&event) {
+            if let Event::Mouse(mouse) = event {
+                motion = Some(mouse);
+            }
+            continue;
+        }
+        if let Some(mouse) = motion.take() {
+            out.push(Event::Mouse(mouse));
+        }
+        out.push(event);
+    }
+    if let Some(mouse) = motion.take() {
+        out.push(Event::Mouse(mouse));
+    }
+    out
+}
+
 fn handle_mouse(app: &mut App, mouse: MouseEvent) {
-    app.pointer.hover = Some((mouse.column, mouse.row));
+    // Hover tint is suppressed while dragging or while a selection is shown:
+    // moving the pointer would otherwise repaint whole blocks (thinking blocks
+    // tint their full background) on every motion event and compete with the
+    // selection feedback for redraws.
+    let selecting = matches!(mouse.kind, MouseEventKind::Drag(_))
+        || app.pointer.drag_start.is_some()
+        || app.pointer.range.is_some();
+    if selecting {
+        app.pointer.hover = None;
+    } else {
+        app.pointer.hover = Some((mouse.column, mouse.row));
+    }
     match mouse.kind {
         MouseEventKind::ScrollUp => {
             if let Some(picker) = app.picker.as_mut() {
@@ -2429,5 +2488,116 @@ mod tests {
         assert_eq!(app.active_tab, 1, "routing must not switch tabs");
         assert!(app.switch_tab(0));
         assert!(!app.tabs[0].attention, "switching clears attention");
+    }
+    fn mouse_event(kind: MouseEventKind, column: u16, row: u16) -> MouseEvent {
+        MouseEvent {
+            kind,
+            column,
+            row,
+            modifiers: KeyModifiers::NONE,
+        }
+    }
+
+    #[test]
+    fn mouse_motion_bursts_coalesce_to_latest_position() {
+        use crossterm::event::Event as TermEvent;
+        let events = vec![
+            TermEvent::Mouse(mouse_event(MouseEventKind::Moved, 1, 1)),
+            TermEvent::Mouse(mouse_event(MouseEventKind::Moved, 5, 2)),
+            TermEvent::Mouse(mouse_event(MouseEventKind::Drag(MouseButton::Left), 9, 3)),
+            TermEvent::Mouse(mouse_event(MouseEventKind::Drag(MouseButton::Left), 12, 4)),
+            TermEvent::Mouse(mouse_event(MouseEventKind::Up(MouseButton::Left), 12, 4)),
+            TermEvent::Mouse(mouse_event(MouseEventKind::Moved, 20, 6)),
+            TermEvent::Mouse(mouse_event(MouseEventKind::Moved, 22, 7)),
+        ];
+        let out = coalesce_mouse_events(events);
+        let positions: Vec<(MouseEventKind, u16, u16)> = out
+            .into_iter()
+            .map(|event| match event {
+                crossterm::event::Event::Mouse(mouse) => (mouse.kind, mouse.column, mouse.row),
+                _ => panic!("unexpected event"),
+            })
+            .collect();
+        // Consecutive motion reports collapse to the last one before each
+        // non-motion event (press/release/scroll) and at the end of the batch.
+        assert_eq!(
+            positions,
+            vec![
+                (MouseEventKind::Drag(MouseButton::Left), 12, 4),
+                (MouseEventKind::Up(MouseButton::Left), 12, 4),
+                (MouseEventKind::Moved, 22, 7),
+            ]
+        );
+        // A press between motions keeps the last motion before it intact and
+        // preserves the press itself.
+        let events = vec![
+            TermEvent::Mouse(mouse_event(MouseEventKind::Moved, 1, 1)),
+            TermEvent::Mouse(mouse_event(MouseEventKind::Moved, 5, 2)),
+            TermEvent::Mouse(mouse_event(MouseEventKind::Down(MouseButton::Left), 5, 2)),
+            TermEvent::Mouse(mouse_event(MouseEventKind::Drag(MouseButton::Left), 9, 3)),
+            TermEvent::Mouse(mouse_event(MouseEventKind::Drag(MouseButton::Left), 12, 4)),
+        ];
+        let positions: Vec<(MouseEventKind, u16, u16)> = coalesce_mouse_events(events)
+            .into_iter()
+            .map(|event| match event {
+                crossterm::event::Event::Mouse(mouse) => (mouse.kind, mouse.column, mouse.row),
+                _ => panic!("unexpected event"),
+            })
+            .collect();
+        assert_eq!(
+            positions,
+            vec![
+                (MouseEventKind::Moved, 5, 2),
+                (MouseEventKind::Down(MouseButton::Left), 5, 2),
+                (MouseEventKind::Drag(MouseButton::Left), 12, 4),
+            ]
+        );
+    }
+
+    #[test]
+    fn hover_is_suppressed_while_selecting() {
+        let mut app = App::new(
+            Home::at("/tmp/unused-dot-code-home"),
+            Config::default(),
+            Vec::new(),
+            channel().0,
+            PathBuf::from("/tmp"),
+        );
+        // Hovering normally tracks the pointer.
+        handle_mouse(&mut app, mouse_event(MouseEventKind::Moved, 3, 4));
+        assert_eq!(app.pointer.hover, Some((3, 4)));
+        // Pressing starts a potential drag; hover clears and stays clear while dragging.
+        handle_mouse(
+            &mut app,
+            mouse_event(MouseEventKind::Down(MouseButton::Left), 3, 4),
+        );
+        handle_mouse(
+            &mut app,
+            mouse_event(MouseEventKind::Drag(MouseButton::Left), 6, 5),
+        );
+        assert!(app.pointer.hover.is_none());
+        assert_eq!(app.pointer.range.map(|r| r.cursor), Some((6, 5)));
+        handle_mouse(
+            &mut app,
+            mouse_event(MouseEventKind::Drag(MouseButton::Left), 7, 5),
+        );
+        assert!(app.pointer.hover.is_none());
+        // Still suppressed while a selection is shown (live range or after release).
+        app.pointer.drag_start = None;
+        app.pointer.range = Some(Selection {
+            anchor: (3, 4),
+            cursor: (7, 5),
+        });
+        handle_mouse(&mut app, mouse_event(MouseEventKind::Moved, 8, 6));
+        assert!(app.pointer.hover.is_none());
+        // Clicking clears the selection and hover resumes on the next motion.
+        handle_mouse(
+            &mut app,
+            mouse_event(MouseEventKind::Down(MouseButton::Left), 8, 6),
+        );
+        app.pointer.drag_start = None;
+        app.pointer.range = None;
+        handle_mouse(&mut app, mouse_event(MouseEventKind::Moved, 9, 7));
+        assert_eq!(app.pointer.hover, Some((9, 7)));
     }
 }
