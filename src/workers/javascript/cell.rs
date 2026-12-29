@@ -96,7 +96,11 @@ pub fn parse(code: &str, number: usize) -> Result<Cell, Diagnostic> {
             message: error.to_string().chars().take(1024).collect(),
         });
     }
-    if let Some(import) = parsed.module_record.dynamic_imports.first() {
+    if let Some(import) = parsed
+        .module_record
+        .as_ref()
+        .and_then(|record| record.dynamic_imports.first())
+    {
         return Err(Diagnostic {
             start: import.span.start as usize,
             end: import.span.end as usize,

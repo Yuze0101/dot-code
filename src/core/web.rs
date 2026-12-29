@@ -4,6 +4,7 @@
 //! run out of process through `dot-code web ... --json` for JavaScript and
 //! directly through the CLI for Bash, sharing one implementation here.
 use anyhow::{Context, Result, bail, ensure};
+use ureq::ResponseExt as _;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::fmt::Write as _;
@@ -83,10 +84,16 @@ pub fn cache_dir() -> PathBuf {
 }
 
 fn agent(config: &WebConfig) -> ureq::Agent {
-    ureq::AgentBuilder::new()
-        .timeout(config.timeout())
-        .redirects(MAX_REDIRECTS)
+    let tls = ureq::tls::TlsConfig::builder()
+        .root_certs(ureq::tls::RootCerts::PlatformVerifier)
+        .build();
+    ureq::Agent::config_builder()
+        .http_status_as_error(false)
+        .tls_config(tls)
+        .timeout_global(Some(config.timeout()))
+        .max_redirects(MAX_REDIRECTS)
         .build()
+        .into()
 }
 
 fn validate_http_url(url: &str) -> Result<String> {
@@ -109,10 +116,15 @@ fn validate_http_url(url: &str) -> Result<String> {
     Ok(trimmed.to_string())
 }
 
-fn read_limited(response: ureq::Response, limit: usize, what: &str) -> Result<Vec<u8>> {
+fn read_limited(
+    mut response: ureq::http::Response<ureq::Body>,
+    limit: usize,
+    what: &str,
+) -> Result<Vec<u8>> {
     let mut bytes = Vec::new();
     response
-        .into_reader()
+        .body_mut()
+        .as_reader()
         .take(limit as u64 + 1)
         .read_to_end(&mut bytes)
         .with_context(|| format!("Reading {what}"))?;
@@ -124,17 +136,23 @@ fn read_limited(response: ureq::Response, limit: usize, what: &str) -> Result<Ve
     Ok(bytes)
 }
 
-fn http_get(agent: &ureq::Agent, url: &str, accept: &str, what: &str) -> Result<ureq::Response> {
-    match agent
+fn http_get(
+    agent: &ureq::Agent,
+    url: &str,
+    accept: &str,
+    what: &str,
+) -> Result<ureq::http::Response<ureq::Body>> {
+    let response = agent
         .get(url)
-        .set("User-Agent", USER_AGENT)
-        .set("Accept", accept)
+        .header("User-Agent", USER_AGENT)
+        .header("Accept", accept)
         .call()
-    {
-        Ok(response) => Ok(response),
-        Err(ureq::Error::Status(code, _)) => bail!("{what} failed with HTTP {code} for {url}"),
-        Err(ureq::Error::Transport(error)) => bail!("{what} failed for {url}: {error}"),
+        .map_err(|error| anyhow::anyhow!("{what} failed for {url}: {error}"))?;
+    let code = response.status().as_u16();
+    if !(200..300).contains(&code) {
+        bail!("{what} failed with HTTP {code} for {url}");
     }
+    Ok(response)
 }
 
 fn collapse_whitespace(text: &str) -> String {
@@ -352,9 +370,11 @@ pub fn fetch_to(config: &WebConfig, url: &str, refresh: bool, dir: &Path) -> Res
     }
     let agent = agent(config);
     let response = http_get(&agent, &url, ACCEPT_HEADER, "Fetch")?;
-    let final_url = validate_http_url(response.get_url())?;
+    let final_url = validate_http_url(&response.get_uri().to_string())?;
     let mime = response
-        .header("content-type")
+        .headers()
+        .get("content-type")
+        .and_then(|value| value.to_str().ok())
         .unwrap_or("")
         .split(';')
         .next()

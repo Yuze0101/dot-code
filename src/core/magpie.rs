@@ -69,13 +69,22 @@ pub fn probe(api_base: &str) -> Option<Gateway> {
         return None;
     }
     let url = format!("{api_base}/models");
-    let agent = ureq::AgentBuilder::new()
-        .timeout_connect(Duration::from_millis(150))
-        .timeout_read(Duration::from_millis(600))
-        .timeout_write(Duration::from_millis(300))
+    let tls = ureq::tls::TlsConfig::builder()
+        .root_certs(ureq::tls::RootCerts::PlatformVerifier)
         .build();
-    let response = agent.get(&url).call().ok()?;
-    let text = response.into_string().ok()?;
+    let agent: ureq::Agent = ureq::Agent::config_builder()
+        .http_status_as_error(false)
+        .tls_config(tls)
+        .timeout_connect(Some(Duration::from_millis(150)))
+        .timeout_per_read(Some(Duration::from_millis(600)))
+        .timeout_per_write(Some(Duration::from_millis(300)))
+        .build()
+        .into();
+    let mut response = agent.get(&url).call().ok()?;
+    if !response.status().is_success() {
+        return None;
+    }
+    let text = response.body_mut().read_to_string().ok()?;
     let value: Value = serde_json::from_str(&text).ok()?;
     let items = value.get("data")?.as_array()?;
     let models = items.iter().filter_map(model_info_from_json).collect();

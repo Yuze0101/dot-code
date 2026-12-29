@@ -17,29 +17,45 @@ pub(crate) fn endpoint(config: &ProviderConfig, path: &str) -> String {
     )
 }
 
-pub(crate) fn authorize(mut request: ureq::Request, config: &ProviderConfig) -> ureq::Request {
+pub(crate) fn authorize<B>(
+    mut request: ureq::RequestBuilder<B>,
+    config: &ProviderConfig,
+) -> ureq::RequestBuilder<B> {
     if let Some(key) = config.api_key.as_deref().filter(|key| !key.is_empty()) {
         if config.kind == super::ProviderKind::Anthropic {
-            request = request.set("x-api-key", key);
-            request = request.set("anthropic-version", "2023-06-01");
+            request = request.header("x-api-key", key);
+            request = request.header("anthropic-version", "2023-06-01");
         } else {
-            request = request.set("authorization", &format!("Bearer {key}"));
+            request = request.header("authorization", format!("Bearer {key}"));
         }
     }
     for (name, value) in &config.headers {
-        request = request.set(name, value);
+        request = request.header(name.as_str(), value.as_str());
     }
     request
+}
+
+fn tls_config() -> ureq::tls::TlsConfig {
+    ureq::tls::TlsConfig::builder()
+        .root_certs(ureq::tls::RootCerts::PlatformVerifier)
+        .build()
+}
+
+fn agent_config() -> ureq::config::ConfigBuilder<ureq::typestate::AgentScope> {
+    ureq::Agent::config_builder()
+        .http_status_as_error(false)
+        .tls_config(tls_config())
 }
 
 fn agent(config: &ProviderConfig) -> ureq::Agent {
     let connect = config.request_timeout.max(Duration::from_millis(1));
     let idle = config.stream_timeout.max(Duration::from_millis(1));
-    ureq::AgentBuilder::new()
-        .timeout_connect(connect)
-        .timeout_write(connect)
-        .timeout_read(idle)
+    agent_config()
+        .timeout_connect(Some(connect))
+        .timeout_per_write(Some(connect))
+        .timeout_per_read(Some(idle))
         .build()
+        .into()
 }
 
 fn user_agent() -> String {
@@ -49,24 +65,32 @@ fn user_agent() -> String {
 /// Run the blocking request send on a helper thread so cancellation returns
 /// immediately instead of waiting for the connect/write/read timeouts.
 fn send_cancellable(
-    request: ureq::Request,
+    request: ureq::RequestBuilder<ureq::typestate::WithBody>,
     body: &str,
     cancel: &CancelToken,
-) -> Result<ureq::Response, ProviderError> {
+) -> Result<ureq::http::Response<ureq::Body>, ProviderError> {
     let body = body.to_string();
-    let (tx, rx) = mpsc::channel::<Result<ureq::Response, ProviderError>>();
+    let (tx, rx) = mpsc::channel::<Result<ureq::http::Response<ureq::Body>, ProviderError>>();
     std::thread::spawn(move || {
-        let result = request.send_string(&body).map_err(|error| match error {
-            ureq::Error::Status(status, response) => {
-                let retry_after = response.header("retry-after").and_then(parse_retry_after);
-                let text = response.into_string().unwrap_or_default();
-                status_error(status, text, retry_after)
+        let result = (|| {
+            let mut response = request.send(body.as_str()).map_err(|error| {
+                ProviderError::new(
+                    ProviderErrorKind::Retryable,
+                    format!("connection failed: {error}"),
+                )
+            })?;
+            let status = response.status().as_u16();
+            if !(200..300).contains(&status) {
+                let retry_after = response
+                    .headers()
+                    .get("retry-after")
+                    .and_then(|value| value.to_str().ok())
+                    .and_then(parse_retry_after);
+                let text = response.body_mut().read_to_string().unwrap_or_default();
+                return Err(status_error(status, text, retry_after));
             }
-            ureq::Error::Transport(error) => ProviderError::new(
-                ProviderErrorKind::Retryable,
-                format!("connection failed: {error}"),
-            ),
-        });
+            Ok(response)
+        })();
         let _ = tx.send(result);
     });
     loop {
@@ -98,12 +122,12 @@ pub(crate) fn post_sse(
     }
     let request = agent(config)
         .post(url)
-        .set("Content-Type", "application/json")
-        .set("Accept", "text/event-stream")
-        .set("User-Agent", &user_agent());
+        .header("Content-Type", "application/json")
+        .header("Accept", "text/event-stream")
+        .header("User-Agent", user_agent());
     let request = authorize(request, config);
     let response = send_cancellable(request, &body.to_string(), cancel)?;
-    let reader = BufReader::new(response.into_reader());
+    let reader = BufReader::new(response.into_body().into_reader());
     // Read SSE lines on a worker thread so the agent can abort a blocked
     // stream promptly when a steer arrives (a socket read with the full idle
     // timeout would otherwise delay steering by up to stream_timeout).
@@ -236,25 +260,31 @@ fn read_sse(
 pub(crate) fn get_json(config: &ProviderConfig, url: &str) -> Result<Value, ProviderError> {
     let request = agent(config)
         .get(url)
-        .set("Accept", "application/json")
-        .set("User-Agent", &user_agent());
+        .header("Accept", "application/json")
+        .header("User-Agent", user_agent());
     let request = authorize(request, config);
-    let response = match request.call() {
+    let mut response = match request.call() {
         Ok(response) => response,
-        Err(ureq::Error::Status(status, response)) => {
-            let retry_after = response.header("retry-after").and_then(parse_retry_after);
-            let text = response.into_string().unwrap_or_default();
-            return Err(status_error(status, text, retry_after));
-        }
-        Err(ureq::Error::Transport(error)) => {
+        Err(error) => {
             return Err(ProviderError::new(
                 ProviderErrorKind::Retryable,
                 format!("connection failed: {error}"),
             ));
         }
     };
+    let status = response.status().as_u16();
+    if !(200..300).contains(&status) {
+        let retry_after = response
+            .headers()
+            .get("retry-after")
+            .and_then(|value| value.to_str().ok())
+            .and_then(parse_retry_after);
+        let text = response.body_mut().read_to_string().unwrap_or_default();
+        return Err(status_error(status, text, retry_after));
+    }
     let text = response
-        .into_string()
+        .body_mut()
+        .read_to_string()
         .map_err(|error| ProviderError::new(ProviderErrorKind::Other, error.to_string()))?;
     serde_json::from_str(&text).map_err(|error| {
         ProviderError::new(

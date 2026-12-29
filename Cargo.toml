@@ -68,7 +68,7 @@ tui = [
 [dependencies]
 anyhow = "1"
 arrow = { version = "60", default-features = false, features = ["chrono-tz"] }
-base64 = "0.22"
+base64 = "0.23"
 chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
 clap = { version = "4", features = ["derive"] }
 crossterm = { version = "0.29", optional = true }
@@ -82,11 +82,11 @@ ignore = "0.4"
 image = { version = "0.25", default-features = false, features = ["png", "jpeg", "webp"] }
 libc = "0.2"
 memchr = "2"
-oxc_allocator = "0.163"
-oxc_ast = "0.163"
-oxc_ast_visit = "0.163"
-oxc_parser = "0.163"
-oxc_span = "0.163"
+oxc_allocator = "0.165"
+oxc_ast = "0.165"
+oxc_ast_visit = "0.165"
+oxc_parser = "0.165"
+oxc_span = "0.165"
 pulldown-cmark = "0.13"
 ratatui = { version = "0.30", optional = true }
 ratatui-image = { version = "12", default-features = false, features = ["crossterm"], optional = true }
@@ -94,17 +94,17 @@ regex = "1"
 schemars = "1"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
-sha2 = "0.10"
+sha2 = "0.11"
 simdutf8 = "0.1"
-similar = "2"
+similar = "3"
 syntect = { version = "5", optional = true }
 toml = "1"
 tui-markdown = { version = "0.3.15", optional = true }
 unicode-width = "0.2"
-ureq = { version = "2.12", features = ["tls", "native-certs"] }
+ureq = { version = "3.6", features = ["platform-verifier"] }
 uuid = { version = "1", features = ["v4"] }
 v8 = "=158.1.0"
-vte = "0.14"
+vte = "0.15"
 which = "8"
 
 [target.'cfg(unix)'.dependencies]
@@ -116,10 +116,3 @@ tempfile = "3"
 [profile.release]
 lto = "thin"
 strip = true
-
-# ureq 2.12.1 is the latest 2.x release; carry the macOS EINVAL timeout tolerance from
-# upstream algesten/ureq#1220 (fixed in 3.6) until the HTTP client is migrated to 3.x.
-# Cargo strips this workspace patch (and normalizes Cargo.lock to the registry source)
-# when packaging, so the published dot-code crate resolves upstream ureq 2.12.1.
-[patch.crates-io]
-ureq = { path = "vendor/ureq" }

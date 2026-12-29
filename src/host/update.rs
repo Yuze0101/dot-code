@@ -83,22 +83,31 @@ fn fetch_latest_version() -> Option<String> {
         .ok()
         .filter(|value| !value.trim().is_empty())
         .unwrap_or_else(|| RELEASES_URL.to_string());
-    let agent = ureq::AgentBuilder::new()
-        .timeout_connect(Duration::from_secs(2))
-        .timeout_write(Duration::from_secs(2))
-        .timeout_read(Duration::from_secs(3))
-        .timeout(Duration::from_secs(4))
+    let tls = ureq::tls::TlsConfig::builder()
+        .root_certs(ureq::tls::RootCerts::PlatformVerifier)
         .build();
-    let response = agent
+    let agent: ureq::Agent = ureq::Agent::config_builder()
+        .http_status_as_error(false)
+        .tls_config(tls)
+        .timeout_connect(Some(Duration::from_secs(2)))
+        .timeout_per_write(Some(Duration::from_secs(2)))
+        .timeout_per_read(Some(Duration::from_secs(3)))
+        .timeout_global(Some(Duration::from_secs(4)))
+        .build()
+        .into();
+    let mut response = agent
         .get(&url)
-        .set("Accept", "application/vnd.github+json")
-        .set(
+        .header("Accept", "application/vnd.github+json")
+        .header(
             "User-Agent",
-            &format!("dot-code/{}", env!("CARGO_PKG_VERSION")),
+            format!("dot-code/{}", env!("CARGO_PKG_VERSION")),
         )
         .call()
         .ok()?;
-    let body = response.into_string().ok()?;
+    if !response.status().is_success() {
+        return None;
+    }
+    let body = response.body_mut().read_to_string().ok()?;
     let value: Value = serde_json::from_str(&body).ok()?;
     value
         .get("tag_name")
