@@ -170,16 +170,16 @@ function ProjectHeader(props: { label: string; pinned: boolean }) {
       <ToneIcon
         name={props.pinned ? "pin" : "folder"}
         size={15}
-        tint={inkFaint()}
+        tint={inkMuted()}
       />
       <Text
         style={{
           flex: 1,
           minWidth: 0,
-          fontSize: 12,
+          fontSize: 13,
           fontWeight: 500,
-          lineHeight: 16,
-          color: inkFaint(),
+          lineHeight: 18,
+          color: inkMuted(),
           numberOfLines: 1,
         }}
       >
