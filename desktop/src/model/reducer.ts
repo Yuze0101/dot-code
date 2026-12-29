@@ -45,6 +45,7 @@ export function initialState(): SessionState {
     cachedTokens: 0,
     jobs: [],
     peerAlerts: [],
+    shownPeerIds: [],
   };
 }
 
@@ -258,6 +259,28 @@ function applyUserCell(state: SessionState, data: Record<string, any>): SessionS
   };
 }
 
+const PEER_PROMPT_PREFIX = "[peer message from ";
+
+/** Parse the `[peer message from X]\n...` user prompt written when a peer
+ * message wakes a turn; returns the sender label and body. */
+function parsePeerPrompt(text: string): { from: string; text: string } | null {
+  if (!text.startsWith(PEER_PROMPT_PREFIX)) return null;
+  const rest = text.slice(PEER_PROMPT_PREFIX.length);
+  const split = rest.indexOf("]\n");
+  if (split < 0) return null;
+  const from = rest.slice(0, split).trim();
+  if (!from) return null;
+  return { from, text: rest.slice(split + 2) };
+}
+
+/** Sender label for a peer message, matching the TUI's presenter. */
+function peerLabel(message: Record<string, any>): string {
+  const name = String(message.from_name ?? "").trim();
+  if (name) return name;
+  const from = String(message.from ?? "");
+  return from.slice(0, 8);
+}
+
 function historyRows(snapshot: SessionSnapshot): { rows: Row[]; nextRowId: number } {
   const items = snapshot.history?.transcript_items ?? [];
   const rows: Row[] = [];
@@ -313,6 +336,16 @@ function historyRows(snapshot: SessionSnapshot): { rows: Row[]; nextRowId: numbe
     if (item.type === "message" && (item.role === "user" || item.role === "assistant")) {
       const text = textFromContent(item.content).trim();
       if (!text) continue;
+      const peer = item.role === "user" ? parsePeerPrompt(text) : null;
+      if (peer) {
+        rows.push({
+          kind: "peer",
+          id: "history-" + historyIndex++,
+          from: peer.from,
+          text: peer.text,
+        });
+        continue;
+      }
       rows.push({
         kind: item.role === "user" ? "user" : "assistant",
         id: "history-" + historyIndex++,
@@ -362,6 +395,7 @@ export function stateFromSnapshot(snapshot: SessionSnapshot, cursor: number): Se
     cachedTokens: 0,
     jobs,
     peerAlerts: Array.isArray(snapshot.peer_alerts) ? snapshot.peer_alerts.map(String) : [],
+    shownPeerIds: [],
   };
 }
 
@@ -375,6 +409,19 @@ function applyAgent(state: SessionState, event: Record<string, any>): SessionSta
     case "UserMessage": {
       const text = String(data.text ?? "");
       if (!text) return state;
+      const peer = parsePeerPrompt(text);
+      if (peer) {
+        const duplicate = state.rows.some(
+          (row) => row.kind === "peer" && row.from === peer.from && row.text === peer.text,
+        );
+        if (duplicate) return state;
+        return appendRow(state, "peer", (id) => ({
+          kind: "peer",
+          id,
+          from: peer.from,
+          text: peer.text,
+        }));
+      }
       const rows = state.rows;
       const localIndex = rows.findIndex(
         (row) => row.kind === "user" && row.local && row.text === text,
@@ -475,7 +522,32 @@ function applyEvent(state: SessionState, event: Record<string, any>): SessionSta
         const from = String(message.from_name || message.from || "peer");
         return from + ": " + String(message.text ?? "");
       });
-      return { ...state, peerAlerts: alerts };
+      // Project newly arrived peer messages into the thread like user
+      // messages, skipping ids already shown and duplicates of history rows
+      // parsed from the transcript.
+      const shown = new Set(state.shownPeerIds);
+      let rows = state.rows;
+      let nextRowId = state.nextRowId;
+      for (const message of messages) {
+        if (!message || typeof message !== "object") continue;
+        const id = String(message.id ?? "");
+        if (!id || shown.has(id)) continue;
+        shown.add(id);
+        const from = peerLabel(message);
+        const text = String(message.text ?? "");
+        const already = rows.some(
+          (row) => row.kind === "peer" && row.from === from && row.text === text,
+        );
+        if (already) continue;
+        rows = [...rows, { kind: "peer", id: "peer-" + nextRowId++, from, text }];
+      }
+      return {
+        ...state,
+        rows,
+        nextRowId,
+        peerAlerts: alerts,
+        shownPeerIds: [...shown],
+      };
     }
     case "turn_finished": {
       if (event.error) {

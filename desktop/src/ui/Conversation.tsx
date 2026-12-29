@@ -20,7 +20,6 @@ import {
   sessionCwd,
   sessionError,
   sessionJobs,
-  sessionPeerAlerts,
   sessionStreaming,
   sessionTitle,
   sessions,
@@ -199,18 +198,6 @@ function JobsStrip() {
   );
 }
 
-function PeerAlerts() {
-  const alerts = () => sessionPeerAlerts();
-  if (alerts().length === 0) return null;
-  return (
-    <View style={{ paddingHorizontal: 24, paddingTop: 8 }}>
-      <ToneAlert testID="peer-alerts" tone="info" title="Peer messages">
-        {alerts().slice(-3).join(" · ")}
-      </ToneAlert>
-    </View>
-  );
-}
-
 /** Conversation column: compact header, jobs strip, thread and composer. */
 export function Conversation() {
   return (
@@ -229,7 +216,6 @@ export function Conversation() {
           </ToneAlert>
         </View>
       ) : null}
-      <PeerAlerts />
       <Thread />
       <Composer />
     </View>

@@ -77,6 +77,28 @@ test("snapshot maps history rows, tools and edits", () => {
   expect(state.lastSeq).toBe(7);
 });
 
+test("history parses peer messages from peer prompt turns into peer rows", () => {
+  const base = snapshot();
+  base.history = {
+    transcript_items: [
+      {
+        type: "message",
+        role: "user",
+        content: [{ type: "input_text", text: "[peer message from scout]\nhello peer" }],
+      },
+    ],
+    edits: {},
+  };
+  const state = stateFromSnapshot(base, 1);
+  expect(state.rows.length).toBe(1);
+  const row = state.rows[0];
+  expect(row.kind).toBe("peer");
+  if (row.kind === "peer") {
+    expect(row.from).toBe("scout");
+    expect(row.text).toBe("hello peer");
+  }
+});
+
 test("live events stream text, adopt optimistic users and dedupe seq", () => {
   let state = stateFromSnapshot(snapshot(), 0);
   const optimistic = addOptimisticUser(state, "next question");
@@ -285,10 +307,28 @@ test("usage, effort, jobs, peers and user cells fold into session state", () => 
     }),
   );
   expect(state.peerAlerts[0]).toBe("Planner: ping");
-
+  // A new peer message is projected into the thread once, as a peer row.
+  const peerRow = state.rows[state.rows.length - 1];
+  expect(peerRow.kind).toBe("peer");
+  if (peerRow.kind === "peer") {
+    expect(peerRow.from).toBe("Planner");
+    expect(peerRow.text).toBe("ping");
+  }
+  // Repeating the same message does not duplicate the row.
+  const beforeLen = state.rows.length;
   state = reduceEnvelope(
     state,
     envelope(5, {
+      type: "peers_changed",
+      members: [],
+      messages: [{ id: "m1", from: "p1", from_name: "Planner", to: "me", text: "ping" }],
+    }),
+  );
+  expect(state.rows.length).toBe(beforeLen);
+
+  state = reduceEnvelope(
+    state,
+    envelope(6, {
       type: "user_cell",
       cell: {
         call_id: "cell-1",
@@ -310,7 +350,7 @@ test("usage, effort, jobs, peers and user cells fold into session state", () => 
 
   state = reduceEnvelope(
     state,
-    envelope(6, {
+    envelope(7, {
       type: "agent",
       event: {
         ContextEdited: {

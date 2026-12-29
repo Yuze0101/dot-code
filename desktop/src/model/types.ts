@@ -126,6 +126,7 @@ export interface ToolRow {
 
 export type Row =
   | { kind: "user"; id: string; text: string; local?: boolean }
+  | { kind: "peer"; id: string; from: string; text: string }
   | { kind: "assistant"; id: string; text: string; streaming?: boolean }
   | { kind: "reasoning"; id: string; text: string; streaming?: boolean }
   | { kind: "notice"; id: string; message: string }
@@ -194,4 +195,6 @@ export interface SessionState {
   cachedTokens: number;
   jobs: WireJob[];
   peerAlerts: string[];
+  /** Peer message ids already projected into rows (avoids duplicates). */
+  shownPeerIds: string[];
 }

@@ -74,6 +74,15 @@ function rowContent(row: Row) {
   switch (row.kind) {
     case "user":
       return <ToneChatMessage role="user" content={row.text} />;
+    case "peer":
+      return (
+        <ToneChatMessage
+          testID={"peer-" + row.id}
+          role="user"
+          author={"⇄ peer · " + row.from}
+          content={row.text}
+        />
+      );
     case "assistant":
       return (
         <ToneChatMessage
