@@ -6,13 +6,12 @@ import {
   ToneDropdownMenu,
   ToneInlineEdit,
   ToneModelSwitcher,
-  ToneTokenMeter,
   type ToneMenuItem,
   type ToneModelOption,
 } from "nsh-tone";
 import { baseName } from "../model/sessions";
 import { effortLevels, formatCompact, modelLabel } from "../model/models";
-import { models, stats } from "../store/catalog";
+import { models } from "../store/catalog";
 import {
   activeSessionId,
   archiveSession,
@@ -22,10 +21,6 @@ import {
   renameActive,
   restoreActiveContext,
   sessionBusy,
-  sessionContextPercent,
-  sessionContextTokens,
-  sessionContextWindow,
-  sessionCostUsd,
   sessionCwd,
   sessionEffort,
   sessionError,
@@ -111,26 +106,6 @@ function EffortControl() {
       items={items()}
       placement="bottom"
       align="end"
-    />
-  );
-}
-
-function ContextMeter() {
-  const activeWindow = computed(
-    () =>
-      sessionContextWindow() ??
-      models().find((model) => model.id === sessionModel())?.context_window ??
-      0,
-  );
-  if (activeWindow() <= 0) return null;
-  return (
-    <ToneTokenMeter
-      testID="token-meter"
-      usedTokens={sessionContextTokens()}
-      maxTokens={activeWindow()}
-      model={sessionModel() ?? undefined}
-      cacheHitRate={stats()?.cache_hit_rate}
-      estimatedCostUsd={sessionCostUsd() ?? undefined}
     />
   );
 }
@@ -241,7 +216,6 @@ function Header() {
         ) : null}
         <ModelControl />
         <EffortControl />
-        <ContextMeter />
         <ThreadMenu />
       </View>
     </View>
