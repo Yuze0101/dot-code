@@ -6,7 +6,7 @@ sessions with the TUI through the local daemon.
 The layout is a clean Codex-style workbench: a minimal window bar with real
 platform window controls, a quiet sidebar with search + a "New thread" action
 over a flat thread list, a centered conversation column with inline tool cards
-and a standard composer, and a resizable inspector pane supplied by
+and a standard composer, and a collapsible inspector pane supplied by
 `ToneSplitPane` (Changes review and Context usage). Surfaces use the standard
 `nsh-tone` theme tokens (no glass layers); all widgets come from `nsh-tone`.
 

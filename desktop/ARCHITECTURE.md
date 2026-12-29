@@ -89,7 +89,7 @@ events mutate the thread.
 
 The shell is a clean Codex-style workbench: a minimal window bar, a quiet
 sidebar on the left, and a `ToneSplitPane` on the right holding the
-conversation and a resizable inspector. All widgets come from `nsh-tone`;
+conversation and a collapsible inspector. All widgets come from `nsh-tone`;
 there are no hand-drawn decorations or glass layers.
 
 - **Chrome** — `ToneDesktopTitlebar` with real platform window controls:
@@ -109,16 +109,19 @@ there are no hand-drawn decorations or glass layers.
   `ToneButton`s in the empty state, and `TonePromptComposer` in a 760pt
   column with model/context controls.
 - **Workspace / Workbench** — `ToneSplitPane` (root border/radius removed,
-  panes transparent; second pane on the subtle surface) between the
-  conversation and `WorkbenchContent`. The split supplies the draggable
-  divider, grip, collapse button, restore pill and keyboard stepping. Its
-  controlled ratio is derived from the `panelWidth` px signal (clamped
-  260..560pt) and the window width; dragging writes back through
-  `onRatioChange`. Open/close is controlled by `panelOpen`; `setPanelOpen`
-  runs `LayoutAnimation.configureNext` (240ms bezier) before flipping the
-  signal so NSH animates the pane resize. The inspector has Changes (changed
-  file list + selectable diff) and Context (usage, tokens, cost, thread info,
-  clear/restore actions) tabs.
+  panes transparent) between the conversation and `WorkbenchContent`. The
+  split supplies the draggable divider, hover-revealed grip handle, keyboard
+  stepping and screen-reader adjustable semantics; its own collapse arrows and
+  restore pill are hidden (`showCollapseButtons={false}`, `showRestore={false}`,
+  `showHandleOnHover`) because `panelOpen` drives show/hide from outside
+  (`collapsed={panelOpen() ? null : "second"}`). The controlled ratio is
+  derived from the `panelWidth` px signal (clamped 260..560pt) and the window
+  width; dragging writes back through `onRatioChange`, and `stackBelow={0}`
+  keeps the split horizontal. `setPanelOpen` runs
+  `LayoutAnimation.configureNext` (240ms bezier) before flipping the signal so
+  NSH animates the pane resize. The inspector has Changes (changed file list +
+  selectable diff) and Context (usage, tokens, cost, thread info, clear/restore
+  actions) tabs.
 - **Palette** — `ToneCommandDialog` bound to `Cmd/Ctrl+K`: new thread, view
   toggles, archive, delete, clear context, refresh, model and effort selection.
 
@@ -144,7 +147,7 @@ Keep transport changes in sync with:
 - Derived arrays passed to reactive components are `computed` (session list
   items, changed-file items, selected diff, model options) so resize/commit
   does not re-parse.
-- Workbench keeps a pixel width derived from the split ratio; heavy diff
-  blocks only mount for the selected file.
+- Workbench keeps a pixel width derived from the split ratio (`panelWidth` /
+  `onRatioChange`); heavy diff blocks only mount for the selected file.
 - Request and event connections are separate, so a blocking event read never
   delays a submit/attach command.

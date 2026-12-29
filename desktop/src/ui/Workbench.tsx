@@ -312,7 +312,7 @@ export function WorkbenchContent() {
           icon="x"
           variant="ghost"
           size="icon-xs"
-          accessibilityLabel="Close changes panel"
+          accessibilityLabel="Close inspector"
           onPress={() => setPanelOpen(false)}
         />
       </View>

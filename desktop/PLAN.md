@@ -12,8 +12,10 @@ Goal: a clean macOS-aesthetic desktop client for dot-code built on NSH and
   (no project hierarchy).
 - Center: one 760pt conversation column with inline tool cards and a standard
   composer.
-- Right: resizable inspector via `ToneSplitPane`, animated open/close via
-  `LayoutAnimation`, with Changes and Context tabs.
+- Right: collapsible resizable inspector via `ToneSplitPane` (controlled
+  `collapsed`, `showCollapseButtons={false}`, `showRestore={false}`,
+  `showHandleOnHover`), animated open/close via `LayoutAnimation`, with
+  Changes and Context tabs.
 - Use `nsh-tone` components and theme tokens throughout; no hand-drawn
   decorations.
 
@@ -28,9 +30,10 @@ Goal: a clean macOS-aesthetic desktop client for dot-code built on NSH and
    reconnect with backoff, new session, inline rename, archive / delete.
 3. **Model & context**: daemon model catalog and reasoning-effort pickers,
    context usage meter, cost, clear / restore context, usage statistics.
-4. **Inspector**: `ToneSplitPane` (draggable width, collapse/restore,
-   keyboard stepping) and `LayoutAnimation` open/close; Changes list + diff
-   view; Context usage + actions.
+4. **Inspector**: `ToneSplitPane` (draggable width, hover-revealed grip,
+   keyboard and screen-reader stepping, external `panelOpen` collapse with its
+   built-in arrows/restore pill hidden) and `LayoutAnimation` open/close;
+   Changes list + diff view; Context usage + actions.
 5. **Command palette**: `Cmd/Ctrl+K` palette for thread, view, model and
    effort commands.
 6. **Next**: unread/draft status ordering, Files/Git/terminal/preview tabs,

@@ -20,8 +20,9 @@ function clampWidth(value: number): number {
 
 /**
  * Main area: a ToneSplitPane between the conversation and the inspector.
- * The split pane supplies the draggable divider, collapse button, restore
- * pill and keyboard stepping; LayoutAnimation animates the open/close width.
+ * The split supplies the draggable divider, handle grip and keyboard stepping;
+ * the inspector's collapse/expand is driven by `panelOpen`, so the split's own
+ * arrows and restore pill are hidden and the grip appears on hover.
  */
 export function Workspace() {
   const containerWidth = computed(() =>
@@ -59,12 +60,14 @@ export function Workspace() {
           const width = containerWidth() * (1 - next);
           if (Math.abs(width - panelWidth()) >= 1) panelWidth.set(clampWidth(width));
         }}
-        collapsible="second"
         collapsed={panelOpen() ? null : "second"}
         onCollapsedChange={(next) => setPanelOpen(next !== "second")}
+        showCollapseButtons={false}
+        showRestore={false}
+        showHandleOnHover
         minFirstPx={280}
         minSecondPx={WORKBENCH_MIN_WIDTH}
-        secondLabel="Show changes"
+        stackBelow={0}
         locale="en"
         style={{
           flex: 1,

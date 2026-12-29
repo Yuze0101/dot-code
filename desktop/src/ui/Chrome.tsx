@@ -37,7 +37,7 @@ export function Chrome() {
             icon="layers"
             variant={panelOpen() ? "secondary" : "ghost"}
             size="icon-sm"
-            accessibilityLabel="Toggle changes panel"
+            accessibilityLabel="Toggle inspector"
             onPress={togglePanel}
           />
         </View>

@@ -37,7 +37,7 @@ function buildItems(): ToneCommandItem[] {
     },
     {
       id: "toggle-changes",
-      label: panelOpen() ? "Hide changes panel" : "Show changes panel",
+      label: panelOpen() ? "Hide inspector" : "Show inspector",
       group: "View",
       icon: "layers",
       shortcut: keymap.label("mod+b"),
