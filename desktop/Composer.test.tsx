@@ -63,4 +63,6 @@ test("slash menu does not grow the composer card", async () => {
   const after = app.layout("id:composer")!;
   expect(after.height).toBeCloseTo(before.height, 0);
   expect(app.shows("id:composer-menu")).toBe(true);
+  const menu = app.layout("id:composer-menu")!;
+  expect(menu.width).toBeCloseTo(after.width, 0);
 });
