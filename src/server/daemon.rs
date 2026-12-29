@@ -14,7 +14,7 @@ use std::sync::mpsc::{self, Receiver};
 use std::time::{Duration, Instant};
 
 const TICK_INTERVAL: Duration = Duration::from_millis(200);
-const LOOP_POLL: Duration = Duration::from_millis(25);
+const LOOP_POLL: Duration = Duration::from_millis(10);
 /// Default idle shutdown: exit when no client is connected and no session has
 /// a running turn. Override with `DOT_CODE_DAEMON_IDLE_SECS`; 0 disables.
 const DEFAULT_IDLE_SHUTDOWN_SECS: u64 = 300;
@@ -60,11 +60,17 @@ struct Connection {
 }
 
 fn write_line(stream: &mut UnixStream, line: &str) -> bool {
-    stream
-        .write_all(line.as_bytes())
-        .and_then(|()| stream.write_all(b"\n"))
-        .and_then(|()| stream.flush())
-        .is_ok()
+    // A subscriber that stops reading (a busy frontend, a suspended process)
+    // must never stall the daemon loop for everyone else: bound the write and
+    // let the caller drop the connection when it times out. Build the framed
+    // line once so each event costs one write syscall rather than two.
+    let _ = stream.set_write_timeout(Some(Duration::from_millis(200)));
+    let mut frame = Vec::with_capacity(line.len() + 1);
+    frame.extend_from_slice(line.as_bytes());
+    frame.push(b'\n');
+    let ok = stream.write_all(&frame).is_ok();
+    let _ = stream.set_write_timeout(None);
+    ok
 }
 
 /// Run the daemon until a client requests shutdown or the socket fails.
