@@ -5,16 +5,18 @@ export function baseName(path: string): string {
   return parts.length ? parts[parts.length - 1] : path || "Workspace";
 }
 
-/** Stable age key: creation time, falling back to update time for legacy
- * sessions written before `created_at_ms` was recorded. Using creation time
- * keeps the list from reshuffling whenever a background session finishes a
- * turn and bumps `updated_at_ms`. */
+/** Order key: last update time, falling back to creation time for legacy
+ * sessions written before `updated_at_ms` was recorded. */
 export function sessionOrderMs(item: SessionMeta): number {
+  const updated = item.updated_at_ms;
+  if (typeof updated === "number" && Number.isFinite(updated) && updated > 0) {
+    return updated;
+  }
   const created = item.created_at_ms;
   if (typeof created === "number" && Number.isFinite(created) && created > 0) {
     return created;
   }
-  return item.updated_at_ms ?? 0;
+  return 0;
 }
 
 function compareStable(a: SessionMeta, b: SessionMeta): number {
@@ -24,24 +26,22 @@ function compareStable(a: SessionMeta, b: SessionMeta): number {
 }
 
 /**
- * Flat session list for the sidebar: archived sessions are hidden and
- * attention comes first (the running active session, then newest created).
- * There is no project-level hierarchy.
+ * Flat session list for the sidebar: archived sessions are hidden and rows
+ * are ordered by last update time (newest activity first). The active
+ * session's running state is only a row indicator — it must not hoist the
+ * row, or a busy snapshot would reshuffle the list before `updated_at_ms`
+ * changes. `activeId` / `activeBusy` are kept for callers that pass them but
+ * no longer affect order.
  */
 export function sortSessions(
   list: readonly SessionMeta[],
-  activeId: string | null,
-  activeBusy: boolean,
+  _activeId: string | null,
+  _activeBusy: boolean,
 ): SessionMeta[] {
   return list
     .filter((item) => !item.archived)
     .slice()
-    .sort((a, b) => {
-      const aRunning = a.id === activeId && activeBusy ? 1 : 0;
-      const bRunning = b.id === activeId && activeBusy ? 1 : 0;
-      if (aRunning !== bRunning) return bRunning - aRunning;
-      return compareStable(a, b);
-    });
+    .sort(compareStable);
 }
 
 export function sessionMatches(item: SessionMeta, query: string): boolean {

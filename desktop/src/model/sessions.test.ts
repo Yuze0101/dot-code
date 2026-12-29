@@ -15,38 +15,47 @@ test("sessions are flat, newest first, archived hidden", () => {
   expect(list.map((item) => item.id)).toEqual(["b", "c", "a"]);
 });
 
-test("a running active session sorts first", () => {
+test("a running active session keeps its update order", () => {
   const list = sortSessions([meta("old", 10), meta("newer", 30)], "old", true);
-  expect(list.map((item) => item.id)).toEqual(["old", "newer"]);
+  expect(list.map((item) => item.id)).toEqual(["newer", "old"]);
 });
 
-test("session order stays stable when activity timestamps change", () => {
-  const created = (id: string, createdMs: number, updatedMs: number): SessionMeta => ({
+test("session order follows last update time, not creation time", () => {
+  const session = (id: string, createdMs: number, updatedMs: number): SessionMeta => ({
     ...meta(id, updatedMs),
     created_at_ms: createdMs,
   });
   const list = [
-    created("older", 100, 900),
-    created("newer", 300, 400),
-    created("middle", 200, 500),
+    session("older", 100, 900),
+    session("newer", 300, 400),
+    session("middle", 200, 500),
   ];
+  // Updated descending wins over creation order.
   expect(sortSessions(list, null, false).map((item) => item.id)).toEqual([
-    "newer",
-    "middle",
     "older",
+    "middle",
+    "newer",
   ]);
-  // A background turn bumping updated_at_ms must not reorder the list.
+  // A turn bumping updated_at_ms moves that session to the top and it stays there.
   const bumped = list.map((item) =>
-    item.id === "older" ? { ...item, updated_at_ms: 10_000 } : item,
+    item.id === "newer" ? { ...item, updated_at_ms: 10_000 } : item,
   );
   expect(sortSessions(bumped, null, false).map((item) => item.id)).toEqual([
     "newer",
-    "middle",
     "older",
+    "middle",
   ]);
-  // Legacy sessions without created_at_ms fall back to updated_at_ms.
+  // A busy active session does not hoist itself before updated_at_ms changes.
+  expect(sortSessions(list, "newer", true).map((item) => item.id)).toEqual([
+    "older",
+    "middle",
+    "newer",
+  ]);
+  // Legacy sessions without updated_at_ms fall back to created_at_ms.
   expect(sessionOrderMs(meta("legacy", 42))).toBe(42);
-  expect(sessionOrderMs(created("created", 7, 99))).toBe(7);
+  expect(
+    sessionOrderMs({ ...meta("created-only", 0), updated_at_ms: undefined, created_at_ms: 7 }),
+  ).toBe(7);
 });
 
 test("search matches title and workspace, and archived rows are opt-in", () => {
@@ -73,6 +82,8 @@ test("threads group by recency like ChatGPT chats", () => {
   const day = 24 * 60 * 60 * 1000;
   const list = [
     meta("today", now - 1000),
+    // Created long ago but updated today: grouped by last update, not creation.
+    { ...meta("revived", now - 500), created_at_ms: now - 60 * day },
     meta("yesterday", now - day),
     meta("week", now - 3 * day),
     meta("month", now - 10 * day),
@@ -87,7 +98,7 @@ test("threads group by recency like ChatGPT chats", () => {
     "Previous 30 days",
     "Older",
   ]);
-  expect(groups[0].items.map((item) => item.id)).toEqual(["today"]);
+  expect(groups[0].items.map((item) => item.id)).toEqual(["revived", "today"]);
   expect(groups[4].items.map((item) => item.id)).toEqual(["old"]);
 });
 
