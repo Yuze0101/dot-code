@@ -213,11 +213,13 @@ function WorkedItemView(props: { item: WorkedItem }) {
         content={reasoning().text}
         mode={reasoning().streaming ? "streaming" : "static"}
         size="sm"
+        muted
         controls={false}
       />
     );
     return (
       <ToneReasoningPanel
+        variant="plain"
         locale="en"
         testID={"worked-reasoning-" + props.item.id}
         status={reasoning().streaming ? "thinking" : "done"}
@@ -552,6 +554,7 @@ function createRowMessage(
       const row = () => get() as Extract<Row, { kind: "reasoning" }>;
       const make = () => (
         <ToneReasoningPanel
+          variant="plain"
           locale="en"
           testID={"worked-reasoning-" + id}
           status={row().streaming ? "thinking" : "done"}
@@ -564,6 +567,7 @@ function createRowMessage(
               content={row().text}
               mode={row().streaming ? "streaming" : "static"}
               size="sm"
+              muted
               controls={false}
             />
           }
