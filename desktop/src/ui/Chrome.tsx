@@ -15,7 +15,6 @@ export function Chrome() {
   return (
     <ToneDesktopTitlebar
       testID="titlebar"
-      title="dot-code"
       platform={isMac ? "macos" : "windows"}
       nativeTrafficLights={isMac}
       onMinimize={() => win.minimize()}

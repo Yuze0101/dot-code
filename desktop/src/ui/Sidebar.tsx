@@ -1,4 +1,4 @@
-import { computed, keymap, signal, Text, View, type JSX } from "nsh";
+import { computed, keymap, signal, Text, View, type JSX, type ViewStyle } from "nsh";
 import {
   ToneBadge,
   ToneButton,
@@ -33,12 +33,16 @@ import {
 import {
   isPinned,
   pinnedSessions,
+  setSidebarHovered,
   showArchived,
+  sidebarHovered,
+  sidebarPinned,
   togglePalette,
   togglePinned,
+  toggleSidebarPinned,
 } from "../store/ui";
-import { borderSubtle, ink, inkFaint } from "./theme";
-import { SIDEBAR_WIDTH } from "./layout";
+import { borderSubtle, ink, inkFaint, raisedSurface } from "./theme";
+import { CARD_RADIUS, SIDEBAR_WIDTH } from "./layout";
 
 function ThreadRowMeta(props: {
   id: string;
@@ -209,28 +213,57 @@ export function Sidebar() {
     activeGroups().reduce((sum, group) => sum + group.items.length, 0) +
     (showArchived() ? archivedItems().length : 0);
 
+  const panelStyle = (): ViewStyle =>
+    sidebarPinned()
+      ? {
+          flex: 1,
+          minHeight: 0,
+          minWidth: 0,
+          width: SIDEBAR_WIDTH,
+          flexDirection: "column",
+        }
+      : {
+          position: "absolute",
+          left: 0,
+          top: 0,
+          bottom: 0,
+          width: SIDEBAR_WIDTH,
+          zIndex: 1,
+          flexDirection: "column",
+          backgroundColor: raisedSurface(),
+          borderWidth: 1,
+          borderColor: borderSubtle(),
+          borderRadius: CARD_RADIUS,
+          overflow: "hidden",
+          visibility: sidebarHovered() ? "visible" : "hidden",
+          pointerEvents: sidebarHovered() ? "auto" : "none",
+        };
+
   return (
     <View
       testID="sidebar"
+      onMouseEnter={() => setSidebarHovered(true)}
+      onMouseLeave={() => setSidebarHovered(false)}
       style={{
-        width: SIDEBAR_WIDTH,
+        width: sidebarPinned() ? SIDEBAR_WIDTH : 0,
         flexShrink: 0,
-        flexDirection: "column",
+        alignSelf: "stretch",
+        position: "relative",
+        zIndex: sidebarPinned() ? undefined : 20,
       }}
     >
+      <View testID="sidebar-panel" style={panelStyle()}>
       <View
         style={{
           flexDirection: "row",
           alignItems: "center",
-          justifyContent: "space-between",
+          justifyContent: "flex-end",
+          gap: 2,
           paddingHorizontal: 12,
           paddingTop: 10,
           paddingBottom: 6,
         }}
       >
-        <Text style={{ fontSize: 14, fontWeight: 600, color: ink() }}>
-          dot-code
-        </Text>
         <View style={{ flexDirection: "row", alignItems: "center", gap: 2 }}>
           <ToneButton
             testID="global-search"
@@ -297,7 +330,8 @@ export function Sidebar() {
         )}
       </ToneScrollArea>
 
-      <SidebarFooter archivedCount={archived()} />
+        <SidebarFooter archivedCount={archived()} />
+      </View>
       <ToneDialog
         testID="rename-dialog"
         open={renameId() !== null}
@@ -334,6 +368,16 @@ export function Sidebar() {
           selectTextOnFocus
         />
       </ToneDialog>
+      <View style={{ position: "absolute", left: 8, top: 10, zIndex: 2 }}>
+        <ToneButton
+          testID="sidebar-toggle"
+          icon="panel-left"
+          variant={sidebarPinned() ? "secondary" : "ghost"}
+          size="icon-sm"
+          accessibilityLabel={sidebarPinned() ? "Collapse sidebar" : "Pin sidebar open"}
+          onPress={toggleSidebarPinned}
+        />
+      </View>
     </View>
   );
 }

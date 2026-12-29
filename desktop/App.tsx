@@ -7,7 +7,7 @@ import { Sidebar } from "./src/ui/Sidebar";
 import { Workspace } from "./src/ui/Workspace";
 import { Palette } from "./src/ui/Palette";
 import { bootstrap, newSession } from "./src/store/session";
-import { loadPinnedSessions, togglePalette, togglePanel } from "./src/store/ui";
+import { loadPinnedSessions, sidebarPinned, togglePalette, togglePanel } from "./src/store/ui";
 import {
   PANEL_GAP,
   TITLEBAR_HEIGHT,
@@ -42,8 +42,9 @@ function App() {
           style={{
             flex: 1,
             minHeight: 0,
+            position: "relative",
             flexDirection: "row",
-            gap: PANEL_GAP,
+            gap: sidebarPinned() ? PANEL_GAP : 0,
             paddingHorizontal: WINDOW_GUTTER,
             paddingTop: 4,
             paddingBottom: WINDOW_GUTTER,

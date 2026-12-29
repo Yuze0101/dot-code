@@ -13,7 +13,8 @@ function frameOf(nodes: LayoutTreeNode[], testID: string): LayoutFrame | null {
 
 test("desktop shell connects to the daemon and renders the workspace", async () => {
   const app = await open("./App.tsx", { width: 1440, height: 900, platform: "linux" });
-  expect(app.texts()).toContain("dot-code");
+  expect(app.texts()).not.toContain("dot-code");
+  expect(app.shows("id:sidebar-toggle")).toBe(true);
   expect(frameOf(app.layoutTree(), "sidebar") !== null).toBe(true);
   expect(frameOf(app.layoutTree(), "workspace-split") !== null).toBe(true);
   await app.waitUntil(() => app.texts().includes("Connected"), { timeout: 20000 });
@@ -29,6 +30,40 @@ test("desktop shell connects to the daemon and renders the workspace", async () 
   await app.waitUntil(() => !app.texts().includes("Changes"), { timeout: 3000 });
   await app.press("id:toggle-workbench");
   await app.waitUntil(() => app.texts().includes("Changes"), { timeout: 3000 });
+});
+
+test("sidebar collapses, hover-peeks as an overlay and pins open on click", async () => {
+  const app = await open("./App.tsx", { width: 1440, height: 900, platform: "linux" });
+  await app.waitUntil(() => app.texts().includes("Connected"), { timeout: 20000 });
+  expect(app.shows("id:sidebar-panel")).toBe(true);
+  const pinnedWidth = app.layout("id:workspace-split")!.width;
+
+  // Clicking the toggle collapses the sidebar and gives the space to the workspace.
+  await app.press("id:sidebar-toggle");
+  await app.waitUntil(() => !app.shows("id:sidebar-panel"), { timeout: 3000 });
+  const collapsedWidth = app.layout("id:workspace-split")!.width;
+  expect(collapsedWidth).toBeGreaterThan(pinnedWidth + 100);
+
+  // Hovering the toggle peeks the sidebar as an overlay without resizing the workspace.
+  await app.hover("id:sidebar-toggle");
+  await app.waitFor("id:sidebar-panel", { timeout: 3000 });
+  expect(app.layout("id:workspace-split")!.width).toBeCloseTo(collapsedWidth, 0);
+  expect(app.shows("id:new-session")).toBe(true);
+  await app.hover("id:workspace-split");
+  await app.waitUntil(() => !app.shows("id:sidebar-panel"), { timeout: 3000 });
+
+  // Hover + click pins it open; moving the pointer away keeps it pinned.
+  await app.hover("id:sidebar-toggle");
+  await app.waitFor("id:sidebar-panel", { timeout: 3000 });
+  await app.press("id:sidebar-toggle");
+  await app.hover("id:workspace-split");
+  await app.wait(100);
+  expect(app.shows("id:sidebar-panel")).toBe(true);
+  expect(app.layout("id:workspace-split")!.width).toBeCloseTo(pinnedWidth, 0);
+
+  // Clicking again collapses it.
+  await app.press("id:sidebar-toggle");
+  await app.waitUntil(() => !app.shows("id:sidebar-panel"), { timeout: 3000 });
 });
 
 test("the workbench resizes by dragging its divider", async () => {

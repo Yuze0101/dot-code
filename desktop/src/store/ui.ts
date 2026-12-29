@@ -8,6 +8,8 @@ export const activeEditFile = signal<string | null>(null);
 export const rightTab = signal<"changes" | "context">("changes");
 export const paletteOpen = signal(false);
 export const showArchived = signal(false);
+export const sidebarPinned = signal(true);
+export const sidebarHovered = signal(false);
 
 const PANEL_MOTION = {
   duration: 240,
@@ -19,6 +21,18 @@ const PANEL_MOTION = {
   create: { type: "easeInEaseOut" as const, duration: 240 },
   delete: { type: "easeInEaseOut" as const, duration: 240 },
 };
+
+export function setSidebarHovered(hovered: boolean): void {
+  if (sidebarPinned()) return;
+  if (sidebarHovered() === hovered) return;
+  sidebarHovered.set(hovered);
+}
+
+export function toggleSidebarPinned(): void {
+  LayoutAnimation.configureNext(PANEL_MOTION);
+  sidebarHovered.set(false);
+  sidebarPinned.set(!sidebarPinned());
+}
 
 export function setPanelOpen(open: boolean): void {
   if (panelOpen() === open) return;

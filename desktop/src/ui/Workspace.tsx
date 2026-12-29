@@ -2,7 +2,7 @@ import { computed, View, windowSize } from "nsh";
 import { ToneSplitPane } from "nsh-tone";
 import { Conversation } from "./Conversation";
 import { WorkbenchContent } from "./Workbench";
-import { panelOpen, panelWidth, setPanelOpen } from "../store/ui";
+import { panelOpen, panelWidth, setPanelOpen, sidebarPinned } from "../store/ui";
 import {
   CARD_RADIUS,
   PANEL_GAP,
@@ -29,9 +29,8 @@ export function Workspace() {
     Math.max(
       1,
       windowSize().width -
-        SIDEBAR_WIDTH -
         WINDOW_GUTTER * 2 -
-        PANEL_GAP,
+        (sidebarPinned() ? SIDEBAR_WIDTH + PANEL_GAP : 0),
     ),
   );
   const ratio = computed(() => 1 - panelWidth() / containerWidth());
