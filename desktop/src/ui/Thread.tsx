@@ -11,9 +11,7 @@ import {
   type ToneToolCallKind,
 } from "nsh-tone";
 import {
-  activeSessionId,
   connection,
-  openSession,
   retryBootstrap,
   sessionError,
   sessionLoading,
@@ -117,12 +115,6 @@ function rowContent(row: Row) {
   }
 }
 
-function retryCurrent() {
-  const id = activeSessionId();
-  if (id) void openSession(id);
-  else retryBootstrap();
-}
-
 function EmptyView() {
   return (
     <View
@@ -154,7 +146,7 @@ function EmptyView() {
           primaryAction={{
             label: "Retry",
             icon: "refresh-cw",
-            onClick: sessionError() ? retryCurrent : retryBootstrap,
+            onClick: retryBootstrap,
           }}
         />
       ) : (

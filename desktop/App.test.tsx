@@ -19,7 +19,6 @@ test("desktop shell connects to the daemon and renders the workspace", async () 
   await app.waitUntil(() => app.texts().includes("Connected"), { timeout: 20000 });
   expect(app.texts()).toContain("Changes");
   expect(app.shows("id:new-session")).toBe(true);
-  expect(app.texts()).toContain("Today");
   // Start from a fresh empty session so the test does not depend on the
   // daemon home's prior contents.
   await app.press("id:new-session");
@@ -62,11 +61,15 @@ test("submitting a message puts it into the live thread", async () => {
 });
 
 test("reconnects after the daemon restarts", async () => {
-  const app = await open("./App.tsx", { width: 1440, height: 900, platform: "linux" });
-  await app.waitUntil(() => app.texts().includes("Connected"), { timeout: 20000 });
-
+  // Make sure a saved session exists so the app attaches (and runs its event pump).
   const control = new Daemon();
   await control.connect();
+  await control.request(
+    JSON.stringify({ method: "open_or_create_session", cwd: "/tmp" }),
+  );
+
+  const app = await open("./App.tsx", { width: 1440, height: 900, platform: "linux" });
+  await app.waitUntil(() => app.texts().includes("Connected"), { timeout: 20000 });
   await control.request(JSON.stringify({ method: "shutdown" }));
 
   await app.waitUntil(() => !app.texts().includes("Connected"), { timeout: 10000 });
@@ -115,4 +118,41 @@ test("sidebar search filters the thread list", async () => {
   await app.waitUntil(() => app.texts().includes("No matching threads"), { timeout: 3000 });
   await app.clear("id:session-search");
   await app.waitUntil(() => !app.texts().includes("No matching threads"), { timeout: 3000 });
+});
+
+test("a new thread stays a local draft until the first message is sent", async () => {
+  const control = new Daemon();
+  await control.connect();
+  // Start from a clean home so no reusable empty session exists.
+  for (const item of JSON.parse(await control.listSessions()) as { id: string }[]) {
+    await control.request(
+      JSON.stringify({ method: "remove_session", session_id: item.id }),
+    );
+  }
+  const before = JSON.parse(await control.listSessions()).length;
+  expect(before).toBe(0);
+
+  const app = await open("./App.tsx", { width: 1440, height: 900, platform: "linux" });
+  await app.waitUntil(() => app.texts().includes("Connected"), { timeout: 20000 });
+  expect(app.texts()).toContain("No threads yet");
+  await app.press("id:new-session");
+  await app.waitUntil(() => app.texts().includes("What are we building?"), { timeout: 10000 });
+
+  // Starting a new thread must not create an empty session on disk.
+  const draftCount = JSON.parse(await control.listSessions()).length;
+  expect(draftCount).toBe(0);
+
+  await app.type("id:composer-input", "first real message");
+  await app.press("id:composer-send");
+  await app.waitUntil(
+    () => app.texts().some((text) => text.includes("first real message")),
+    { timeout: 10000 },
+  );
+  let after = 0;
+  for (let i = 0; i < 30; i += 1) {
+    await app.wait(100);
+    after = JSON.parse(await control.listSessions()).length;
+    if (after === 1) break;
+  }
+  expect(after).toBe(1);
 });

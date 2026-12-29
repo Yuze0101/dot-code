@@ -46,6 +46,10 @@ export async function attachSession(sessionId: string): Promise<AttachResponse> 
   return parseAttach(await nativeDaemon.attach(sessionId));
 }
 
+export async function detachSession(): Promise<void> {
+  await nativeDaemon.detach();
+}
+
 export async function submitTurn(sessionId: string, text: string): Promise<void> {
   await nativeDaemon.submit(sessionId, text);
 }

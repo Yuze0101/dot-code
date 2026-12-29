@@ -250,6 +250,21 @@ mod daemon {
             Ok(attach)
         }
 
+        /// Release the event connection's active session subscription.
+        fn detach(&self) -> Result<(), String> {
+            let mut events = self
+                .events
+                .lock()
+                .map_err(|_| "event connection lock poisoned".to_string())?;
+            if let Some(previous) = events.attached.take() {
+                let _ = events.conn.request(json!({
+                    "method": "detach",
+                    "session_id": previous,
+                }));
+            }
+            Ok(())
+        }
+
         fn drain_events(&self, timeout_ms: u64) -> Result<Vec<Value>, String> {
             let mut events = self
                 .events
@@ -479,6 +494,14 @@ mod daemon {
         pub async fn attach(this: Instance<Daemon>, session_id: String) -> Result<String, String> {
             let inner = inner_of(&this)?;
             blocking(move || inner.attach(&session_id).map(|value| value.to_string()))
+                .await
+                .map_err(|error| error.to_string())?
+        }
+
+        /// Releases the event connection's active session subscription.
+        pub async fn detach(this: Instance<Daemon>) -> Result<(), String> {
+            let inner = inner_of(&this)?;
+            blocking(move || inner.detach())
                 .await
                 .map_err(|error| error.to_string())?
         }

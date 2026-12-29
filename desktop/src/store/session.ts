@@ -59,8 +59,51 @@ const FRAME_WINDOW_MS = 16;
 const MAX_EVENTS_PER_FRAME = 1_000;
 const RECONNECT_DELAYS_MS = [250, 500, 1_000, 2_000, 4_000];
 
+const CONNECT_RETRY_DELAYS_MS = [500, 1_000, 2_000, 4_000, 8_000];
+
 let bootPromise: Promise<void> | null = null;
 let generation = 0;
+let connectRetryTimer: ReturnType<typeof setTimeout> | undefined;
+let connectRetryAttempt = 0;
+
+/** Errors that mean the daemon transport itself went away and needs a fresh
+ * native connection rather than a logical retry. */
+function isTransportError(error: unknown): boolean {
+  const message = messageOf(error);
+  return /daemon (write|read) failed|daemon closed the connection|not connected to the dot-code daemon|Broken pipe|os error (32|104|107|111)|ECONN/i.test(
+    message,
+  );
+}
+
+function clearConnectRetry(): void {
+  if (connectRetryTimer !== undefined) {
+    clearTimeout(connectRetryTimer);
+    connectRetryTimer = undefined;
+  }
+  connectRetryAttempt = 0;
+}
+
+function scheduleConnectRetry(): void {
+  if (connectRetryTimer !== undefined) return;
+  const delay =
+    CONNECT_RETRY_DELAYS_MS[Math.min(connectRetryAttempt, CONNECT_RETRY_DELAYS_MS.length - 1)];
+  connectRetryAttempt += 1;
+  connectRetryTimer = setTimeout(() => {
+    connectRetryTimer = undefined;
+    bootPromise = null;
+    void bootstrap();
+  }, delay);
+}
+
+/** Surface a broken transport and schedule a fresh connection attempt. */
+function reportTransportFailure(error: unknown): string {
+  const message = messageOf(error);
+  sessionError.set(message);
+  connection.update((current) => ({ ...current, status: "error", error: message }));
+  bootPromise = null;
+  scheduleConnectRetry();
+  return message;
+}
 
 /** Replace the active session view from an authoritative snapshot. */
 function applySnapshot(snapshot: SessionSnapshot, cursor: number): void {
@@ -120,6 +163,7 @@ async function recoverConnection(
       applySnapshot(attach.snapshot, attach.cursor);
       sessionError.set("");
       sessionLoading.set(false);
+      clearConnectRetry();
       connection.update((current) => ({ ...current, home, status: "ready", error: "" }));
       return true;
     } catch (error) {
@@ -208,22 +252,40 @@ export async function openSession(sessionId: string): Promise<boolean> {
   } catch (error) {
     if (gen !== generation) return false;
     sessionLoading.set(false);
-    sessionError.set(messageOf(error));
+    const message = messageOf(error);
+    sessionError.set(message);
+    const meta = sessions().find((item) => item.id === sessionId);
+    session.set({
+      ...initialState(),
+      sessionId,
+      title: meta?.title || "New session",
+      cwd: meta?.cwd || "",
+    });
+    if (isTransportError(error)) reportTransportFailure(error);
     return false;
   }
 }
 
+/** Start a local draft thread. No daemon session is created until the first
+ * real message is submitted, so an unsent "New thread" leaves nothing behind. */
 export async function newSession(): Promise<boolean> {
+  const cwd = session().cwd || daemon.workingDir();
+  generation += 1;
+  activeSessionId.set(null);
+  sessionLoading.set(false);
+  sessionError.set("");
+  session.set({ ...initialState(), cwd });
+  resetSessionUi();
+  clearStats();
   try {
-    const cwd = session().cwd || daemon.workingDir();
-    const snapshot = await daemon.openOrCreate(cwd, null);
-    await refreshSessions();
-    if (!snapshot.session_id) return false;
-    return await openSession(snapshot.session_id);
-  } catch (error) {
-    sessionError.set(messageOf(error));
-    return false;
+    // Stop streaming events for the previous session while the user is on an
+    // unsaved draft; otherwise the unread event socket can back up and be
+    // dropped by the daemon, leaving the next request with a broken pipe.
+    await daemon.detachSession();
+  } catch {
+    // Not connected yet or already detached.
   }
+  return true;
 }
 
 export async function submit(): Promise<void> {
@@ -231,10 +293,23 @@ export async function submit(): Promise<void> {
   if (!text) return;
   await bootstrap();
   let sessionId = activeSessionId();
+  let createdId: string | null = null;
   if (!sessionId) {
-    const ok = await newSession();
-    sessionId = activeSessionId();
-    if (!ok || !sessionId) return;
+    try {
+      const cwd = session().cwd || daemon.workingDir();
+      const snapshot = await daemon.openOrCreate(cwd, null);
+      const newId = snapshot.session_id;
+      if (!newId) return;
+      createdId = newId;
+      const ok = await openSession(newId);
+      if (!ok) return;
+      sessionId = activeSessionId();
+      if (!sessionId) return;
+    } catch (error) {
+      if (isTransportError(error)) reportTransportFailure(error);
+      else sessionError.set(messageOf(error));
+      return;
+    }
   }
   const before = session();
   const optimistic = addOptimisticUser(before, text);
@@ -249,7 +324,20 @@ export async function submit(): Promise<void> {
   } catch (error) {
     session.update((current) => removeRow(current, optimistic.id));
     if (!input()) input.set(text);
-    sessionError.set(messageOf(error));
+    if (isTransportError(error)) reportTransportFailure(error);
+    else sessionError.set(messageOf(error));
+    if (createdId) {
+      // The message never reached the daemon: drop the empty session created
+      // for this submit and return to a local draft.
+      const cwd = session().cwd;
+      void daemon.removeSession(createdId).catch(() => {});
+      generation += 1;
+      activeSessionId.set(null);
+      session.set({ ...initialState(), cwd });
+      resetSessionUi();
+      clearStats();
+      void refreshSessions();
+    }
   }
 }
 
@@ -400,9 +488,20 @@ async function runBootstrap(): Promise<void> {
     await loadModels();
     await refreshSessions();
     const list = sessions();
-    const pick = list.find((item) => !item.archived) ?? list[0];
-    const ok = pick?.id ? await openSession(pick.id) : await newSession();
-    if (!ok) throw new Error(sessionError() || "failed to open a session");
+    const preferred = activeSessionId();
+    const pick =
+      list.find((item) => item.id === preferred) ??
+      list.find((item) => !item.archived) ??
+      list[0];
+    if (pick?.id) {
+      const ok = await openSession(pick.id);
+      if (!ok) throw new Error(sessionError() || "failed to open a session");
+    } else {
+      // Nothing saved yet: stay on an unsaved draft until the user sends a message.
+      await newSession();
+    }
+    clearConnectRetry();
+    sessionError.set("");
     connection.update((current) => ({ ...current, status: "ready", error: "" }));
   } catch (error) {
     connection.update((current) => ({
@@ -411,6 +510,7 @@ async function runBootstrap(): Promise<void> {
       error: messageOf(error),
     }));
     bootPromise = null;
+    scheduleConnectRetry();
   }
 }
 
@@ -420,6 +520,7 @@ export function bootstrap(): Promise<void> {
 }
 
 export function retryBootstrap(): void {
+  clearConnectRetry();
   bootPromise = null;
   void bootstrap();
 }
