@@ -71,6 +71,12 @@ impl JobMonitor {
 
     pub fn refresh(&mut self, session_dir: &Path, now_ms: u64) -> JobPoll {
         let jobs = list_jobs(session_dir);
+        self.refresh_jobs(jobs, now_ms)
+    }
+
+    /// Poll transition tracking from a job list supplied by a server RPC
+    /// (`jobs/read`) instead of reading the session directory.
+    pub fn refresh_jobs(&mut self, jobs: Vec<JobView>, now_ms: u64) -> JobPoll {
         let mut running = Vec::new();
         let mut newly_finished = Vec::new();
         let mut known = HashMap::new();

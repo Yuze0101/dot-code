@@ -19,7 +19,8 @@ use crate::core::steer::SteerQueue;
 use crate::host::{Config, Home};
 use crate::tui::commands::handle_command;
 use crate::tui::state::{
-    App, ClickAction, ComposerImage, Item, PickerKind, QueuedMessage, Selection, TuiMessage,
+    App, ClickAction, ComposerImage, Item, PickerKind, QueuedMessage, Selection, SessionDraft,
+    TuiMessage,
 };
 use anyhow::Result;
 use crossterm::event::{
@@ -49,6 +50,10 @@ pub struct TuiOptions {
     pub name: Option<String>,
     pub role: Option<String>,
     pub extra_dirs: Vec<PathBuf>,
+    /// Explicit remote app-server WebSocket URL. When set, connection failure
+    /// is an error (no local daemon/embedded fallback).
+    pub remote: Option<String>,
+    pub remote_token: Option<String>,
 }
 
 struct TermGuard;
@@ -86,61 +91,77 @@ pub fn run(home: Home, config: Config, options: TuiOptions) -> Result<()> {
         std::env::var("DOT_CODE_TUI_INPROCESS").as_deref(),
         Ok("1") | Ok("true")
     );
-    if !in_process {
-        match remote::RemoteHandle::connect(&home, &options.extra_dirs) {
-            Ok(handle) => app.remote = Some(handle),
-            Err(error) => {
-                eprintln!("warning: session daemon unavailable ({error}); running in-process")
-            }
-        }
-    }
-    if app.is_remote() {
-        // Daemon-backed session: the daemon owns the handle, so another client
-        // (desktop, ACP, another TUI) can attach to the same live session.
-        let snapshot = open_remote_startup_session(&app, &options, &cwd)?;
-        app.open_remote_session_tab(&snapshot, true)
-            .map_err(anyhow::Error::msg)?;
-        app.subscribe_remote(&snapshot.session_id);
+    // Production TUI always talks to an app-server (external daemon when
+    // available, otherwise the in-process embedded server over the same
+    // protocol and client surface).
+    let remote_url = options.remote.clone().or_else(|| {
+        std::env::var("DOT_CODE_REMOTE_URL")
+            .ok()
+            .filter(|url| !url.trim().is_empty())
+    });
+    let remote_token = options
+        .remote_token
+        .clone()
+        .or_else(|| std::env::var("DOT_CODE_REMOTE_TOKEN").ok());
+    let handle = if let Some(url) = remote_url {
+        // Explicit remote mode: any connection/auth failure is returned rather
+        // than falling back to a local server.
+        remote::RemoteHandle::connect_remote(&url, remote_token.as_deref())
+            .map_err(anyhow::Error::msg)?
+    } else if in_process {
+        remote::RemoteHandle::connect_embedded(&home, config.clone(), &options.extra_dirs)
+            .map_err(anyhow::Error::msg)?
     } else {
-        let mut session = match &options.session {
-            Some(id) => {
-                let full =
-                    crate::app::session::resolve_id(&home, id).map_err(anyhow::Error::msg)?;
-                crate::app::session::open(&home, &full).map_err(anyhow::Error::msg)?
+        match remote::RemoteHandle::connect(&home, &options.extra_dirs) {
+            Ok(handle) => handle,
+            Err(error) => {
+                eprintln!(
+                    "warning: session daemon unavailable ({error}); using embedded app-server"
+                );
+                remote::RemoteHandle::connect_embedded(&home, config.clone(), &options.extra_dirs)
+                    .map_err(anyhow::Error::msg)?
             }
-            None => crate::app::session::open_or_create(
-                &home,
-                &cwd,
-                None,
-                options.tool.as_deref().or(config.tool.as_deref()),
-                options.model.as_deref(),
-            )
-            .map_err(anyhow::Error::msg)?,
-        };
-        if let Some(tool) = &options.tool {
-            crate::app::session::set_tool(&mut session, tool).map_err(anyhow::Error::msg)?;
         }
-        if let Some(model) = &options.model {
-            crate::app::session::set_model(&mut session, Some(model))
+    };
+    app.remote = Some(handle);
+    match &options.session {
+        Some(id) => {
+            if app.is_remote() {
+                let snapshot = open_remote_startup_session(&app, &options, id)?;
+                app.open_remote_session_tab(&snapshot, true)
+                    .map_err(anyhow::Error::msg)?;
+                app.subscribe_remote(&snapshot.session_id);
+            } else {
+                let mut session = {
+                    let full =
+                        crate::app::session::resolve_id(&home, id).map_err(anyhow::Error::msg)?;
+                    crate::app::session::open(&home, &full).map_err(anyhow::Error::msg)?
+                };
+                crate::app::session::configure(
+                    &mut session,
+                    &crate::app::session::SessionSpec {
+                        tool: options.tool.as_deref(),
+                        model: options.model.as_deref(),
+                        effort: options.effort.as_deref(),
+                        name: options.name.as_deref(),
+                        role: options.role.as_deref(),
+                        ..Default::default()
+                    },
+                )
                 .map_err(anyhow::Error::msg)?;
+                let handle = crate::app::session::build_handle(&home, &options.extra_dirs, session)
+                    .map_err(anyhow::Error::msg)?;
+                app.cwd_for_new = PathBuf::from(&handle.session.meta.cwd);
+                app.install_session(handle, true)
+                    .map_err(anyhow::Error::msg)?;
+            }
         }
-        if options.name.is_some() || options.role.is_some() {
-            crate::app::session::set_identity(
-                &mut session,
-                options.name.as_deref(),
-                options.role.as_deref(),
-            )
-            .map_err(anyhow::Error::msg)?;
+        None => {
+            // No session id: open an unsaved draft. The session is created or
+            // reused from disk only when the first message is sent.
+            let draft = startup_draft(&app, &options, &cwd);
+            app.open_draft_tab(draft);
         }
-        if let Some(effort) = &options.effort {
-            crate::app::session::set_effort(&mut session, Some(effort))
-                .map_err(anyhow::Error::msg)?;
-        }
-        let handle = crate::app::session::build_handle(&home, &options.extra_dirs, session)
-            .map_err(anyhow::Error::msg)?;
-        app.cwd_for_new = PathBuf::from(&handle.session.meta.cwd);
-        app.install_session(handle, true)
-            .map_err(anyhow::Error::msg)?;
     }
     for warning in mode_warnings {
         app.notice(format!("code mode warning: {warning}"));
@@ -150,13 +171,6 @@ pub fn run(home: Home, config: Config, options: TuiOptions) -> Result<()> {
     app.refresh_context();
     app.refresh_peers();
     spawn_update_check(&app);
-    if app
-        .info
-        .as_ref()
-        .is_some_and(|info| info.session_id.is_empty())
-    {
-        anyhow::bail!("TUI requires an active session");
-    }
 
     let result = {
         enable_raw_mode()?;
@@ -200,47 +214,40 @@ pub fn run(home: Home, config: Config, options: TuiOptions) -> Result<()> {
 fn open_remote_startup_session(
     app: &App,
     options: &TuiOptions,
-    cwd: &std::path::Path,
+    id: &str,
 ) -> Result<SessionSnapshot> {
-    match &options.session {
-        Some(id) => {
-            let response = app
-                .remote_request(HostRequest::OpenSession {
-                    session_id: id.clone(),
-                })
-                .map_err(anyhow::Error::msg)?;
-            let HostResponse::Snapshot { snapshot } = response else {
-                anyhow::bail!("unexpected open response: {response:?}");
-            };
-            if snapshot.archived {
-                let _ = app
-                    .remote_request(HostRequest::ArchiveSession {
-                        session_id: snapshot.session_id.clone(),
-                        archived: false,
-                    })
-                    .map_err(anyhow::Error::msg)?;
-            }
-            apply_remote_overrides(app, &snapshot.session_id, options)?;
-            snapshot_with(app, &snapshot.session_id)
-        }
-        None => {
-            let tool = options.tool.clone().or_else(|| app.config.tool.clone());
-            let response = app
-                .remote_request(HostRequest::OpenOrCreateSession {
-                    cwd: cwd.to_string_lossy().into_owned(),
-                    title: None,
-                    tool,
-                    model: options.model.clone(),
-                    effort: options.effort.clone(),
-                    name: options.name.clone(),
-                    role: options.role.clone(),
-                })
-                .map_err(anyhow::Error::msg)?;
-            let HostResponse::Snapshot { snapshot } = response else {
-                anyhow::bail!("unexpected open response: {response:?}");
-            };
-            Ok(snapshot)
-        }
+    let response = app
+        .remote_request(HostRequest::OpenSession {
+            session_id: id.to_string(),
+        })
+        .map_err(anyhow::Error::msg)?;
+    let HostResponse::Snapshot { snapshot } = response else {
+        anyhow::bail!("unexpected open response: {response:?}");
+    };
+    if snapshot.archived {
+        let _ = app
+            .remote_request(HostRequest::ArchiveSession {
+                session_id: snapshot.session_id.clone(),
+                archived: false,
+            })
+            .map_err(anyhow::Error::msg)?;
+    }
+    apply_remote_overrides(app, &snapshot.session_id, options)?;
+    snapshot_with(app, &snapshot.session_id)
+}
+
+/// Draft settings captured at launch; applied when the first message creates
+/// the real session, so an unused launch never writes an empty session.
+fn startup_draft(app: &App, options: &TuiOptions, cwd: &std::path::Path) -> SessionDraft {
+    SessionDraft {
+        title: None,
+        cwd: Some(cwd.to_path_buf()),
+        tool: options.tool.clone().or_else(|| app.config.tool.clone()),
+        model: options.model.clone(),
+        effort: options.effort.clone(),
+        name: options.name.clone(),
+        role: options.role.clone(),
+        context_window_override: None,
     }
 }
 
@@ -1044,6 +1051,12 @@ fn start_turn_with_item_for_tab(
     pending_steers: Vec<SteerMessage>,
     submission_images: Vec<ComposerImage>,
 ) {
+    if app.tabs[index].is_draft()
+        && let Err(error) = app.materialize_draft(index)
+    {
+        app.tabs[index].notice(error);
+        return;
+    }
     let home = app.home.clone();
     let config = app.config.clone();
     let tx = app.tx.clone();

@@ -5,7 +5,7 @@ use crate::model::OverlayItem;
 use crate::present::truncate_inline;
 use std::path::Path;
 
-const TAIL_LINES: usize = 40;
+pub(crate) const TAIL_LINES: usize = 40;
 
 /// Human-readable state label shared by overlay badges, strip rows and notices.
 pub fn job_status_text(job: &JobView) -> String {
@@ -90,8 +90,11 @@ fn overlay_item(entry: &JobOverlayEntry) -> OverlayItem {
 /// Build the `/jobs` overlay rows: running jobs first, then finished jobs
 /// (newest first), each with a tail preview of its output file.
 pub fn job_overlay_items(session_dir: &Path) -> Vec<OverlayItem> {
-    overlay_entries(session_dir, TAIL_LINES)
-        .iter()
-        .map(overlay_item)
-        .collect()
+    overlay_items_from_entries(&overlay_entries(session_dir, TAIL_LINES))
+}
+
+/// Format already-fetched job entries (used by the server-backed `/jobs`
+/// overlay path, which reads jobs/tails through RPC).
+pub fn overlay_items_from_entries(entries: &[JobOverlayEntry]) -> Vec<OverlayItem> {
+    entries.iter().map(overlay_item).collect()
 }

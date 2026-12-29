@@ -187,12 +187,134 @@ pub struct AttachResponse {
     pub writer_client: Option<String>,
 }
 
+/// Paginated transcript history for a thread/session. `cursor` is the number
+/// of items already skipped from the start (or from the end when `from_end`).
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+pub struct HistoryPage {
+    pub session_id: String,
+    pub items: Vec<serde_json::Value>,
+    pub cursor: u32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub next_cursor: Option<u32>,
+    pub total: usize,
+    pub from_end: bool,
+}
+
+/// Current transcript context items plus the token estimate for a session.
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+pub struct ContextSnapshot {
+    pub session_id: String,
+    pub items: Vec<serde_json::Value>,
+    pub tokens: u64,
+}
+
+/// Server identity reported by `initialize` / `ServerInfo`.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ServerInfo {
+    pub name: String,
+    pub version: String,
+    pub protocol_version: String,
+}
+
+/// Capabilities advertised during the `initialize` handshake, modelled on the
+/// Codex app-server handshake.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ServerCapabilities {
+    /// Experimental methods (thread/turn lifecycle, paginated history).
+    pub experimental_api: bool,
+    /// Whether clients may opt out of individual notification methods.
+    pub opt_out_notification_methods: bool,
+    pub threads: bool,
+    pub turns: bool,
+    pub streaming: bool,
+    pub history_pagination: bool,
+    pub remote_transport: bool,
+    pub thread_unload: bool,
+}
+
+impl Default for ServerCapabilities {
+    fn default() -> Self {
+        Self {
+            experimental_api: true,
+            opt_out_notification_methods: true,
+            threads: true,
+            turns: true,
+            streaming: true,
+            history_pagination: true,
+            remote_transport: true,
+            thread_unload: true,
+        }
+    }
+}
+
+/// Client identity sent with `initialize`.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ClientInfo {
+    pub name: String,
+    #[serde(default)]
+    pub title: Option<String>,
+    #[serde(default)]
+    pub version: String,
+}
+
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct InitializeParams {
+    #[serde(default, alias = "client_info")]
+    pub client_info: Option<ClientInfo>,
+    #[serde(default)]
+    pub capabilities: Option<serde_json::Value>,
+    #[serde(default, alias = "opt_out_notification_methods")]
+    pub opt_out_notification_methods: Option<Vec<String>>,
+    /// Optional shared token for the TCP loopback local transport; unused by
+    /// the Unix socket and remote WebSocket transports (the latter authenticates
+    /// the HTTP upgrade instead).
+    #[serde(default)]
+    pub token: Option<String>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct InitializeResponse {
+    pub server_info: ServerInfo,
+    pub capabilities: ServerCapabilities,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub user_agent: Option<String>,
+}
+
 /// JSON-RPC 2.0 envelope used by the local daemon transport. A request carries
 /// a `HostRequest` value as its params under the `"host.request"` method;
 /// event notices use the `"session/event"` notification method.
 pub const JSONRPC_VERSION: &str = "2.0";
 pub const RPC_METHOD_REQUEST: &str = "host.request";
 pub const RPC_METHOD_EVENT: &str = "session/event";
+pub const RPC_METHOD_INITIALIZE: &str = "initialize";
+pub const RPC_METHOD_INITIALIZED: &str = "initialized";
+
+/// Codex-style thread/turn/item method names, accepted as aliases by the RPC
+/// layer alongside the legacy `host.request` command envelope.
+pub const RPC_METHOD_THREAD_START: &str = "thread/start";
+pub const RPC_METHOD_THREAD_RESUME: &str = "thread/resume";
+pub const RPC_METHOD_THREAD_READ: &str = "thread/read";
+pub const RPC_METHOD_THREAD_LIST: &str = "thread/list";
+pub const RPC_METHOD_THREAD_ARCHIVE: &str = "thread/archive";
+pub const RPC_METHOD_THREAD_DELETE: &str = "thread/delete";
+pub const RPC_METHOD_THREAD_UNSUBSCRIBE: &str = "thread/unsubscribe";
+pub const RPC_METHOD_THREAD_TURNS_LIST: &str = "thread/turns/list";
+pub const RPC_METHOD_TURN_START: &str = "turn/start";
+pub const RPC_METHOD_TURN_STEER: &str = "turn/steer";
+pub const RPC_METHOD_TURN_INTERRUPT: &str = "turn/interrupt";
+pub const RPC_METHOD_MODEL_LIST: &str = "model/list";
+pub const RPC_METHOD_HISTORY_READ: &str = "history/read";
+pub const RPC_METHOD_CONTEXT_READ: &str = "context/read";
+pub const RPC_METHOD_JOBS_READ: &str = "jobs/read";
+pub const RPC_METHOD_PEERS_READ: &str = "peers/read";
+pub const RPC_METHOD_STATS_READ: &str = "stats/read";
+pub const RPC_METHOD_STATS_SCOPES: &str = "stats/scopes";
+pub const RPC_METHOD_SERVER_INFO: &str = "server/info";
 
 pub const RPC_PARSE_ERROR: i64 = -32700;
 pub const RPC_INVALID_REQUEST: i64 = -32600;
@@ -200,10 +322,121 @@ pub const RPC_METHOD_NOT_FOUND: i64 = -32601;
 pub const RPC_INVALID_PARAMS: i64 = -32602;
 pub const RPC_INTERNAL_ERROR: i64 = -32603;
 pub const RPC_SESSION_ERROR: i64 = -32000;
+/// The request queue or a bounded resource is saturated; retry with backoff.
+pub const RPC_OVERLOADED: i64 = -32001;
+/// A method that requires the `initialize`/`initialized` handshake was called
+/// before the connection completed it.
+pub const RPC_NOT_INITIALIZED: i64 = -32002;
+
+/// Protocol version reported during `initialize`.
+pub const PROTOCOL_VERSION: &str = "2026-12-29";
+
+/// Portable JSON schema of the app-server protocol surface. Clients can
+/// generate their own types from this (Codex exposes `generate-json-schema`).
+pub fn protocol_schema() -> serde_json::Value {
+    serde_json::json!({
+        "protocolVersion": PROTOCOL_VERSION,
+        "transport": {
+            "framing": "newline-delimited JSON-RPC 2.0",
+            "methods": {
+                "initialize": {
+                    "params": ["clientInfo?", "capabilities?", "optOutNotificationMethods?"],
+                    "result": ["serverInfo", "capabilities", "userAgent?"]
+                },
+                "initialized": {"notification": true},
+                "host.request": {"params": "HostRequest", "result": "HostResponse"},
+                "thread/start": {"params": ["cwd", "title?", "tool?", "model?", "effort?", "name?", "role?"]},
+                "thread/resume": {"params": ["threadId"]},
+                "thread/read": {"params": ["threadId"]},
+                "thread/list": {"params": ["archived?"]},
+                "thread/archive": {"params": ["threadId", "archived?"]},
+                "thread/delete": {"params": ["threadId"]},
+                "thread/unsubscribe": {"params": ["threadId"]},
+                "thread/turns/list": {"params": ["threadId", "cursor?", "limit?", "fromEnd?"]},
+                "turn/start": {"params": ["threadId", "input", "steers?"]},
+                "turn/steer": {"params": ["threadId", "text", "images?"]},
+                "turn/interrupt": {"params": ["threadId"]},
+                "model/list": {},
+                "history/read": {"params": ["threadId", "cursor?", "limit?", "fromEnd?"]},
+                "context/read": {"params": ["threadId"]},
+                "jobs/read": {"params": ["threadId"]},
+                "peers/read": {"params": ["threadId"]},
+                "stats/read": {"params": ["session?", "cwd?"]},
+                "stats/scopes": {"params": ["threadId"]},
+                "server/info": {}
+            },
+            "notifications": {
+                "session/event": "EventEnvelope",
+                "turn/started": {"threadId": "string", "turnId": "string"},
+                "turn/completed": {"threadId": "string", "status": "string"},
+                "item/started": {"threadId": "string", "item": "object"},
+                "item/completed": {"threadId": "string", "item": "object"},
+                "item/agentMessage/delta": {"threadId": "string", "delta": "string"},
+                "item/reasoning/delta": {"threadId": "string", "delta": "string"}
+            },
+            "errors": {
+                "parse": RPC_PARSE_ERROR,
+                "invalidRequest": RPC_INVALID_REQUEST,
+                "methodNotFound": RPC_METHOD_NOT_FOUND,
+                "invalidParams": RPC_INVALID_PARAMS,
+                "internal": RPC_INTERNAL_ERROR,
+                "session": RPC_SESSION_ERROR,
+                "overloaded": RPC_OVERLOADED,
+                "notInitialized": RPC_NOT_INITIALIZED
+            }
+        },
+        "$defs": {
+            "AttachRequest": {
+                "type": "object",
+                "properties": {
+                    "session_id": {"type": "string"},
+                    "cursor": {"type": "integer"},
+                    "writer": {"type": "boolean"}
+                },
+                "required": ["session_id"]
+            },
+            "SessionSnapshot": {
+                "type": "object",
+                "properties": {
+                    "session_id": {"type": "string"},
+                    "title": {"type": "string"},
+                    "cwd": {"type": "string"},
+                    "tool": {"type": "string"},
+                    "model": {"type": "string"},
+                    "effort": {"type": "string"},
+                    "running": {"type": "boolean"},
+                    "history": {"type": "object"}
+                }
+            },
+            "EventEnvelope": {
+                "type": "object",
+                "properties": {
+                    "seq": {"type": "integer"},
+                    "session_id": {"type": "string"},
+                    "timestamp_ms": {"type": "integer"},
+                    "event": {"type": "object"}
+                }
+            },
+            "HistoryPage": {
+                "type": "object",
+                "properties": {
+                    "session_id": {"type": "string"},
+                    "items": {"type": "array"},
+                    "cursor": {"type": "integer"},
+                    "next_cursor": {"type": "integer"},
+                    "total": {"type": "integer"},
+                    "from_end": {"type": "boolean"}
+                }
+            }
+        }
+    })
+}
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct JsonRpcRequest {
     pub jsonrpc: String,
+    /// Absent or null for JSON-RPC notifications (`initialized`, etc.).
+    #[serde(default)]
     pub id: serde_json::Value,
     pub method: String,
     #[serde(default)]
@@ -283,7 +516,9 @@ impl JsonRpcNotification {
 
 /// Classify transport-level dispatch failures into JSON-RPC error codes.
 pub fn rpc_error_code(message: &str) -> i64 {
-    if message.starts_with("invalid ") || message.starts_with("unknown host request") {
+    if message.to_ascii_lowercase().contains("overloaded") {
+        RPC_OVERLOADED
+    } else if message.starts_with("invalid ") || message.starts_with("unknown host request") {
         RPC_INVALID_PARAMS
     } else if message.contains("session") || message.contains("write-leased") {
         RPC_SESSION_ERROR

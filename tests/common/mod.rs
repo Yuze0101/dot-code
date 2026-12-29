@@ -224,6 +224,14 @@ fn respond(body: &Value) -> String {
         }
         return text_reply("Web done.");
     }
+    if prompt.contains("slow task") {
+        thread::sleep(Duration::from_millis(4000));
+        return text_reply("Slow done.");
+    }
+    if prompt.contains("brief task") {
+        thread::sleep(Duration::from_millis(500));
+        return text_reply("Brief done.");
+    }
     if prompt.contains("cancel task") {
         if outputs.is_empty() {
             return call_reply(

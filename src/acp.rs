@@ -448,7 +448,7 @@ fn handle_new(
         .clone()
         .or_else(|| config.reasoning_effort.clone());
     let response = control
-        .request(HostRequest::CreateSession {
+        .request(HostRequest::OpenOrCreateSession {
             cwd: cwd.to_string(),
             title: None,
             tool: Some(tool),

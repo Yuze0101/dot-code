@@ -19,6 +19,9 @@ and a standard composer, and a collapsible inspector pane supplied by
 - Thread actions: inline rename, archive / unarchive, delete, clear / restore
   context; model and reasoning-effort pickers in the composer footer backed by
   the daemon model catalog (with provider names); context usage meter and cost.
+  Model and effort picked on an unsaved draft thread are remembered as settings,
+  so the next new thread starts with them (dropped once the catalog no longer
+  offers them).
 - Command palette (`Cmd/Ctrl+K`) for thread, view, model and effort commands.
 - Resizable Changes inspector with reviewable diffs, and a Context inspector
   with usage statistics.

@@ -3,7 +3,7 @@ use crate::core::metrics::{StatsSummary, TurnMetrics, aggregate, read_session_me
 use crate::host::{Home, Session};
 use std::path::{Path, PathBuf};
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
 pub struct SessionStatsScope {
     pub id: String,
     pub title: String,
@@ -59,7 +59,7 @@ pub fn collect_scopes(
     (aggregate(&all_records), scopes)
 }
 
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug, Default, serde::Serialize, serde::Deserialize)]
 pub struct SessionUsage {
     pub context_tokens: u64,
     pub context_window: Option<u64>,
@@ -76,6 +76,16 @@ pub fn restore_session_usage(
     override_window: Option<u64>,
 ) -> SessionUsage {
     let records = read_session_metrics(session_dir);
+    usage_from_records(&records, model_window, override_window)
+}
+
+/// Derive the restored meter values from metric records (shared by the local
+/// reader and the server-backed `stats/read` path).
+pub fn usage_from_records(
+    records: &[TurnMetrics],
+    model_window: Option<u64>,
+    override_window: Option<u64>,
+) -> SessionUsage {
     let mut usage = SessionUsage::default();
     if let Some(last) = records.last() {
         usage.context_tokens = last.context_tokens;

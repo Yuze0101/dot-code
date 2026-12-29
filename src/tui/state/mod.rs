@@ -623,12 +623,27 @@ pub struct PointerState {
     pub hover: Option<(u16, u16)>,
 }
 
+/// Unsaved draft settings for a tab that has not created a session yet.
+/// Applying them when the first message is sent keeps empty tabs off disk.
+#[derive(Clone, Debug, Default)]
+pub struct SessionDraft {
+    pub title: Option<String>,
+    pub cwd: Option<PathBuf>,
+    pub tool: Option<String>,
+    pub model: Option<String>,
+    pub effort: Option<String>,
+    pub name: Option<String>,
+    pub role: Option<String>,
+    pub context_window_override: Option<u64>,
+}
+
 /// Per-session TUI state. `App` derefs to the active tab so existing field
 /// accesses (`app.items`, `app.composer`, ...) keep working unchanged.
 pub struct SessionTab {
     /// Session ownership, turn lifecycle, deferred settings, jobs and peers.
     pub controller: SessionController,
     pub info: Option<ActiveInfo>,
+    pub draft: Option<SessionDraft>,
     pub items: ItemList,
     pub composer: Composer,
     pub view: ViewState,
@@ -679,6 +694,7 @@ impl Default for SessionTab {
         Self {
             controller: SessionController::new(),
             info: None,
+            draft: None,
             items: ItemList::default(),
             composer: Composer::default(),
             view: ViewState::default(),
@@ -762,6 +778,12 @@ impl SessionTab {
 
     pub fn is_placeholder(&self) -> bool {
         self.info.is_none() && !self.controller.has_live_session() && self.items.is_empty()
+    }
+
+    /// True when this tab is an unsaved draft: it has draft settings but no
+    /// session id/handle yet. Sending the first message materializes it.
+    pub fn is_draft(&self) -> bool {
+        self.info.is_none() && self.draft.is_some() && !self.controller.has_live_session()
     }
 }
 
@@ -1033,7 +1055,14 @@ impl SessionTab {
             self.context_items.clear();
             return;
         };
-        match self.controller.refresh_context_items(&info.dir) {
+        let result = if self.controller.is_remote() {
+            self.controller
+                .remote_context_items(&info.session_id)
+                .map(|context| context.items)
+        } else {
+            self.controller.refresh_context_items(&info.dir)
+        };
+        match result {
             Ok(items) => {
                 self.context_items = items;
                 self.context_error = None;
@@ -1047,11 +1076,45 @@ impl SessionTab {
         }
     }
 
-    pub fn open_jobs_overlay(&mut self) -> Result<(), String> {
+    /// Build the `/jobs` overlay rows. Remote sessions fetch jobs and output
+    /// tails through RPC; local sessions still read the session directory.
+    fn jobs_overlay_items(&self) -> Result<Vec<OverlayItem>, String> {
         let Some(info) = self.info.as_ref() else {
-            return Err("No active session".to_string());
+            return Ok(Vec::new());
         };
-        let items = crate::tui::jobs::job_overlay_items(&info.dir);
+        if !self.controller.is_remote() {
+            return Ok(crate::tui::jobs::job_overlay_items(&info.dir));
+        }
+        let jobs = self.controller.remote_job_views(&info.session_id)?;
+        let mut entries = Vec::new();
+        let mut push = |job: &crate::core::code_mode::jobs::JobView,
+                        section: crate::app::jobs::JobSection| {
+            let tail = self
+                .controller
+                .remote_job_tail(&info.session_id, job.id, crate::tui::jobs::TAIL_LINES)
+                .ok()
+                .map(|(text, truncated)| crate::app::jobs::JobTail { text, truncated });
+            entries.push(crate::app::jobs::JobOverlayEntry {
+                section,
+                job: job.clone(),
+                tail,
+            });
+        };
+        use crate::app::jobs::JobSection;
+        for job in jobs.iter().filter(|job| job.state == "running") {
+            push(job, JobSection::Running);
+        }
+        for job in jobs.iter().rev().filter(|job| job.state != "running") {
+            push(job, JobSection::Finished);
+        }
+        Ok(crate::tui::jobs::overlay_items_from_entries(&entries))
+    }
+
+    pub fn open_jobs_overlay(&mut self) -> Result<(), String> {
+        if self.info.is_none() {
+            return Err("No active session".to_string());
+        }
+        let items = self.jobs_overlay_items()?;
         if items.is_empty() {
             return Err("No managed jobs in this session".to_string());
         }
@@ -1060,17 +1123,21 @@ impl SessionTab {
         Ok(())
     }
 
-    /// Rebuild the open `/jobs` overlay from disk, keeping filter and selection.
+    /// Rebuild the open `/jobs` overlay from the session snapshot, keeping
+    /// filter and selection.
     pub fn refresh_jobs_overlay(&mut self) -> bool {
-        let Some(dir) = self.info.as_ref().map(|info| info.dir.clone()) else {
+        if self.info.is_none() {
             return false;
-        };
+        }
         let Some(existing) = self.jobs_overlay.take() else {
             return false;
         };
         let query = existing.query.clone();
         let selected_label = existing.selected_item().map(|item| item.label.clone());
-        let items = crate::tui::jobs::job_overlay_items(&dir);
+        let Ok(items) = self.jobs_overlay_items() else {
+            self.jobs_overlay = Some(existing);
+            return false;
+        };
         let mut overlay = ListOverlay::new(OverlayKind::Jobs, items);
         overlay.query = query;
         overlay.refilter();
@@ -1121,7 +1188,18 @@ impl SessionTab {
         if self.jobs_toasts.len() != before_toasts {
             changed = true;
         }
-        let refresh = self.controller.refresh_jobs_panel(dir.as_deref(), now_ms);
+        let refresh = if self.controller.is_remote() {
+            let session_id = self.info.as_ref().map(|info| info.session_id.clone());
+            match session_id {
+                Some(session_id) => match self.controller.remote_jobs(&session_id) {
+                    Ok(jobs) => self.controller.refresh_jobs_panel_remote(jobs, now_ms),
+                    Err(_) => crate::app::controller::JobPanelRefresh::default(),
+                },
+                None => crate::app::controller::JobPanelRefresh::default(),
+            }
+        } else {
+            self.controller.refresh_jobs_panel(dir.as_deref(), now_ms)
+        };
         if refresh.changed {
             changed = true;
         }
@@ -1204,6 +1282,9 @@ impl SessionTab {
     /// Each message wakes at most once; failed/cancelled turns keep it unread
     /// for manual handling but do not loop forever.
     pub fn next_peer_wake_with(&mut self, max_turns: u32) -> Option<Message> {
+        if self.controller.is_remote() {
+            return self.controller.next_peer_wake_remote(max_turns);
+        }
         let dir = self.info.as_ref()?.dir.clone();
         self.controller.next_peer_wake(max_turns, &dir)
     }
@@ -1215,7 +1296,22 @@ impl SessionTab {
         };
         let cwd = info.cwd.clone();
         let session_id = info.session_id.clone();
-        let (new_messages, changed) = self.controller.refresh_peers(home, &cwd, &session_id);
+        let (new_messages, changed) = if self.controller.is_remote() {
+            match self.controller.remote_peers(&session_id) {
+                Ok(HostResponse::Peers {
+                    members,
+                    messages,
+                    alerts,
+                    read_ids,
+                    ..
+                }) => self
+                    .controller
+                    .refresh_peers_remote(members, messages, alerts, read_ids),
+                _ => (Vec::new(), false),
+            }
+        } else {
+            self.controller.refresh_peers(home, &cwd, &session_id)
+        };
         let has_new_messages = !new_messages.is_empty();
         for message in new_messages {
             crate::model::event::push_peer_message(
@@ -1623,7 +1719,7 @@ impl App {
         let Some(tab) = self.tabs.get(index) else {
             return false;
         };
-        if tab.info.is_none() {
+        if tab.info.is_none() && tab.draft.is_none() {
             return false;
         }
         self.active_tab = index;
@@ -1723,6 +1819,7 @@ impl App {
         self.tabs[index]
             .controller
             .install_remote(snapshot, &home, transport, reload_history);
+        self.tabs[index].draft = None;
         if reload_history || previous_dir.as_ref() != Some(&session_dir) {
             self.tabs[index].controller.reset_jobs();
         }
@@ -1801,7 +1898,8 @@ impl App {
             self.switch_tab(index);
             return Ok(());
         }
-        let reuse_placeholder = self.tabs.len() == 1 && self.tabs[0].is_placeholder();
+        let reuse_placeholder =
+            self.tabs[self.active_tab.min(self.tabs.len() - 1)].is_placeholder();
         let index = if reuse_placeholder {
             0
         } else {
@@ -1929,6 +2027,112 @@ impl App {
         ))
     }
 
+    /// Open a fresh unsaved draft tab. Nothing is written to disk until the
+    /// first message is sent and the draft is materialized.
+    pub fn open_draft_tab(&mut self, draft: SessionDraft) -> usize {
+        if self.tabs.len() == 1 && self.tabs[0].is_placeholder() && self.tabs[0].draft.is_none() {
+            self.tabs[0].draft = Some(draft);
+            self.tabs[0].status = "idle".to_string();
+            self.active_tab = 0;
+            self.picker = None;
+            self.pending_delete = None;
+            return 0;
+        }
+        let mut tab = SessionTab::default();
+        tab.draft = Some(draft);
+        self.tabs.push(tab);
+        let index = self.tabs.len() - 1;
+        self.active_tab = index;
+        self.picker = None;
+        self.pending_delete = None;
+        index
+    }
+
+    /// Populate available tool IDs for draft tabs (the runtime handle normally
+    /// provides them once a session is installed).
+    pub fn load_available_tools(&mut self) {
+        if !self.available_tools.is_empty() {
+            return;
+        }
+        let modes = crate::host::available_modes(&self.extra_dirs);
+        let mut names: Vec<String> = modes.manifests.keys().cloned().collect();
+        names.sort();
+        self.available_tools = names;
+    }
+
+    /// Materialize a draft tab into a real session on first message: reuse an
+    /// empty session for the workspace or create one, applying draft settings.
+    pub fn materialize_draft(&mut self, index: usize) -> Result<(), String> {
+        let Some(draft) = self.tabs.get(index).and_then(|tab| tab.draft.clone()) else {
+            return Ok(());
+        };
+        if self.tabs[index].controller.has_handle() {
+            return Ok(());
+        }
+        let cwd = draft
+            .cwd
+            .clone()
+            .or_else(|| self.tabs[index].info.as_ref().map(|info| info.cwd.clone()))
+            .unwrap_or_else(|| self.cwd_for_new.clone());
+        let tool = draft.tool.clone().or_else(|| self.config.tool.clone());
+        let model = draft.model.clone();
+        let effort = draft.effort.clone();
+        let title = draft.title.clone();
+        let name = draft.name.clone();
+        let role = draft.role.clone();
+        let context_window = draft.context_window_override;
+        if self.remote.is_some() {
+            let response = self
+                .remote_request(HostRequest::OpenOrCreateSession {
+                    cwd: cwd.to_string_lossy().into_owned(),
+                    title,
+                    tool,
+                    model,
+                    effort,
+                    name,
+                    role,
+                })
+                .map_err(|error| format!("cannot create session: {error}"))?;
+            let HostResponse::Snapshot { mut snapshot } = response else {
+                return Err(format!("unexpected open response: {response:?}"));
+            };
+            self.install_remote_session(index, &snapshot, false)?;
+            if let Some(window) = context_window {
+                let id = snapshot.session_id.clone();
+                if let Ok(HostResponse::Snapshot { snapshot: next }) =
+                    self.remote_request(HostRequest::SetContextWindow {
+                        session_id: id.clone(),
+                        window: Some(window),
+                    })
+                {
+                    snapshot = next;
+                    self.refresh_tab_from_snapshot(index, &snapshot);
+                }
+            }
+            let id = snapshot.session_id.clone();
+            self.subscribe_remote(&id);
+            self.cwd_for_new = cwd;
+            return Ok(());
+        }
+        let spec = session::SessionSpec {
+            title: title.as_deref(),
+            tool: tool.as_deref(),
+            model: model.as_deref(),
+            effort: effort.as_deref(),
+            name: name.as_deref(),
+            role: role.as_deref(),
+        };
+        let handle = session::open_or_create_configured(
+            &self.home,
+            &cwd,
+            &self.extra_dirs,
+            &spec,
+            context_window,
+        )?;
+        self.cwd_for_new = cwd;
+        self.install_session_into(index, handle, false)
+    }
+
     pub fn install_session(&mut self, handle: Handle, reload_history: bool) -> Result<(), String> {
         let index = self.active_tab;
         self.install_session_into(index, handle, reload_history)
@@ -1955,6 +2159,7 @@ impl App {
             self.tabs[index]
                 .controller
                 .install_handle(handle, &home, reload_history);
+        self.tabs[index].draft = None;
         let notes: Vec<String> = pending_errors
             .into_iter()
             .map(|error| {
@@ -2037,13 +2242,11 @@ impl App {
     }
 
     fn restore_usage_into(&mut self, index: usize) {
-        let Some(dir) = self.tabs[index]
-            .controller
-            .session_dir()
-            .map(Path::to_path_buf)
-        else {
+        if !self.tabs[index].controller.is_remote()
+            && self.tabs[index].controller.session_dir().is_none()
+        {
             return;
-        };
+        }
         let model = self.tabs[index]
             .info
             .as_ref()
@@ -2057,7 +2260,32 @@ impl App {
             .info
             .as_ref()
             .and_then(|info| info.context_window_override);
-        let usage = stats::restore_session_usage(&dir, model_window, override_window);
+        let usage = if self.tabs[index].controller.is_remote() {
+            let session_id = self.tabs[index]
+                .info
+                .as_ref()
+                .map(|info| info.session_id.clone())
+                .unwrap_or_default();
+            match self.tabs[index]
+                .controller
+                .remote_stats_records(&session_id)
+            {
+                Ok(records) => stats::usage_from_records(&records, model_window, override_window),
+                Err(_) => stats::SessionUsage {
+                    context_window: override_window.or(model_window),
+                    ..Default::default()
+                },
+            }
+        } else {
+            let Some(dir) = self.tabs[index]
+                .controller
+                .session_dir()
+                .map(Path::to_path_buf)
+            else {
+                return;
+            };
+            stats::restore_session_usage(&dir, model_window, override_window)
+        };
         let context_items = &self.tabs[index].context_items;
         let fallback_tokens = if context_items.is_empty() {
             0
@@ -2242,8 +2470,11 @@ impl App {
                 Ok(())
             }
             PickerKind::Tool => {
-                if !self.controller.has_live_session() {
+                if !self.controller.has_live_session() && self.draft.is_none() {
                     return Err("No active session".to_string());
+                }
+                if self.draft.is_some() {
+                    self.load_available_tools();
                 }
                 let mut names = vec!["auto".to_string()];
                 for name in &self.available_tools {
@@ -2267,11 +2498,7 @@ impl App {
                         },
                     })
                     .collect();
-                let current = self
-                    .info
-                    .as_ref()
-                    .map(|info| info.tool.clone())
-                    .unwrap_or_else(|| "auto".to_string());
+                let current = self.current_tool();
                 self.picker = Some(Picker::new(PickerKind::Tool, items, Some(current)));
                 Ok(())
             }
@@ -2528,12 +2755,32 @@ last edit: {}",
         Ok(())
     }
 
+    /// Gather stats scopes for this session. Remote sessions ask the
+    /// app-server (`stats/scopes`) instead of reading metric files directly.
+    pub fn collect_stats_scopes(
+        &self,
+    ) -> Result<(crate::core::metrics::StatsSummary, Vec<SessionStatsScope>), String> {
+        let info = self
+            .info
+            .as_ref()
+            .ok_or_else(|| "No active session".to_string())?;
+        if self.controller.is_remote() {
+            self.controller.remote_stats_scopes(&info.session_id)
+        } else {
+            Ok(stats::collect_scopes(
+                &self.home,
+                &info.session_id,
+                &info.title,
+                &info.dir,
+            ))
+        }
+    }
+
     pub fn open_stats_overlay(&mut self) -> Result<(), String> {
-        let Some(info) = self.info.as_ref() else {
+        if self.info.is_none() {
             return Err("No active session".to_string());
-        };
-        let (all_summary, scopes) =
-            stats::collect_scopes(&self.home, &info.session_id, &info.title, &info.dir);
+        }
+        let (all_summary, scopes) = self.collect_stats_scopes()?;
         if scopes.is_empty() {
             return Err("No harness metrics recorded yet".to_string());
         }
@@ -2849,12 +3096,16 @@ last edit: {}",
         match kind {
             PickerKind::Model => {
                 let model = value.trim();
-                let applied = self
-                    .controller
-                    .set_model(Some(model))
-                    .map_err(|error| format!("model change failed: {error}"))?;
-                if !applied && let Some(info) = self.info.as_mut() {
-                    info.model = Some(model.to_string());
+                if let Some(draft) = self.draft.as_mut() {
+                    draft.model = Some(model.to_string());
+                } else {
+                    let applied = self
+                        .controller
+                        .set_model(Some(model))
+                        .map_err(|error| format!("model change failed: {error}"))?;
+                    if !applied && let Some(info) = self.info.as_mut() {
+                        info.model = Some(model.to_string());
+                    }
                 }
                 self.config = session::save_default_model(&self.home, &self.config, model)
                     .map_err(|error| {
@@ -2869,13 +3120,17 @@ last edit: {}",
                 } else {
                     Some(value.trim())
                 };
-                let dir = self.info.as_ref().map(|info| info.dir.clone());
-                let applied = self
-                    .controller
-                    .set_effort(effort, dir.as_deref())
-                    .map_err(|error| format!("effort change failed: {error}"))?;
-                if !applied && let Some(info) = self.info.as_mut() {
-                    info.effort = effort.map(ToString::to_string);
+                if let Some(draft) = self.draft.as_mut() {
+                    draft.effort = effort.map(ToString::to_string);
+                } else {
+                    let dir = self.info.as_ref().map(|info| info.dir.clone());
+                    let applied = self
+                        .controller
+                        .set_effort(effort, dir.as_deref())
+                        .map_err(|error| format!("effort change failed: {error}"))?;
+                    if !applied && let Some(info) = self.info.as_mut() {
+                        info.effort = effort.map(ToString::to_string);
+                    }
                 }
                 self.config = session::save_default_effort(&self.home, &self.config, effort)
                     .map_err(|error| {
@@ -2892,12 +3147,16 @@ last edit: {}",
                 if value != "auto" && !self.available_tools.iter().any(|name| name == value) {
                     return Err(format!("Unknown code mode {value}"));
                 }
-                let applied = self
-                    .controller
-                    .set_tool(value)
-                    .map_err(|error| format!("tool change failed: {error}"))?;
-                if !applied && let Some(info) = self.info.as_mut() {
-                    info.tool = value.to_string();
+                if let Some(draft) = self.draft.as_mut() {
+                    draft.tool = Some(value.to_string());
+                } else {
+                    let applied = self
+                        .controller
+                        .set_tool(value)
+                        .map_err(|error| format!("tool change failed: {error}"))?;
+                    if !applied && let Some(info) = self.info.as_mut() {
+                        info.tool = value.to_string();
+                    }
                 }
                 self.sync_info_from_active();
                 Ok(format!("tool set to {value}"))
@@ -2974,20 +3233,31 @@ last edit: {}",
     }
 
     pub fn current_model(&self) -> Option<String> {
-        self.info
+        self.draft
             .as_ref()
-            .and_then(|info| info.model.clone())
+            .and_then(|draft| draft.model.clone())
+            .or_else(|| self.info.as_ref().and_then(|info| info.model.clone()))
             .or_else(|| self.config.default_model.clone())
             .or_else(|| self.models.first().map(|model| model.id.clone()))
     }
 
     pub fn current_effort(&self) -> Option<String> {
         self.model_effort.clone().or_else(|| {
-            self.info
+            self.draft
                 .as_ref()
-                .and_then(|info| info.effort.clone())
+                .and_then(|draft| draft.effort.clone())
+                .or_else(|| self.info.as_ref().and_then(|info| info.effort.clone()))
                 .or_else(|| self.config.reasoning_effort.clone())
         })
+    }
+
+    pub fn current_tool(&self) -> String {
+        self.draft
+            .as_ref()
+            .and_then(|draft| draft.tool.clone())
+            .or_else(|| self.info.as_ref().map(|info| info.tool.clone()))
+            .or_else(|| self.config.tool.clone())
+            .unwrap_or_else(|| "auto".to_string())
     }
 
     pub fn current_model_info(&self) -> Option<&ModelInfo> {
@@ -2996,9 +3266,14 @@ last edit: {}",
     }
 
     pub fn context_window_override(&self) -> Option<u64> {
-        self.info
+        self.draft
             .as_ref()
-            .and_then(|info| info.context_window_override)
+            .and_then(|draft| draft.context_window_override)
+            .or_else(|| {
+                self.info
+                    .as_ref()
+                    .and_then(|info| info.context_window_override)
+            })
     }
 
     pub fn set_context_window_override(&mut self, window: Option<u64>) -> Result<String, String> {
@@ -3009,14 +3284,18 @@ last edit: {}",
             ),
             None => "context window override cleared; using the model window".to_string(),
         };
-        let applied = self
-            .controller
-            .set_context_window(window)
-            .map_err(|error| format!("context window change failed: {error}"))?;
-        if applied {
-            self.sync_info_from_active();
-        } else if let Some(info) = self.info.as_mut() {
-            info.context_window_override = window;
+        if let Some(draft) = self.draft.as_mut() {
+            draft.context_window_override = window;
+        } else {
+            let applied = self
+                .controller
+                .set_context_window(window)
+                .map_err(|error| format!("context window change failed: {error}"))?;
+            if applied {
+                self.sync_info_from_active();
+            } else if let Some(info) = self.info.as_mut() {
+                info.context_window_override = window;
+            }
         }
         self.context_window = window.or_else(|| {
             self.current_model_info()
@@ -4168,7 +4447,9 @@ mod slash_tests {
     fn peer_message_collapses_worked_and_continues_below_it() {
         let mut app = app();
         app.apply_event(AgentEvent::TurnStarted { started_at_ms: 0 });
-        app.apply_event(AgentEvent::TextDelta { delta: "partial".into() });
+        app.apply_event(AgentEvent::TextDelta {
+            delta: "partial".into(),
+        });
         crate::model::event::push_peer_message(&mut *app, "scout".into(), "ping".into());
         let len = app.items.len();
         assert!(len >= 3, "worked prefix + peer message + fresh live turn");

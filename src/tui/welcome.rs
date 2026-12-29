@@ -319,11 +319,7 @@ pub fn render_welcome(app: &App, width: usize, height: usize) -> Vec<Line<'stati
         .current_model()
         .unwrap_or_else(|| "no model".to_string());
     let effort = app.current_effort().unwrap_or_else(|| "auto".to_string());
-    let tool = app
-        .info
-        .as_ref()
-        .map(|info| info.tool.as_str())
-        .unwrap_or("auto");
+    let tool = app.current_tool();
     lines.push(Line::from(vec![
         Span::raw("  "),
         Span::styled(truncate_width(&model, width.saturating_sub(16)), bold),

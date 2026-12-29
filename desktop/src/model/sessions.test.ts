@@ -2,6 +2,7 @@ import { expect, test } from "nsh/test";
 import {
   filterSessions,
   groupSessionsByDate,
+  sameSessionList,
   sessionIsRunning,
   sessionOrderMs,
   sortSessions,
@@ -142,4 +143,17 @@ test("pinned threads lead the list in a Pinned group and leave their date group"
   expect(groups.map((group) => group.label)).toEqual(["Pinned", "Today"]);
   expect(groups[0].items.map((item) => item.id)).toEqual(["pinned-a", "old-c"]);
   expect(groups[1].items.map((item) => item.id)).toEqual(["today-b"]);
+});
+
+test("a refreshed list with identical records is not treated as a change", () => {
+  const first = [meta("b", 30), meta("a", 10)];
+  const refreshed = first.map((item) => ({ ...item }));
+  expect(sameSessionList(first, refreshed)).toBe(true);
+  expect(sameSessionList([], [])).toBe(true);
+
+  expect(sameSessionList(first, [meta("b", 30)])).toBe(false);
+  const reordered = [first[1]!, first[0]!];
+  expect(sameSessionList(first, reordered)).toBe(false);
+  expect(sameSessionList(first, [{ ...first[0]!, running: true }, first[1]!])).toBe(false);
+  expect(sameSessionList(first, [{ ...first[0]!, updated_at_ms: 31 }, first[1]!])).toBe(false);
 });

@@ -305,6 +305,37 @@ test("thread row context menu pins, renames, archives and deletes", async () => 
   expect(remaining).toBe(0);
 });
 
+test("a thread context menu stays open across the draft list poll", async () => {
+  const control = new Daemon();
+  await control.connect();
+  for (const item of JSON.parse(await control.listSessions()) as { id: string }[]) {
+    await control.request(
+      JSON.stringify({ method: "remove_session", session_id: item.id }),
+    );
+  }
+  await control.request(JSON.stringify({ method: "open_or_create_session", cwd: "/tmp" }));
+  const [saved] = JSON.parse(await control.listSessions()) as { id: string }[];
+  await control.request(
+    JSON.stringify({ method: "rename", session_id: saved.id, title: "Poll target" }),
+  );
+
+  const app = await open("./App.tsx", { width: 1440, height: 900, platform: "linux" });
+  await app.waitUntil(() => app.texts().includes("Connected"), { timeout: 20000 });
+  await app.waitUntil(() => app.texts().includes("Poll target"), { timeout: 5000 });
+
+  // On an unsaved draft the store probes list_sessions every 1.2s. The probe
+  // returns identical records; opening a row menu must survive those ticks.
+  await app.press("id:new-session");
+  await app.waitUntil(() => app.texts().includes("What are we building?"), { timeout: 10000 });
+  const row = "session-group-today-item-" + saved.id;
+  const menu = "session-menu-" + saved.id;
+  await app.rightClick("id:" + row);
+  await app.waitFor("id:" + menu + "-pin", { timeout: 3000 });
+  await app.wait(1800);
+  expect(app.shows("id:" + menu + "-pin")).toBe(true);
+  expect(app.texts()).toContain("Pin thread");
+});
+
 test("a new thread stays a local draft until the first message is sent", async () => {
   const control = new Daemon();
   await control.connect();
@@ -314,8 +345,10 @@ test("a new thread stays a local draft until the first message is sent", async (
       JSON.stringify({ method: "remove_session", session_id: item.id }),
     );
   }
-  const before = JSON.parse(await control.listSessions()).length;
-  expect(before).toBe(0);
+  const beforeIds = new Set(
+    (JSON.parse(await control.listSessions()) as { id: string }[]).map((item) => item.id),
+  );
+  expect(beforeIds.size).toBe(0);
 
   const app = await open("./App.tsx", { width: 1440, height: 900, platform: "linux" });
   await app.waitUntil(() => app.texts().includes("Connected"), { timeout: 20000 });
@@ -324,8 +357,10 @@ test("a new thread stays a local draft until the first message is sent", async (
   await app.waitUntil(() => app.texts().includes("What are we building?"), { timeout: 10000 });
 
   // Starting a new thread must not create an empty session on disk.
-  const draftCount = JSON.parse(await control.listSessions()).length;
-  expect(draftCount).toBe(0);
+  const draftIds = new Set(
+    (JSON.parse(await control.listSessions()) as { id: string }[]).map((item) => item.id),
+  );
+  expect(draftIds).toEqual(beforeIds);
 
   await app.type("id:composer-input", "first real message");
   await app.press("id:composer-send");
@@ -333,13 +368,16 @@ test("a new thread stays a local draft until the first message is sent", async (
     () => app.texts().some((text) => text.includes("first real message")),
     { timeout: 10000 },
   );
-  let after = 0;
+  let created = false;
   for (let i = 0; i < 30; i += 1) {
     await app.wait(100);
-    after = JSON.parse(await control.listSessions()).length;
-    if (after === 1) break;
+    const list = JSON.parse(await control.listSessions()) as { id: string }[];
+    if (list.some((item) => !beforeIds.has(item.id))) {
+      created = true;
+      break;
+    }
   }
-  expect(after).toBe(1);
+  expect(created).toBe(true);
 });
 
 test("a draft thread picks model and effort in the composer and applies them on first send", async () => {
@@ -393,6 +431,26 @@ test("a draft thread picks model and effort in the composer and applies them on 
   await app.press("id:effort-trigger");
   await app.waitFor(`id:effort-menu-${effort}`, { timeout: 3000 });
   await app.press(`id:effort-menu-${effort}`);
+  await app.waitUntil(
+    () => app.texts("id:effort-trigger").some((text) => text.includes(effort)),
+    { timeout: 3000 },
+  );
+
+  // The picks are remembered: a fresh draft starts from the same model and effort
+  // without creating a session on disk.
+  const beforeDraft = new Set(
+    (JSON.parse(await control.listSessions()) as { id: string }[]).map((item) => item.id),
+  );
+  await app.press("id:new-session");
+  await app.waitUntil(() => app.texts().includes("What are we building?"), { timeout: 10000 });
+  const afterDraft = new Set(
+    (JSON.parse(await control.listSessions()) as { id: string }[]).map((item) => item.id),
+  );
+  expect([...afterDraft].sort()).toEqual([...beforeDraft].sort());
+  await app.waitUntil(
+    () => app.texts("id:composer-model-trigger").includes(targetLabel),
+    { timeout: 3000 },
+  );
   await app.waitUntil(
     () => app.texts("id:effort-trigger").some((text) => text.includes(effort)),
     { timeout: 3000 },

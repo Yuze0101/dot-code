@@ -162,6 +162,40 @@ impl PeerInbox {
         (new_messages, changed)
     }
 
+    /// Seed the display/read baseline from the server's `readIds` (used by
+    /// remote frontends so they never read `seen.json` directly).
+    pub fn seed_from_read_ids(&mut self, read_ids: &[String]) {
+        self.displayed = read_ids.iter().cloned().collect();
+        self.seen_read = read_ids.iter().cloned().collect();
+    }
+
+    /// Update the cached read-message ids reported by the server.
+    pub fn set_read_ids(&mut self, read_ids: &[String]) {
+        self.seen_read = read_ids.iter().cloned().collect();
+    }
+
+    /// Apply a server-side peers snapshot (members + messages) without touching
+    /// the filesystem. Returns newly arrived messages and whether visible peer
+    /// state changed, mirroring [`PeerInbox::refresh`].
+    pub fn apply_remote(
+        &mut self,
+        members: Vec<MemberInfo>,
+        messages: Vec<Message>,
+    ) -> (Vec<Message>, bool) {
+        let members_differ = members_changed(&self.members, &members);
+        self.members = members;
+        self.messages = messages;
+        let mut new_messages = Vec::new();
+        for message in &self.messages {
+            if !self.displayed.contains(&message.id) {
+                self.displayed.insert(message.id.clone());
+                new_messages.push(message.clone());
+            }
+        }
+        let changed = members_differ || !new_messages.is_empty();
+        (new_messages, changed)
+    }
+
     fn refresh_seen_cache(&mut self, session_dir: &Path) {
         let stamp = file_stamp(&session_dir.join("peer").join("seen.json"));
         if self.seen_dir.as_deref() == Some(session_dir) && self.seen_stamp == stamp {
@@ -185,6 +219,15 @@ impl PeerInbox {
             return None;
         }
         self.refresh_seen_cache(session_dir);
+        self.next_wake_cached(running, max_turns)
+    }
+
+    /// Like [`PeerInbox::next_wake`] but using the cached read state (from a
+    /// server-side peers snapshot) instead of reading `seen.json`.
+    pub fn next_wake_cached(&mut self, running: bool, max_turns: u32) -> Option<Message> {
+        if running || max_turns == 0 || self.wake_turns >= max_turns || self.messages.is_empty() {
+            return None;
+        }
         let message = self
             .messages
             .iter()

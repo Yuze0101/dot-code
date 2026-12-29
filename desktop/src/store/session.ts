@@ -17,8 +17,11 @@ import {
 } from "../model/reducer";
 import { messageOf } from "../model/protocol";
 import * as daemon from "./daemon";
-import { clearStats, loadModels, loadStats } from "./catalog";
+import { clearStats, loadModels, loadStats, models } from "./catalog";
 import { input, resetSessionUi } from "./ui";
+import { draftPicks, loadDraftPicks, rememberDraftPick } from "./settings";
+import { effortLevels } from "../model/models";
+import { sameSessionList } from "../model/sessions";
 
 export const connection = signal<ConnectionState>({
   status: "connecting",
@@ -27,6 +30,8 @@ export const connection = signal<ConnectionState>({
 });
 export const sessions = signal<SessionMeta[]>([]);
 export const activeSessionId = signal<string | null>(null);
+/** True while the user is on an unsaved local draft thread. */
+export const draftActive = signal(false);
 export const session = signal<SessionState>(initialState());
 export const sessionLoading = signal(false);
 export const sessionError = signal("");
@@ -220,10 +225,20 @@ async function pumpEvents(sessionId: string, gen: number): Promise<void> {
     // bounded at ~60fps instead of one render per token.
     const batch = first.slice();
     const deadline = Date.now() + FRAME_WINDOW_MS;
+    let transportError: unknown = null;
     while (batch.length < MAX_EVENTS_PER_FRAME) {
       const remaining = deadline - Date.now();
       if (remaining <= 1) break;
-      const more = await daemon.readEvents(remaining);
+      let more: EventEnvelope[];
+      try {
+        more = await daemon.readEvents(remaining);
+      } catch (error) {
+        // The connection can also drop between reads in the coalescing loop;
+        // keep it on the same recovery path as the first read instead of
+        // letting an unhandled rejection kill the event pump.
+        transportError = error;
+        break;
+      }
       if (gen !== generation || activeSessionId() !== sessionId) return;
       if (!more.length) break;
       batch.push(...more);
@@ -245,10 +260,23 @@ async function pumpEvents(sessionId: string, gen: number): Promise<void> {
       void refreshSessions();
       void loadStats(sessionId);
     }
+    if (transportError !== null) {
+      const message = messageOf(transportError);
+      connection.update((current) => ({ ...current, status: "error", error: message }));
+      const recovered = await recoverConnection(sessionId, gen, message);
+      if (!recovered || gen !== generation || activeSessionId() !== sessionId) return;
+    }
   }
 }
 
 let runningPollTimer: ReturnType<typeof setTimeout> | undefined;
+
+/** Store a fresh poll result only when it differs: identical lists are common
+ * on every background poll, and replacing them would rebuild the sidebar. */
+function storeSessions(next: SessionMeta[]): void {
+  if (sameSessionList(sessions(), next)) return;
+  sessions.set(next);
+}
 
 function stopRunningPoll(): void {
   if (runningPollTimer !== undefined) {
@@ -274,7 +302,7 @@ function syncRunningPoll(): void {
 
 export async function refreshSessions(): Promise<void> {
   try {
-    sessions.set(await daemon.listSessions());
+    storeSessions(await daemon.listSessions());
     syncRunningPoll();
   } catch (error) {
     sessionError.set(messageOf(error));
@@ -283,6 +311,8 @@ export async function refreshSessions(): Promise<void> {
 
 export async function openSession(sessionId: string): Promise<boolean> {
   const gen = ++generation;
+  draftActive.set(false);
+  stopDraftProbe();
   activeSessionId.set(sessionId);
   sessionLoading.set(true);
   sessionError.set("");
@@ -318,13 +348,26 @@ export async function openSession(sessionId: string): Promise<boolean> {
 
 /** Start a local draft thread. No daemon session is created until the first
  * real message is submitted, so an unsent "New thread" leaves nothing behind. */
+/** Remembered draft picks, dropped when the catalog no longer offers them so
+ * a stale setting never pins a new thread to a model that is gone. */
+function rememberedPicks(): { model: string | null; effort: string | null } {
+  const picks = draftPicks();
+  const model = picks.model && models().some((item) => item.id === picks.model) ? picks.model : null;
+  const effort =
+    picks.effort && effortLevels(models(), model).includes(picks.effort) ? picks.effort : null;
+  return { model, effort };
+}
+
 export async function newSession(): Promise<boolean> {
   const cwd = session().cwd || daemon.workingDir();
+  await loadDraftPicks();
+  const picks = rememberedPicks();
   generation += 1;
   activeSessionId.set(null);
+  draftActive.set(true);
   sessionLoading.set(false);
   sessionError.set("");
-  session.set({ ...initialState(), cwd });
+  session.set({ ...initialState(), cwd, model: picks.model, effort: picks.effort });
   resetSessionUi();
   clearStats();
   try {
@@ -336,6 +379,7 @@ export async function newSession(): Promise<boolean> {
     // Not connected yet or already detached.
   }
   void refreshSessions();
+  scheduleDraftProbe();
   return true;
 }
 
@@ -401,10 +445,12 @@ export async function submit(): Promise<void> {
       void daemon.removeSession(createdId).catch(() => {});
       generation += 1;
       activeSessionId.set(null);
+      draftActive.set(true);
       session.set({ ...initialState(), cwd, model: draftModel, effort: draftEffort });
       resetSessionUi();
       clearStats();
       void refreshSessions();
+      scheduleDraftProbe();
     }
   }
 }
@@ -475,8 +521,10 @@ export async function setActiveModel(model: string | null): Promise<void> {
   const sessionId = activeSessionId();
   if (!sessionId) {
     // Local draft thread: hold the choice until the first submit creates a
-    // daemon session, then apply it before the turn is sent.
+    // daemon session, then apply it before the turn is sent. Remember it so
+    // the next draft starts from the same pick.
     session.update((current) => ({ ...current, model }));
+    rememberDraftPick({ model });
     return;
   }
   try {
@@ -492,6 +540,7 @@ export async function setActiveEffort(effort: string | null): Promise<void> {
   const sessionId = activeSessionId();
   if (!sessionId) {
     session.update((current) => ({ ...current, effort }));
+    rememberDraftPick({ effort });
     return;
   }
   try {
@@ -556,6 +605,49 @@ export function refreshStats(): void {
   void loadStats(activeSessionId());
 }
 
+let draftProbeTimer: ReturnType<typeof setTimeout> | undefined;
+
+function stopDraftProbe(): void {
+  if (draftProbeTimer !== undefined) {
+    clearTimeout(draftProbeTimer);
+    draftProbeTimer = undefined;
+  }
+}
+
+/** A draft has no active-session event pump, so probe list_sessions to notice
+ * a daemon restart and reconnect without losing the draft. */
+function scheduleDraftProbe(): void {
+  if (draftProbeTimer !== undefined) return;
+  draftProbeTimer = setTimeout(() => {
+    draftProbeTimer = undefined;
+    if (
+      connection().status !== "ready" ||
+      activeSessionId() !== null ||
+      !draftActive()
+    ) {
+      return;
+    }
+    void probeDraftConnection();
+  }, 1200);
+}
+
+async function probeDraftConnection(): Promise<void> {
+  try {
+    const list = await daemon.listSessions();
+    if (activeSessionId() !== null || !draftActive()) return;
+    storeSessions(list);
+    syncRunningPoll();
+  } catch (error) {
+    if (isTransportError(error)) {
+      reportTransportFailure(error);
+    } else {
+      sessionError.set(messageOf(error));
+    }
+    return;
+  }
+  scheduleDraftProbe();
+}
+
 async function runBootstrap(): Promise<void> {
   connection.update((current) => ({ ...current, status: "connecting", error: "" }));
   try {
@@ -565,20 +657,25 @@ async function runBootstrap(): Promise<void> {
     await refreshSessions();
     const list = sessions();
     const preferred = activeSessionId();
-    const pick =
-      list.find((item) => item.id === preferred) ??
-      list.find((item) => !item.archived) ??
-      list[0];
+    const pick = preferred
+      ? (list.find((item) => item.id === preferred) ??
+        list.find((item) => !item.archived) ??
+        list[0])
+      : draftActive()
+        ? undefined
+        : (list.find((item) => !item.archived) ?? list[0]);
     if (pick?.id) {
       const ok = await openSession(pick.id);
       if (!ok) throw new Error(sessionError() || "failed to open a session");
-    } else {
+    } else if (!draftActive()) {
       // Nothing saved yet: stay on an unsaved draft until the user sends a message.
       await newSession();
     }
     clearConnectRetry();
     sessionError.set("");
     connection.update((current) => ({ ...current, status: "ready", error: "" }));
+    if (activeSessionId() === null) scheduleDraftProbe();
+    else stopDraftProbe();
   } catch (error) {
     connection.update((current) => ({
       ...current,

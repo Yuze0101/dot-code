@@ -30,6 +30,30 @@ export function sessionIsRunning(
   return item.running === true || (item.id === activeId && activeBusy);
 }
 
+/** Shallow equality over every field a daemon session record carries: an
+ * unchanged poll response must not look like a list update. */
+function sameSessionMeta(a: SessionMeta, b: SessionMeta): boolean {
+  const left = a as unknown as Record<string, unknown>;
+  const right = b as unknown as Record<string, unknown>;
+  const keys = new Set([...Object.keys(left), ...Object.keys(right)]);
+  for (const key of keys) {
+    if (!Object.is(left[key], right[key])) return false;
+  }
+  return true;
+}
+
+/** Whether two session lists are identical. Polling returns a fresh array
+ * every tick; callers use this to keep an unchanged list from invalidating
+ * the sidebar and tearing down open context menus. */
+export function sameSessionList(a: readonly SessionMeta[], b: readonly SessionMeta[]): boolean {
+  if (a === b) return true;
+  if (a.length !== b.length) return false;
+  for (let i = 0; i < a.length; i += 1) {
+    if (!sameSessionMeta(a[i]!, b[i]!)) return false;
+  }
+  return true;
+}
+
 function compareStable(a: SessionMeta, b: SessionMeta): number {
   const byTime = sessionOrderMs(b) - sessionOrderMs(a);
   if (byTime !== 0) return byTime;

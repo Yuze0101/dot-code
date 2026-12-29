@@ -98,14 +98,9 @@ pub fn open_or_create_configured(
     spec: &SessionSpec<'_>,
     context_window: Option<u64>,
 ) -> Result<Handle, String> {
-    let mut session = Session::open_or_create_for_workspace(
-        home,
-        cwd,
-        spec.title,
-        spec.tool,
-        spec.model,
-    )
-    .map_err(|error| error.to_string())?;
+    let mut session =
+        Session::open_or_create_for_workspace(home, cwd, spec.title, spec.tool, spec.model)
+            .map_err(|error| error.to_string())?;
     configure(&mut session, spec)?;
     if let Some(window) = context_window {
         set_context_window(&mut session, Some(window))?;

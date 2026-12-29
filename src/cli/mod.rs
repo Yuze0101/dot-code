@@ -7,8 +7,7 @@ use crate::acp::{AcpDefaults, serve};
 use crate::app;
 use crate::app::host::{HostRequest, HostResponse};
 use crate::app::protocol::{AttachRequest, SessionEvent};
-use crate::core::agent::{AgentEvent, TurnOutcome};
-use crate::core::cancel::CancelToken;
+use crate::core::agent::AgentEvent;
 use crate::core::code_mode::worker::WorkerProcess;
 use crate::host::{Config, Home, SessionMeta};
 use crate::present::format_visual_summary;
@@ -71,18 +70,37 @@ struct DaemonArgs {
     /// Extra directory containing code mode manifests.
     #[arg(long = "code-modes-dir")]
     code_modes_dir: Vec<PathBuf>,
+    /// Serve the remote WebSocket app-server on this address (e.g.
+    /// 127.0.0.1:8787) instead of the local Unix socket / TCP loopback daemon.
+    #[arg(long)]
+    listen: Option<String>,
+    /// Bearer token for `--listen` (generated and printed if omitted).
+    #[arg(long)]
+    token: Option<String>,
     #[command(subcommand)]
     command: Option<DaemonCommand>,
 }
 
 #[derive(Subcommand, Clone, Debug)]
 enum DaemonCommand {
+    /// Start a daemon for this home if one is not already running.
+    Start,
     /// Stop the running daemon (if any) and start a fresh one from this binary.
     Restart,
     /// Ask the running daemon to stop.
     Stop,
     /// Print whether the local session daemon is running.
-    Status,
+    Status {
+        /// Print the status as a JSON object (running, pid, socket, version).
+        #[arg(long)]
+        json: bool,
+    },
+    /// Print the app-server protocol version and binary version.
+    Version {
+        /// Print the version information as JSON.
+        #[arg(long)]
+        json: bool,
+    },
 }
 
 #[derive(Args, Clone, Debug, Default)]
@@ -125,6 +143,14 @@ struct TuiArgs {
     /// Extra directory containing code mode manifests.
     #[arg(long = "code-modes-dir")]
     code_modes_dir: Vec<PathBuf>,
+    /// Connect to a remote app-server (ws://host:port/ws) instead of the local
+    /// daemon; fails if unreachable or unauthorized. Also read from
+    /// DOT_CODE_REMOTE_URL.
+    #[arg(long)]
+    remote: Option<String>,
+    /// Bearer token for the remote app-server (also DOT_CODE_REMOTE_TOKEN).
+    #[arg(long = "remote-token")]
+    remote_token: Option<String>,
 }
 
 #[derive(Args, Clone, Debug, Default)]
@@ -172,6 +198,14 @@ struct ExecArgs {
     json: bool,
     #[arg(long = "code-modes-dir")]
     code_modes_dir: Vec<PathBuf>,
+    /// Connect to a remote app-server (ws://host:port/ws) instead of the local
+    /// daemon or embedded server; fails if unreachable or unauthorized. Also
+    /// read from DOT_CODE_REMOTE_URL.
+    #[arg(long)]
+    remote: Option<String>,
+    /// Bearer token for the remote app-server (also DOT_CODE_REMOTE_TOKEN).
+    #[arg(long = "remote-token")]
+    remote_token: Option<String>,
 }
 
 #[derive(Args)]
@@ -272,6 +306,8 @@ fn run(cli: Cli) -> Result<i32> {
                     name: args.name,
                     role: args.role,
                     extra_dirs: args.code_modes_dir,
+                    remote: args.remote,
+                    remote_token: args.remote_token,
                 },
             )?;
             Ok(0)
@@ -306,11 +342,61 @@ fn run(cli: Cli) -> Result<i32> {
     }
 }
 
+/// Server identity as JSON (matches the `initialize` / `server/info` shape).
+fn server_info_json() -> String {
+    json!({
+        "name": "dot-code-app-server",
+        "version": env!("CARGO_PKG_VERSION"),
+        "protocolVersion": crate::app::protocol::PROTOCOL_VERSION,
+    })
+    .to_string()
+}
+
 fn run_daemon(home: Home, config: Config, args: DaemonArgs) -> Result<()> {
+    if let Some(listen) = args.listen.clone() {
+        if args.command.is_some() {
+            bail!("--listen cannot be combined with a daemon subcommand");
+        }
+        let token = args
+            .token
+            .clone()
+            .filter(|token| !token.trim().is_empty())
+            .unwrap_or_else(|| uuid::Uuid::new_v4().to_string());
+        let server = crate::server::remote::RemoteServer::start(
+            &listen,
+            token.clone(),
+            home,
+            config,
+            args.code_modes_dir,
+        )
+        .map_err(anyhow::Error::msg)?;
+        println!(
+            "remote app-server listening on ws://{}/ws",
+            server.local_addr()
+        );
+        println!("token: {token}");
+        return server.wait().map_err(anyhow::Error::msg);
+    }
     match args.command {
         None => {
             crate::server::daemon::serve(home, config, args.code_modes_dir)
                 .map_err(|error| anyhow::anyhow!(error))?;
+        }
+        Some(DaemonCommand::Start) => {
+            let already = crate::server::daemon::status(&home).running;
+            crate::server::client::start_daemon(&home, &args.code_modes_dir)
+                .map_err(|error| anyhow::anyhow!(error))?;
+            if already {
+                println!(
+                    "daemon already running ({})",
+                    crate::server::daemon::socket_path(&home).display()
+                );
+            } else {
+                println!(
+                    "daemon started ({})",
+                    crate::server::daemon::socket_path(&home).display()
+                );
+            }
         }
         Some(DaemonCommand::Restart) => {
             crate::server::client::restart_daemon(&home, &args.code_modes_dir)
@@ -330,14 +416,36 @@ fn run_daemon(home: Home, config: Config, args: DaemonArgs) -> Result<()> {
                 println!("no daemon running");
             }
         }
-        Some(DaemonCommand::Status) => {
-            if crate::server::client::Client::connect(&home).is_ok() {
+        Some(DaemonCommand::Status { json }) => {
+            let status = crate::server::daemon::status(&home);
+            if json {
                 println!(
-                    "daemon running ({})",
-                    crate::server::daemon::socket_path(&home).display()
+                    "{}",
+                    serde_json::to_string(&status).unwrap_or_else(|_| "{}".to_string())
+                );
+            } else if status.running {
+                println!(
+                    "daemon running (pid {}, {})",
+                    status
+                        .pid
+                        .map(|pid| pid.to_string())
+                        .unwrap_or_else(|| "?".to_string()),
+                    status.socket
                 );
             } else {
                 println!("daemon not running");
+            }
+        }
+        Some(DaemonCommand::Version { json }) => {
+            let info = server_info_json();
+            if json {
+                println!("{info}");
+            } else {
+                println!(
+                    "dot-code {} (protocol {})",
+                    env!("CARGO_PKG_VERSION"),
+                    crate::app::protocol::PROTOCOL_VERSION
+                );
             }
         }
     }
@@ -440,94 +548,54 @@ fn run_exec(home: Home, config: Config, args: ExecArgs) -> Result<i32> {
         bail!("No prompt provided; usage: dot-code exec \"your task\"");
     }
     let cwd = args.cwd.clone().unwrap_or(std::env::current_dir()?);
-    // When a session daemon is already running, run the turn through it so a
-    // live TUI/desktop session can share the same session. Otherwise run
-    // headless in-process as before.
-    if let Ok(client) = crate::server::client::Client::connect(&home) {
-        return run_exec_via_daemon(client, &home, &args, &cwd, &text);
+    // Explicit remote mode: connect over WebSocket and fail loudly on errors
+    // (auth, unreachable host) without falling back to a local server.
+    let remote_url = args.remote.clone().or_else(|| {
+        std::env::var("DOT_CODE_REMOTE_URL")
+            .ok()
+            .filter(|url| !url.trim().is_empty())
+    });
+    if let Some(url) = remote_url {
+        let token = args
+            .remote_token
+            .clone()
+            .or_else(|| std::env::var("DOT_CODE_REMOTE_TOKEN").ok());
+        let mut client = crate::server::remote::RemoteClient::connect(&url, token.as_deref())
+            .map_err(anyhow::Error::msg)?;
+        let watchdog = if args.timeout_secs.filter(|secs| *secs > 0).is_some() {
+            let watchdog = crate::server::remote::RemoteClient::connect(&url, token.as_deref())
+                .map_err(anyhow::Error::msg)?;
+            Some(Box::new(watchdog) as Box<dyn crate::server::AppServerClient>)
+        } else {
+            None
+        };
+        return run_exec_via_daemon(&mut client, watchdog, &home, &args, &cwd, &text);
     }
-    let cancel = CancelToken::new();
-    let cancel_handler = cancel.clone();
-    let _ = ctrlc::set_handler(move || cancel_handler.cancel());
-    if let Some(secs) = args.timeout_secs.filter(|secs| *secs > 0) {
-        let budget = cancel.clone();
-        std::thread::spawn(move || {
-            std::thread::sleep(std::time::Duration::from_secs(secs));
-            budget.cancel();
-        });
+    // When a session daemon is already running, share it so a live TUI/desktop
+    // session can be reused. Otherwise start the in-process embedded app-server
+    // and drive it through the same client protocol (never touching Session
+    // directly).
+    if let Ok(mut client) = crate::server::client::Client::connect(&home) {
+        return run_exec_via_daemon(&mut client, None, &home, &args, &cwd, &text);
     }
-    let printer = ExecPrinter { json: args.json };
-    let mut printed_text = false;
-    let mut streamed = false;
-    let mut emit = |event: AgentEvent| {
-        printer.event(&event, &mut printed_text, &mut streamed);
-    };
-    let mut handle = match &args.session {
-        Some(id) => {
-            let full = resolve_session_id(&home, id)?;
-            let mut session = app_result(app::session::open(&home, &full))?;
-            let spec = app::session::SessionSpec {
-                tool: args.tool.as_deref(),
-                model: args.model.as_deref(),
-                effort: args.effort.as_deref(),
-                name: args.name.as_deref(),
-                role: args.role.as_deref(),
-                ..Default::default()
-            };
-            app_result(app::session::configure(&mut session, &spec))?;
-            app_result(app::session::build_handle(
-                &home,
-                &args.code_modes_dir,
-                session,
-            ))?
-        }
-        None => {
-            let spec = app::session::SessionSpec {
-                title: args.title.as_deref(),
-                tool: args.tool.as_deref().or(config.tool.as_deref()),
-                model: args.model.as_deref(),
-                effort: args.effort.as_deref(),
-                name: args.name.as_deref(),
-                role: args.role.as_deref(),
-            };
-            app_result(app::session::create_configured(
-                &home,
-                &cwd,
-                &args.code_modes_dir,
-                &spec,
-            ))?
-        }
-    };
-    let result = handle.session.run_turn(
-        &home,
-        &mut handle.runtime,
-        Some(&mut handle.peer),
-        &config,
-        None,
-        &text,
-        &[],
-        &cancel,
-        None,
-        None,
-        &mut emit,
+    let server = crate::server::embedded::EmbeddedServer::start(
+        home.clone(),
+        config,
+        args.code_modes_dir.clone(),
     );
-    match result {
-        Ok(TurnOutcome {
-            cancelled: true, ..
-        }) => Ok(130),
-        Ok(_) => Ok(0),
-        Err(error) => {
-            if !args.json {
-                eprintln!("dot-code: {error}");
-            }
-            Ok(1)
-        }
-    }
+    let mut client = server.connect().map_err(anyhow::Error::msg)?;
+    let watchdog = server
+        .connect()
+        .ok()
+        .map(|client| Box::new(client) as Box<dyn crate::server::AppServerClient>);
+    run_exec_via_daemon(&mut client, watchdog, &home, &args, &cwd, &text)
 }
 
-/// Run one headless turn through an already-running session daemon.
-fn run_exec_via_daemon(
-    mut client: crate::server::client::Client,
+/// Run one headless turn through an app-server client (external daemon or
+/// in-process embedded server).
+fn run_exec_via_daemon<C: crate::server::AppServerClient>(
+    client: &mut C,
+    watchdog: Option<Box<dyn crate::server::AppServerClient>>,
     home: &Home,
     args: &ExecArgs,
     cwd: &std::path::Path,
@@ -583,7 +651,7 @@ fn run_exec_via_daemon(
         }
         None => {
             let response = client
-                .request(HostRequest::CreateSession {
+                .request(HostRequest::OpenOrCreateSession {
                     cwd: cwd.to_string_lossy().into_owned(),
                     title: args.title.clone(),
                     tool: args.tool.clone(),
@@ -603,16 +671,20 @@ fn run_exec_via_daemon(
 
     let timeout_secs = args.timeout_secs.filter(|secs| *secs > 0);
     if let Some(secs) = timeout_secs {
-        let socket_home = home.clone();
-        let budget_session = session_id.clone();
-        std::thread::spawn(move || {
-            std::thread::sleep(std::time::Duration::from_secs(secs));
-            if let Ok(mut watchdog) = crate::server::client::Client::connect(&socket_home) {
+        let watchdog = watchdog.or_else(|| {
+            crate::server::client::Client::connect(home)
+                .ok()
+                .map(|client| Box::new(client) as Box<dyn crate::server::AppServerClient>)
+        });
+        if let Some(mut watchdog) = watchdog {
+            let budget_session = session_id.clone();
+            std::thread::spawn(move || {
+                std::thread::sleep(std::time::Duration::from_secs(secs));
                 let _ = watchdog.request(HostRequest::CancelTurn {
                     session_id: budget_session,
                 });
-            }
-        });
+            });
+        }
     }
 
     // Subscribe before submitting so no streamed event can be missed.
@@ -640,7 +712,19 @@ fn run_exec_via_daemon(
     let mut streamed = false;
     let mut remaining = ahead;
     let mut cancelled = false;
+    // Ctrl-C cancels through the server connection (never by dropping a local
+    // session handle) and lets the turn report its cancelled outcome.
+    let interrupted = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let interrupted_flag = interrupted.clone();
+    let _ = ctrlc::set_handler(move || {
+        interrupted_flag.store(true, std::sync::atomic::Ordering::SeqCst);
+    });
     loop {
+        if interrupted.swap(false, std::sync::atomic::Ordering::SeqCst) {
+            let _ = client.request(HostRequest::CancelTurn {
+                session_id: session_id.clone(),
+            });
+        }
         match client.next_event_for(&session_id, Some(std::time::Duration::from_millis(200))) {
             Ok(Some(envelope)) => match envelope.event {
                 SessionEvent::Agent { event } => {

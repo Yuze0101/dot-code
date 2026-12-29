@@ -5,84 +5,33 @@
 //! a Unix domain socket under `$DOT_CODE_HOME/run/`, with a small client
 //! library, single-instance lock, stale-socket cleanup, auto-spawn and
 //! per-session writer leases.
+pub mod embedded;
 pub mod rpc;
 
-#[cfg(unix)]
+use crate::app::host::{HostRequest, HostResponse};
+use crate::app::protocol::{AttachRequest, AttachResponse, EventEnvelope, JsonRpcError};
+use std::time::Duration;
+
+/// Uniform client surface shared by the external daemon socket client and the
+/// in-process embedded server client. Frontends program against this so the
+/// embedded fallback and the daemon speak the same operations.
+pub trait AppServerClient: Send {
+    fn request(&mut self, request: HostRequest) -> Result<HostResponse, JsonRpcError>;
+    fn attach(&mut self, request: AttachRequest) -> Result<AttachResponse, JsonRpcError>;
+    fn detach(&mut self, session_id: &str) -> Result<(), JsonRpcError>;
+    fn next_event(&mut self, timeout: Option<Duration>) -> Result<Option<EventEnvelope>, String>;
+    fn next_event_for(
+        &mut self,
+        session_id: &str,
+        timeout: Option<Duration>,
+    ) -> Result<Option<EventEnvelope>, String>;
+    fn take_events(&mut self) -> Vec<EventEnvelope>;
+    fn take_events_for(&mut self, session_id: &str) -> Vec<EventEnvelope>;
+    fn drain_available(&mut self) -> Vec<EventEnvelope>;
+    fn shutdown(&mut self) -> Result<(), String>;
+}
+
 pub mod client;
-#[cfg(unix)]
 pub mod daemon;
-
-#[cfg(not(unix))]
-pub mod client {
-    use crate::app::host::{HostRequest, HostResponse};
-    use crate::app::protocol::{AttachRequest, AttachResponse, EventEnvelope};
-    use crate::host::Home;
-    use std::time::Duration;
-
-    pub struct Client;
-
-    impl Client {
-        pub fn connect(_home: &Home) -> Result<Self, String> {
-            Err("local daemon transport is only implemented on Unix".to_string())
-        }
-        pub fn connect_or_spawn(_home: &Home) -> Result<Self, String> {
-            Err("local daemon transport is only implemented on Unix".to_string())
-        }
-        pub fn request(&mut self, _request: HostRequest) -> Result<HostResponse, String> {
-            Err("local daemon transport is only implemented on Unix".to_string())
-        }
-        pub fn attach(&mut self, _request: AttachRequest) -> Result<AttachResponse, String> {
-            Err("local daemon transport is only implemented on Unix".to_string())
-        }
-        pub fn detach(&mut self, _session_id: &str) -> Result<(), String> {
-            Err("local daemon transport is only implemented on Unix".to_string())
-        }
-        pub fn next_event(
-            &mut self,
-            _timeout: Option<Duration>,
-        ) -> Result<Option<EventEnvelope>, String> {
-            Err("local daemon transport is only implemented on Unix".to_string())
-        }
-        pub fn next_event_for(
-            &mut self,
-            _session_id: &str,
-            _timeout: Option<Duration>,
-        ) -> Result<Option<EventEnvelope>, String> {
-            Err("local daemon transport is only implemented on Unix".to_string())
-        }
-        pub fn take_events(&mut self) -> Vec<EventEnvelope> {
-            Vec::new()
-        }
-        pub fn take_events_for(&mut self, _session_id: &str) -> Vec<EventEnvelope> {
-            Vec::new()
-        }
-        pub fn drain_available(&mut self) -> Vec<EventEnvelope> {
-            Vec::new()
-        }
-        pub fn shutdown(&mut self) -> Result<(), String> {
-            Err("local daemon transport is only implemented on Unix".to_string())
-        }
-    }
-
-    pub fn stop_daemon(_home: &Home, _timeout: Duration) -> Result<bool, String> {
-        Err("local daemon transport is only implemented on Unix".to_string())
-    }
-
-    pub fn restart_daemon(_home: &Home, _extra_dirs: &[std::path::PathBuf]) -> Result<(), String> {
-        Err("local daemon transport is only implemented on Unix".to_string())
-    }
-}
-
-#[cfg(not(unix))]
-pub mod daemon {
-    use crate::host::{Config, Home};
-    use std::path::PathBuf;
-
-    pub fn socket_path(home: &Home) -> PathBuf {
-        home.root().join("run").join("dot-code.sock")
-    }
-
-    pub fn serve(_home: Home, _config: Config, _extra_dirs: Vec<PathBuf>) -> Result<(), String> {
-        Err("local daemon transport is only implemented on Unix".to_string())
-    }
-}
+pub mod local;
+pub mod remote;

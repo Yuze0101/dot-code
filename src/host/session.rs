@@ -575,6 +575,69 @@ mod tests {
     }
 
     #[test]
+    fn reusable_empty_sessions_only_lists_unarchived_empty_workspace_sessions() {
+        let home_dir = tempfile::tempdir().unwrap();
+        let work = tempfile::tempdir().unwrap();
+        let other = tempfile::tempdir().unwrap();
+        let home = Home::at(home_dir.path());
+
+        let empty = Session::create(&home, work.path(), None, None, None).unwrap();
+        let empty_id = empty.meta.id.clone();
+        drop(empty);
+
+        // A session in another workspace is not reusable here.
+        let elsewhere = Session::create(&home, other.path(), None, None, None).unwrap();
+        let elsewhere_id = elsewhere.meta.id.clone();
+        drop(elsewhere);
+
+        // An archived empty session is not reusable.
+        let archived = Session::create(&home, work.path(), None, None, None).unwrap();
+        let archived_id = archived.meta.id.clone();
+        drop(archived);
+        Session::set_archived_by_id(&home, &archived_id, true).unwrap();
+
+        // A session with a real transcript item is not reusable.
+        let used = Session::create(&home, work.path(), None, None, None).unwrap();
+        let used_id = used.meta.id.clone();
+        std::fs::write(
+            used.dir.join("transcript.json"),
+            r#"{"version":1,"items":[{"role":"user","content":"hi"}]}"#,
+        )
+        .unwrap();
+        drop(used);
+
+        let reusable = reusable_empty_sessions(&home, work.path()).unwrap();
+        assert_eq!(
+            reusable
+                .iter()
+                .map(|meta| meta.id.as_str())
+                .collect::<Vec<_>>(),
+            vec![empty_id.as_str()]
+        );
+        assert!(
+            !reusable
+                .iter()
+                .any(|meta| meta.id == elsewhere_id || meta.id == used_id)
+        );
+    }
+
+    #[test]
+    fn open_or_create_for_workspace_reuses_an_empty_session_without_transcript_file() {
+        // A persisted session with no transcript.json yet is still empty and
+        // reusable (draft sessions created by old builds may look like this).
+        let home_dir = tempfile::tempdir().unwrap();
+        let work = tempfile::tempdir().unwrap();
+        let home = Home::at(home_dir.path());
+        let first =
+            Session::open_or_create_for_workspace(&home, work.path(), None, None, None).unwrap();
+        let id = first.meta.id.clone();
+        drop(first);
+        let second =
+            Session::open_or_create_for_workspace(&home, work.path(), None, None, None).unwrap();
+        assert_eq!(second.meta.id, id);
+    }
+
+    #[test]
     fn context_window_override_defaults_for_old_meta_and_persists() {
         let meta: SessionMeta =
             serde_json::from_str(r#"{"id":"s","title":"t","cwd":"/tmp","tool":"auto"}"#).unwrap();

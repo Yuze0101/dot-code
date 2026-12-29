@@ -1,7 +1,7 @@
 //! Slash command implementations and their dispatcher.
 
 use super::{require_idle, resolve_session_id};
-use crate::app::{session, stats};
+use crate::app::session;
 use crate::present::format_tokens;
 use crate::tui::state::{
     App, Item, PickerKind, SLASH_COMMANDS, SlashCommand, find_slash_command, stats_scope_detail,
@@ -107,6 +107,8 @@ fn cmd_quit(app: &mut App, _rest: &str) {
     app.should_quit = true;
 }
 
+/// Open a new unsaved draft tab. No session is written to disk until the
+/// first message is sent; the draft inherits the current model/tool/effort.
 fn start_new_session(app: &mut App, title: Option<&str>) -> Result<String, String> {
     let cwd = app
         .info
@@ -114,56 +116,26 @@ fn start_new_session(app: &mut App, title: Option<&str>) -> Result<String, Strin
         .map(|info| info.cwd.clone())
         .unwrap_or_else(|| app.cwd_for_new.clone());
     let current_model = app.current_model();
-    let tool = app
-        .info
-        .as_ref()
-        .map(|info| info.tool.clone())
-        .unwrap_or_else(|| {
-            app.config
-                .tool
-                .clone()
-                .unwrap_or_else(|| "auto".to_string())
-        });
+    let tool = app.current_tool();
     let effort = app.current_effort();
-    if app.is_remote() {
-        let response = app
-            .remote_request(crate::app::host::HostRequest::CreateSession {
-                cwd: cwd.to_string_lossy().into_owned(),
-                title: title.map(ToString::to_string),
-                tool: Some(tool),
-                model: current_model,
-                effort,
-                name: None,
-                role: None,
-            })
-            .map_err(|error| format!("cannot create session: {error}"))?;
-        let crate::app::host::HostResponse::Snapshot { snapshot } = response else {
-            return Err(format!("unexpected create response: {response:?}"));
-        };
-        let id = snapshot.session_id.clone();
-        app.open_remote_session_tab(&snapshot, true)?;
-        app.subscribe_remote(&id);
-        return Ok(id);
-    }
-    let session = session::create(
-        &app.home,
-        &cwd,
-        title,
-        Some(&tool),
-        current_model.as_deref(),
-        effort.as_deref(),
-    )
-    .map_err(|error| format!("cannot create session: {error}"))?;
-    let id = session.meta.id.clone();
-    let handle = session::build_handle(&app.home, &app.extra_dirs, session)?;
-    app.open_session_tab(handle, true)?;
-    Ok(id)
+    let draft = crate::tui::state::SessionDraft {
+        title: title.map(ToString::to_string),
+        cwd: Some(cwd),
+        tool: Some(tool),
+        model: current_model,
+        effort,
+        name: None,
+        role: None,
+        context_window_override: app.context_window_override(),
+    };
+    app.open_draft_tab(draft);
+    Ok("draft".to_string())
 }
 
 fn cmd_new(app: &mut App, rest: &str) {
     let title = (!rest.is_empty()).then_some(rest);
     match start_new_session(app, title) {
-        Ok(id) => app.notice(format!("new session {id}")),
+        Ok(_) => app.notice("new draft session (created when you send the first message)"),
         Err(error) => app.notice(error),
     }
 }
@@ -187,11 +159,17 @@ fn cmd_sessions(app: &mut App, rest: &str) {
 }
 
 fn cmd_rename(app: &mut App, rest: &str) {
-    if !require_idle(app) {
+    if app.controller.is_running() {
+        app.notice("Wait for the current turn to finish (Esc twice or Ctrl+C cancels)");
         return;
     }
     if rest.is_empty() {
         app.notice("Usage: /rename <title>");
+        return;
+    }
+    if let Some(draft) = app.draft.as_mut() {
+        draft.title = Some(rest.to_string());
+        app.notice(format!("draft title set to {rest}"));
         return;
     }
     if app.controller.has_handle() {
@@ -298,6 +276,9 @@ fn cmd_effort(app: &mut App, rest: &str) {
 }
 
 fn cmd_tool(app: &mut App, rest: &str) {
+    if app.draft.is_some() {
+        app.load_available_tools();
+    }
     if rest.is_empty() || rest == "list" {
         if let Err(error) = app.open_picker(PickerKind::Tool) {
             app.notice(error);
@@ -405,9 +386,12 @@ fn cmd_drop(app: &mut App, rest: &str) {
             return;
         }
         app.remove_tab(tab_index);
+        app.refresh_sessions();
         let title = (!rest.is_empty()).then_some(rest);
         match start_new_session(app, title) {
-            Ok(id) => app.notice(format!("dropped session {old_short}; new session {id}")),
+            Ok(_) => app.notice(format!(
+                "dropped session {old_short}; new draft session (created when you send the first message)"
+            )),
             Err(error) => app.notice(format!("dropped session {old_short}, but {error}")),
         }
         return;
@@ -425,9 +409,12 @@ fn cmd_drop(app: &mut App, rest: &str) {
         return;
     }
     app.remove_tab(tab_index);
+    app.refresh_sessions();
     let title = (!rest.is_empty()).then_some(rest);
     match start_new_session(app, title) {
-        Ok(id) => app.notice(format!("dropped session {old_short}; new session {id}")),
+        Ok(_) => app.notice(format!(
+            "dropped session {old_short}; new draft session (created when you send the first message)"
+        )),
         Err(error) => app.notice(format!("dropped session {old_short}, but {error}")),
     }
 }
@@ -494,12 +481,17 @@ fn cmd_run(app: &mut App, rest: &str) {
 
 fn cmd_stats(app: &mut App, rest: &str) {
     if rest.trim() == "text" {
-        let Some(info) = app.info.as_ref() else {
+        if app.info.is_none() {
             app.notice("No active session");
             return;
+        }
+        let (all_summary, scopes) = match app.collect_stats_scopes() {
+            Ok(result) => result,
+            Err(error) => {
+                app.notice(error);
+                return;
+            }
         };
-        let (all_summary, scopes) =
-            stats::collect_scopes(&app.home, &info.session_id, &info.title, &info.dir);
         if scopes.is_empty() {
             app.notice("No harness metrics recorded yet");
             return;
@@ -643,7 +635,7 @@ mod tests {
     }
 
     #[test]
-    fn drop_command_deletes_current_session_and_starts_a_new_one() {
+    fn drop_command_deletes_current_session_and_starts_a_draft() {
         use crate::core::code_mode::CodeModeRuntime;
         use crate::host::{Config, Home, Session};
         use crate::tui::state::{App, Handle, Item};
@@ -685,12 +677,53 @@ mod tests {
             !old_dir.exists(),
             "dropped session directory should be removed"
         );
-        let info = app.info.as_ref().expect("active new session");
-        assert_ne!(info.session_id, old_id);
-        assert!(info.dir.is_dir());
+        assert!(app.info.is_none(), "drop returns to an unsaved draft");
+        assert!(app.is_draft(), "the new tab is a draft");
         assert!(app.items.is_empty());
-        assert!(app.controller.has_handle());
         assert!(!app.sessions.iter().any(|meta| meta.id == old_id));
+        // No new session directory was created on disk for the draft.
+        let sessions_dir = app.home.sessions_dir();
+        assert!(
+            std::fs::read_dir(&sessions_dir)
+                .map(|entries| entries.flatten().count())
+                .unwrap_or(0)
+                == 0,
+            "no empty session should be written until the first message"
+        );
+        let _ = old_id;
+    }
+
+    #[test]
+    fn new_command_opens_a_draft_without_writing_a_session() {
+        use crate::host::{Config, Home};
+        use crate::tui::state::App;
+        use std::sync::mpsc::channel;
+
+        let temp = tempfile::tempdir().unwrap();
+        let home = Home::at(temp.path().join("home"));
+        let session =
+            crate::host::Session::create(&home, temp.path(), Some("old"), Some("bash"), None)
+                .unwrap();
+        let old_id = session.meta.id.clone();
+        drop(session);
+        let (tx, _rx) = channel();
+        let mut app = App::new(
+            home,
+            Config::default(),
+            Vec::new(),
+            tx,
+            temp.path().to_path_buf(),
+        );
+        app.refresh_sessions();
+        let before = app.sessions.len();
+
+        handle_command(&mut app, "/new");
+
+        assert!(app.is_draft(), "new opens an unsaved draft tab");
+        assert!(app.info.is_none());
+        app.refresh_sessions();
+        assert_eq!(app.sessions.len(), before, "no empty session written yet");
+        assert!(app.sessions.iter().any(|meta| meta.id == old_id));
     }
     #[test]
     fn help_command_opens_a_scrollable_overlay() {
@@ -1240,5 +1273,59 @@ mod tests {
             "the turn stays in its tab"
         );
         assert_eq!(app.tabs[0].info.as_ref().unwrap().session_id, first_id);
+    }
+
+    #[test]
+    fn draft_materializes_on_first_message_and_reuses_empty_session() {
+        use crate::host::{Config, Home};
+        use crate::tui::state::App;
+        use std::sync::mpsc::channel;
+
+        let temp = tempfile::tempdir().unwrap();
+        let home = Home::at(temp.path().join("home"));
+        let (tx, _rx) = channel();
+        let mut app = App::new(
+            home.clone(),
+            Config::default(),
+            Vec::new(),
+            tx,
+            temp.path().to_path_buf(),
+        );
+        app.cwd_for_new = temp.path().to_path_buf();
+        app.open_draft_tab(crate::tui::state::SessionDraft {
+            cwd: Some(temp.path().to_path_buf()),
+            tool: Some("bash".to_string()),
+            ..Default::default()
+        });
+        assert_eq!(
+            crate::app::session::list(&home).len(),
+            0,
+            "draft writes nothing"
+        );
+
+        app.materialize_draft(0).unwrap();
+        let first_id = app
+            .info
+            .as_ref()
+            .expect("session installed")
+            .session_id
+            .clone();
+        assert_eq!(crate::app::session::list(&home).len(), 1);
+        // Close/release the first handle; with no lock held, a new draft in
+        // the same workspace reuses the still-empty session instead of
+        // creating another one.
+        app.remove_tab(0);
+        app.open_draft_tab(crate::tui::state::SessionDraft {
+            cwd: Some(temp.path().to_path_buf()),
+            tool: Some("bash".to_string()),
+            ..Default::default()
+        });
+        app.materialize_draft(0).unwrap();
+        assert_eq!(
+            app.info.as_ref().expect("session installed").session_id,
+            first_id,
+            "empty workspace session is reused"
+        );
+        assert_eq!(crate::app::session::list(&home).len(), 1);
     }
 }

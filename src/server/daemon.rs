@@ -3,12 +3,12 @@
 //! single instance per home, and cleans up stale sockets.
 use crate::app::host::SessionHost;
 use crate::host::{Config, Home};
+use crate::server::local::{self, LocalStream};
 use crate::server::rpc;
 use fs2::FileExt as _;
+use serde::Serialize;
 use std::fs::OpenOptions;
 use std::io::{BufRead, BufReader, Write};
-use std::os::unix::fs::PermissionsExt;
-use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{self, Receiver};
 use std::time::{Duration, Instant};
@@ -31,6 +31,48 @@ fn idle_shutdown_timeout() -> Option<Duration> {
     }
 }
 
+/// Default graceful-shutdown window (seconds) while turns are still running.
+/// Override with `DOT_CODE_DAEMON_SHUTDOWN_GRACE_SECS` (clamped to 0..=300).
+const DEFAULT_SHUTDOWN_GRACE_SECS: u64 = 10;
+
+fn shutdown_grace() -> Duration {
+    let secs = std::env::var("DOT_CODE_DAEMON_SHUTDOWN_GRACE_SECS")
+        .ok()
+        .and_then(|value| value.trim().parse::<u64>().ok())
+        .unwrap_or(DEFAULT_SHUTDOWN_GRACE_SECS)
+        .min(300);
+    Duration::from_secs(secs)
+}
+
+pub fn pid_path(home: &Home) -> PathBuf {
+    run_dir(home).join("daemon.pid")
+}
+
+/// Read the pid recorded for the daemon associated with `home`.
+pub fn read_pid(home: &Home) -> Option<u32> {
+    std::fs::read_to_string(pid_path(home))
+        .ok()
+        .and_then(|text| text.trim().parse().ok())
+}
+
+/// Single-line JSON-friendly daemon status used by lifecycle commands.
+#[derive(Clone, Debug, Serialize)]
+pub struct DaemonStatus {
+    pub running: bool,
+    pub pid: Option<u32>,
+    pub socket: String,
+    pub version: String,
+}
+
+pub fn status(home: &Home) -> DaemonStatus {
+    DaemonStatus {
+        running: local::is_listening(home),
+        pid: read_pid(home),
+        socket: local::endpoint_display(home),
+        version: env!("CARGO_PKG_VERSION").to_string(),
+    }
+}
+
 pub fn run_dir(home: &Home) -> PathBuf {
     home.root().join("run")
 }
@@ -43,23 +85,37 @@ pub fn lock_path(home: &Home) -> PathBuf {
     run_dir(home).join("daemon.lock")
 }
 
+/// Serializes lifecycle operations (start/stop/restart) across processes.
+pub fn lifecycle_lock_path(home: &Home) -> PathBuf {
+    run_dir(home).join("daemon.lifecycle.lock")
+}
+
 pub fn ensure_run_dir(home: &Home) -> Result<PathBuf, String> {
     let dir = run_dir(home);
     std::fs::create_dir_all(&dir)
         .map_err(|error| format!("cannot create {}: {error}", dir.display()))?;
-    let _ = std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700));
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt as _;
+        let _ = std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700));
+    }
     Ok(dir)
 }
 
 struct Connection {
     id: String,
-    stream: UnixStream,
+    stream: LocalStream,
+    /// True once the connection authenticated (always true for the Unix
+    /// socket; TCP loopback connections must present the daemon token in
+    /// their `initialize` request).
+    authenticated: bool,
+    state: rpc::ConnectionState,
     /// Session event subscriptions on this connection, keyed by session id.
     /// A client may attach to multiple sessions over one socket.
     subscribers: std::collections::HashMap<String, Receiver<crate::app::protocol::EventEnvelope>>,
 }
 
-fn write_line(stream: &mut UnixStream, line: &str) -> bool {
+fn write_line(stream: &mut LocalStream, line: &str) -> bool {
     // A subscriber that stops reading (a busy frontend, a suspended process)
     // must never stall the daemon loop for everyone else: bound the write and
     // let the caller drop the connection when it times out. Build the framed
@@ -84,14 +140,8 @@ pub fn serve(home: Home, config: Config, extra_dirs: Vec<PathBuf>) -> Result<(),
         .map_err(|error| format!("cannot open daemon lock: {error}"))?;
     lock.try_lock_exclusive()
         .map_err(|_| "daemon already running for this home".to_string())?;
-    let socket = socket_path(&home);
-    // We hold the single-instance lock, so any existing socket is stale.
-    if socket.exists() {
-        let _ = std::fs::remove_file(&socket);
-    }
-    let listener = UnixListener::bind(&socket)
-        .map_err(|error| format!("cannot bind {}: {error}", socket.display()))?;
-    let _ = std::fs::set_permissions(&socket, std::fs::Permissions::from_mode(0o600));
+    let (listener, auth_token) = local::bind_listener(&home)?;
+    let _ = std::fs::write(pid_path(&home), std::process::id().to_string());
     listener
         .set_nonblocking(true)
         .map_err(|error| format!("cannot configure listener: {error}"))?;
@@ -103,11 +153,21 @@ pub fn serve(home: Home, config: Config, extra_dirs: Vec<PathBuf>) -> Result<(),
     let mut last_tick = Instant::now();
     let mut last_activity = Instant::now();
     let idle_timeout = idle_shutdown_timeout();
+    let grace = shutdown_grace();
+    let mut shutdown_deadline: Option<Instant> = None;
 
     let result = loop {
-        // Accept new connections (non-blocking listener).
-        match listener.accept() {
-            Ok((stream, _)) => {
+        // Accept new connections (non-blocking listener). Once shutdown has
+        // begun, stop accepting so in-flight turns can drain to the grace.
+        match if shutdown_deadline.is_some() {
+            Err(std::io::Error::new(
+                std::io::ErrorKind::WouldBlock,
+                "draining",
+            ))
+        } else {
+            listener.accept()
+        } {
+            Ok(stream) => {
                 // On macOS/BSD, `accept()` inherits O_NONBLOCK from the
                 // non-blocking listener, which would make the per-connection
                 // reader thread treat "no data yet" as a disconnect. The
@@ -145,6 +205,8 @@ pub fn serve(home: Home, config: Config, extra_dirs: Vec<PathBuf>) -> Result<(),
                 connections.push(Connection {
                     id,
                     stream,
+                    authenticated: auth_token.is_none(),
+                    state: rpc::ConnectionState::default(),
                     subscribers: std::collections::HashMap::new(),
                 });
             }
@@ -161,8 +223,49 @@ pub fn serve(home: Home, config: Config, extra_dirs: Vec<PathBuf>) -> Result<(),
             };
             match line {
                 Some(line) => {
-                    let (response, change) = rpc::handle_line_dispatch(&mut host, Some(&id), &line);
-                    match change {
+                    if !connections[index].authenticated {
+                        let token_ok = auth_token.as_deref().is_some_and(|expected| {
+                            serde_json::from_str::<serde_json::Value>(&line)
+                                .ok()
+                                .is_some_and(|value| {
+                                    value.get("method").and_then(|v| v.as_str())
+                                        == Some(crate::app::protocol::RPC_METHOD_INITIALIZE)
+                                        && value
+                                            .get("params")
+                                            .and_then(|params| params.get("token"))
+                                            .and_then(|token| token.as_str())
+                                            == Some(expected)
+                                })
+                        });
+                        if !token_ok {
+                            let id_value = serde_json::from_str::<serde_json::Value>(&line)
+                                .ok()
+                                .and_then(|value| value.get("id").cloned())
+                                .unwrap_or(serde_json::Value::Null);
+                            let response =
+                                rpc::encode_response(crate::app::protocol::JsonRpcResponse::error(
+                                    id_value,
+                                    crate::app::protocol::RPC_SESSION_ERROR,
+                                    "unauthorized: invalid daemon token",
+                                ));
+                            let _ = write_line(&mut connections[index].stream, &response);
+                            let conn = connections.remove(index);
+                            host.release_client(&conn.id);
+                            for session_id in conn.subscribers.keys() {
+                                host.detach_session(session_id);
+                            }
+                            conn.stream.shutdown(std::net::Shutdown::Both);
+                            continue;
+                        }
+                        connections[index].authenticated = true;
+                    }
+                    let reply = rpc::handle_line_with_state(
+                        &mut host,
+                        Some(&id),
+                        &mut connections[index].state,
+                        &line,
+                    );
+                    match reply.change {
                         Some(rpc::SubscriberChange::Attach { session_id, rx }) => {
                             connections[index].subscribers.insert(session_id, rx);
                         }
@@ -171,9 +274,15 @@ pub fn serve(home: Home, config: Config, extra_dirs: Vec<PathBuf>) -> Result<(),
                         }
                         None => {}
                     }
-                    if !write_line(&mut connections[index].stream, &response) {
+                    if let Some(response) = reply.response
+                        && !write_line(&mut connections[index].stream, &response)
+                    {
                         let conn = connections.remove(index);
                         host.release_client(&conn.id);
+                        for session_id in conn.subscribers.keys() {
+                            host.detach_session(session_id);
+                        }
+                        conn.stream.shutdown(std::net::Shutdown::Both);
                     }
                 }
                 None => {
@@ -182,7 +291,7 @@ pub fn serve(home: Home, config: Config, extra_dirs: Vec<PathBuf>) -> Result<(),
                     for session_id in conn.subscribers.keys() {
                         host.detach_session(session_id);
                     }
-                    let _ = conn.stream.shutdown(std::net::Shutdown::Both);
+                    conn.stream.shutdown(std::net::Shutdown::Both);
                 }
             }
         }
@@ -205,7 +314,14 @@ pub fn serve(home: Home, config: Config, extra_dirs: Vec<PathBuf>) -> Result<(),
                 loop {
                     match rx.try_recv() {
                         Ok(envelope) => {
-                            if !write_line(&mut conn.stream, &rpc::encode_event(&envelope)) {
+                            let mut ok = true;
+                            for line in rpc::encode_events(&envelope) {
+                                if !write_line(&mut conn.stream, &line) {
+                                    ok = false;
+                                    break;
+                                }
+                            }
+                            if !ok {
                                 failed.push(index);
                                 break;
                             }
@@ -228,13 +344,17 @@ pub fn serve(home: Home, config: Config, extra_dirs: Vec<PathBuf>) -> Result<(),
             for session_id in conn.subscribers.keys() {
                 host.detach_session(session_id);
             }
-            let _ = conn.stream.shutdown(std::net::Shutdown::Both);
+            conn.stream.shutdown(std::net::Shutdown::Both);
         }
 
-        if host.take_shutdown() {
-            break Ok(());
+        if host.take_shutdown() && shutdown_deadline.is_none() {
+            shutdown_deadline = Some(Instant::now() + grace);
         }
-        if let Some(timeout) = idle_timeout
+        if let Some(deadline) = shutdown_deadline {
+            if !host.any_session_running() || Instant::now() >= deadline {
+                break Ok(());
+            }
+        } else if let Some(timeout) = idle_timeout
             && connections.is_empty()
             && !host.any_session_running()
             && last_activity.elapsed() >= timeout
@@ -245,26 +365,17 @@ pub fn serve(home: Home, config: Config, extra_dirs: Vec<PathBuf>) -> Result<(),
         std::thread::sleep(LOOP_POLL);
     };
 
-    let _ = std::fs::remove_file(&socket);
+    local::cleanup(&home);
+    let _ = std::fs::remove_file(pid_path(&home));
     for conn in connections {
-        let _ = conn.stream.shutdown(std::net::Shutdown::Both);
+        conn.stream.shutdown(std::net::Shutdown::Both);
     }
     result
 }
 
 /// Wait until the daemon for `home` accepts connections.
 pub fn wait_ready(home: &Home, timeout: Duration) -> Result<(), String> {
-    let deadline = Instant::now() + timeout;
-    while Instant::now() < deadline {
-        if UnixStream::connect(socket_path(home)).is_ok() {
-            return Ok(());
-        }
-        std::thread::sleep(Duration::from_millis(25));
-    }
-    Err(format!(
-        "daemon socket {} not ready within {timeout:?}",
-        socket_path(home).display()
-    ))
+    local::wait_ready(home, timeout)
 }
 
 /// Wait until no daemon holds the single-instance lock for `home`.
@@ -296,5 +407,9 @@ pub fn wait_stopped(home: &Home, timeout: Duration) -> Result<(), String> {
 
 #[allow(dead_code)]
 pub fn socket_exists(home: &Home) -> bool {
-    Path::new(&socket_path(home)).exists()
+    if local::use_tcp() {
+        local::endpoint_file(home).exists()
+    } else {
+        Path::new(&socket_path(home)).exists()
+    }
 }

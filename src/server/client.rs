@@ -5,15 +5,17 @@
 //! event for a specific session while buffering events for other sessions.
 use crate::app::host::{HostRequest, HostResponse};
 use crate::app::protocol::{
-    AttachRequest, AttachResponse, EventEnvelope, JsonRpcError, JsonRpcRequest, RPC_METHOD_REQUEST,
+    AttachRequest, AttachResponse, EventEnvelope, JSONRPC_VERSION, JsonRpcError, JsonRpcRequest,
+    RPC_METHOD_INITIALIZE, RPC_METHOD_INITIALIZED, RPC_METHOD_NOT_FOUND, RPC_METHOD_REQUEST,
 };
 use crate::host::Home;
-use crate::server::daemon::{ensure_run_dir, socket_path};
+use crate::server::daemon::ensure_run_dir;
+use crate::server::local::{self, LocalStream};
 use crate::server::rpc;
+use fs2::FileExt as _;
 use std::collections::VecDeque;
+use std::fs::OpenOptions;
 use std::io::{BufRead, BufReader, Write};
-use std::os::unix::net::UnixStream;
-use std::path::Path;
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
@@ -135,19 +137,75 @@ impl crate::app::transport::HostTransport for SharedClient {
     }
 }
 
+impl crate::server::AppServerClient for Client {
+    fn request(&mut self, request: HostRequest) -> Result<HostResponse, JsonRpcError> {
+        Client::request(self, request)
+    }
+
+    fn attach(&mut self, request: AttachRequest) -> Result<AttachResponse, JsonRpcError> {
+        Client::attach(self, request)
+    }
+
+    fn detach(&mut self, session_id: &str) -> Result<(), JsonRpcError> {
+        Client::detach(self, session_id)
+    }
+
+    fn next_event(&mut self, timeout: Option<Duration>) -> Result<Option<EventEnvelope>, String> {
+        Client::next_event(self, timeout)
+    }
+
+    fn next_event_for(
+        &mut self,
+        session_id: &str,
+        timeout: Option<Duration>,
+    ) -> Result<Option<EventEnvelope>, String> {
+        Client::next_event_for(self, session_id, timeout)
+    }
+
+    fn take_events(&mut self) -> Vec<EventEnvelope> {
+        Client::take_events(self)
+    }
+
+    fn take_events_for(&mut self, session_id: &str) -> Vec<EventEnvelope> {
+        Client::take_events_for(self, session_id)
+    }
+
+    fn drain_available(&mut self) -> Vec<EventEnvelope> {
+        Client::drain_available(self)
+    }
+
+    fn shutdown(&mut self) -> Result<(), String> {
+        Client::shutdown(self)
+    }
+}
+
 /// Connected client to the local session daemon.
 pub struct Client {
-    writer: UnixStream,
-    reader: BufReader<UnixStream>,
+    writer: LocalStream,
+    reader: BufReader<LocalStream>,
     next_id: u64,
     /// Received events not yet consumed by `next_event*`/`take_*`.
     incoming: VecDeque<EventEnvelope>,
+    /// Token expected by the TCP loopback local transport (None on Unix).
+    auth_token: Option<String>,
 }
 
 impl Client {
     /// Connect to an already-running daemon for this home.
     pub fn connect(home: &Home) -> Result<Self, String> {
-        Self::connect_socket(&socket_path(home))
+        let (stream, auth_token) = local::connect_stream(home)?;
+        let writer = stream
+            .try_clone()
+            .map_err(|error| format!("cannot clone socket: {error}"))?;
+        let mut client = Self {
+            writer,
+            reader: BufReader::new(stream),
+            next_id: 1,
+            incoming: VecDeque::new(),
+            auth_token,
+        };
+        client.handshake()?;
+        Ok(client)
     }
 
     /// Connect to an existing daemon or auto-spawn `dot-code daemon` and wait
@@ -200,18 +258,61 @@ impl Client {
             .map_err(|_| "cannot find a dot-code executable to spawn the daemon".to_string())
     }
 
-    fn connect_socket(path: &Path) -> Result<Self, String> {
-        let stream = UnixStream::connect(path)
-            .map_err(|error| format!("cannot connect to {}: {error}", path.display()))?;
-        let writer = stream
-            .try_clone()
-            .map_err(|error| format!("cannot clone socket: {error}"))?;
-        Ok(Self {
-            writer,
-            reader: BufReader::new(stream),
-            next_id: 1,
-            incoming: VecDeque::new(),
+    /// Codex-style `initialize` request followed by the `initialized`
+    /// notification. The connection is not marked ready until both are sent.
+    ///
+    /// Daemons started by older builds do not implement `initialize` and
+    /// answer with `-32601`. In that case the connection stays in legacy
+    /// `host.request` mode so an already-running daemon can still be used (or
+    /// shut down and replaced) instead of being treated as unreachable.
+    fn handshake(&mut self) -> Result<(), String> {
+        let mut params = serde_json::json!({
+            "clientInfo": {
+                "name": "dot-code-client",
+                "version": env!("CARGO_PKG_VERSION"),
+            },
+            "capabilities": { "experimentalApi": true }
+        });
+        if let Some(token) = &self.auth_token {
+            params["token"] = serde_json::Value::String(token.clone());
+        }
+        let line = serde_json::json!({
+            "jsonrpc": JSONRPC_VERSION,
+            "id": 0,
+            "method": RPC_METHOD_INITIALIZE,
+            "params": params,
         })
+        .to_string();
+        self.write_line(&line)?;
+        loop {
+            let line = self.read_line()?;
+            let value: serde_json::Value = serde_json::from_str(line.trim_end())
+                .map_err(|error| format!("invalid initialize response: {error}"))?;
+            if value.get("method").is_some() {
+                if let Ok(Some(envelope)) = rpc::parse_event(line.trim_end()) {
+                    self.incoming.push_back(envelope);
+                }
+                continue;
+            }
+            if let Some(error) = value.get("error") {
+                if error.get("code").and_then(serde_json::Value::as_i64)
+                    == Some(RPC_METHOD_NOT_FOUND)
+                {
+                    // Legacy daemon: keep speaking `host.request` without the
+                    // handshake.
+                    return Ok(());
+                }
+                return Err(format!("daemon rejected initialize: {error}"));
+            }
+            break;
+        }
+        let initialized = serde_json::json!({
+            "jsonrpc": JSONRPC_VERSION,
+            "method": RPC_METHOD_INITIALIZED,
+        })
+        .to_string();
+        self.write_line(&initialized)?;
+        Ok(())
     }
 
     /// Send a request and wait for its response. Any event notifications
@@ -225,8 +326,12 @@ impl Client {
         self.write_line(&line).map_err(internal_error)?;
         loop {
             let line = self.read_line().map_err(internal_error)?;
-            if let Ok(Some(envelope)) = rpc::parse_event(&line) {
-                self.incoming.push_back(envelope);
+            if let Ok(value) = serde_json::from_str::<serde_json::Value>(line.trim_end())
+                && value.get("method").is_some()
+            {
+                if let Ok(Some(envelope)) = rpc::parse_event(line.trim_end()) {
+                    self.incoming.push_back(envelope);
+                }
                 continue;
             }
             match rpc::parse_response(&line) {
@@ -424,19 +529,61 @@ impl Client {
     }
 }
 
+/// Exclusive lifecycle lock so concurrent start/stop/restart calls from
+/// different processes are serialized instead of racing on the spawn/stop
+/// windows.
+struct LifecycleGuard {
+    file: std::fs::File,
+}
+
+impl Drop for LifecycleGuard {
+    fn drop(&mut self) {
+        let _ = fs2::FileExt::unlock(&self.file);
+    }
+}
+
+fn lifecycle_lock(home: &Home) -> Result<LifecycleGuard, String> {
+    ensure_run_dir(home)?;
+    let path = crate::server::daemon::lifecycle_lock_path(home);
+    let file = OpenOptions::new()
+        .create(true)
+        .read(true)
+        .write(true)
+        .open(&path)
+        .map_err(|error| format!("cannot open daemon lifecycle lock: {error}"))?;
+    let deadline = Instant::now() + Duration::from_secs(20);
+    loop {
+        match file.try_lock_exclusive() {
+            Ok(()) => return Ok(LifecycleGuard { file }),
+            Err(_) if Instant::now() >= deadline => {
+                return Err("timed out waiting for daemon lifecycle lock".to_string());
+            }
+            Err(_) => std::thread::sleep(Duration::from_millis(25)),
+        }
+    }
+}
+
 /// Spawn a detached daemon for `home` and wait until it accepts connections.
 pub fn spawn_daemon(home: &Home, extra_dirs: &[std::path::PathBuf]) -> Result<(), String> {
+    let _guard = lifecycle_lock(home)?;
+    spawn_daemon_locked(home, extra_dirs)
+}
+
+fn spawn_daemon_locked(home: &Home, extra_dirs: &[std::path::PathBuf]) -> Result<(), String> {
     ensure_run_dir(home)?;
     let deadline = Instant::now() + Duration::from_secs(15);
     let mut last_spawn: Option<Instant> = None;
-    let mut last_error = String::new();
     loop {
         match Client::connect(home) {
             Ok(client) => {
                 drop(client);
                 return Ok(());
             }
-            Err(error) => last_error = error.to_string(),
+            Err(error) => {
+                if Instant::now() >= deadline {
+                    return Err(format!("daemon did not become ready: {error}"));
+                }
+            }
         }
         // A daemon that is still shutting down can reject an immediate
         // replacement (single-instance lock); retry spawning until the socket
@@ -454,6 +601,7 @@ pub fn spawn_daemon(home: &Home, extra_dirs: &[std::path::PathBuf]) -> Result<()
                 .stdout(Stdio::null())
                 .stderr(Stdio::null());
             // Detach from the launching terminal so the daemon outlives the client.
+            #[cfg(unix)]
             unsafe {
                 use std::os::unix::process::CommandExt as _;
                 command.pre_exec(|| {
@@ -468,16 +616,24 @@ pub fn spawn_daemon(home: &Home, extra_dirs: &[std::path::PathBuf]) -> Result<()
                 .map_err(|error| format!("cannot spawn daemon: {error}"))?;
             last_spawn = Some(Instant::now());
         }
-        if Instant::now() >= deadline {
-            return Err(format!("daemon did not become ready: {last_error}"));
-        }
         std::thread::sleep(Duration::from_millis(50));
     }
+}
+
+/// Start a daemon for `home` if one is not already running and wait until it
+/// accepts connections.
+pub fn start_daemon(home: &Home, extra_dirs: &[std::path::PathBuf]) -> Result<(), String> {
+    spawn_daemon(home, extra_dirs)
 }
 
 /// Ask a running daemon to stop and wait for it to release its lock.
 /// Returns whether a daemon was running.
 pub fn stop_daemon(home: &Home, timeout: Duration) -> Result<bool, String> {
+    let _guard = lifecycle_lock(home)?;
+    stop_daemon_locked(home, timeout)
+}
+
+fn stop_daemon_locked(home: &Home, timeout: Duration) -> Result<bool, String> {
     let running = match Client::connect(home) {
         Ok(mut client) => {
             let _ = client.shutdown();
@@ -491,8 +647,9 @@ pub fn stop_daemon(home: &Home, timeout: Duration) -> Result<bool, String> {
 
 /// Stop the running daemon (if any) and start a fresh one from this binary.
 pub fn restart_daemon(home: &Home, extra_dirs: &[std::path::PathBuf]) -> Result<(), String> {
-    let _ = stop_daemon(home, Duration::from_secs(5))?;
-    spawn_daemon(home, extra_dirs)
+    let _guard = lifecycle_lock(home)?;
+    let _ = stop_daemon_locked(home, Duration::from_secs(5))?;
+    spawn_daemon_locked(home, extra_dirs)
 }
 
 fn internal_error(message: String) -> JsonRpcError {

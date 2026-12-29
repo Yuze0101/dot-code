@@ -603,16 +603,15 @@ pub(super) fn draw_info_line(frame: &mut Frame, area: Rect, app: &mut App) {
     let model = app
         .current_model()
         .unwrap_or_else(|| "no model".to_string());
-    let tool = app
-        .info
-        .as_ref()
-        .map(|info| info.tool.as_str())
-        .unwrap_or("auto");
+    let tool = app.current_tool();
     let cwd = app
-        .info
+        .draft
         .as_ref()
-        .map(|info| info.cwd.display().to_string())
-        .unwrap_or_else(|| app.cwd_for_new.display().to_string());
+        .and_then(|draft| draft.cwd.clone())
+        .or_else(|| app.info.as_ref().map(|info| info.cwd.clone()))
+        .unwrap_or_else(|| app.cwd_for_new.clone())
+        .display()
+        .to_string();
     let mut parts: Vec<(String, Style)> = vec![("  ".to_string(), dim)];
     parts.push((model, accent_style()));
     if let Some(effort) = app.current_effort() {

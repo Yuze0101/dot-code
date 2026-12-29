@@ -9,7 +9,18 @@ use dot_code::core::agent::AgentEvent;
 use dot_code::host::{Config, Home};
 use dot_code::server::client::{self, Client};
 use dot_code::server::daemon;
+use std::sync::{Arc, Barrier};
 use std::time::Duration;
+
+struct DaemonGuard {
+    home: Home,
+}
+
+impl Drop for DaemonGuard {
+    fn drop(&mut self) {
+        let _ = client::stop_daemon(&self.home, Duration::from_secs(5));
+    }
+}
 
 fn spawn_daemon(home: Home) -> std::thread::JoinHandle<Result<(), String>> {
     std::thread::spawn(move || daemon::serve(home, Config::default(), Vec::new()))
@@ -752,4 +763,233 @@ fn cli_exec_uses_a_running_daemon_and_shares_the_session() {
     let mut client = Client::connect(&home).expect("connect");
     client.shutdown().expect("shutdown");
     handle.join().unwrap().unwrap();
+}
+
+#[test]
+fn cli_daemon_lifecycle_status_and_version_json() {
+    let provider = start_fake_provider();
+    let env = TestEnv::new(&provider);
+
+    let before = env.run(&["daemon", "status", "--json"]);
+    assert!(
+        before.status.success(),
+        "status failed: {}",
+        String::from_utf8_lossy(&before.stderr)
+    );
+    let before_json: serde_json::Value = serde_json::from_slice(&before.stdout).unwrap();
+    assert_eq!(before_json["running"], false);
+    assert!(before_json["pid"].is_null());
+    assert!(
+        before_json["socket"]
+            .as_str()
+            .unwrap()
+            .ends_with("dot-code.sock")
+    );
+    assert_eq!(before_json["version"], env!("CARGO_PKG_VERSION"));
+
+    let version = env.run(&["daemon", "version", "--json"]);
+    assert!(
+        version.status.success(),
+        "version failed: {}",
+        String::from_utf8_lossy(&version.stderr)
+    );
+    let version_json: serde_json::Value = serde_json::from_slice(&version.stdout).unwrap();
+    assert_eq!(version_json["name"], "dot-code-app-server");
+    assert_eq!(version_json["version"], env!("CARGO_PKG_VERSION"));
+    assert_eq!(
+        version_json["protocolVersion"],
+        dot_code::app::protocol::PROTOCOL_VERSION
+    );
+
+    let start = env.run(&["daemon", "start"]);
+    assert!(
+        start.status.success(),
+        "daemon start failed: stdout={} stderr={}",
+        String::from_utf8_lossy(&start.stdout),
+        String::from_utf8_lossy(&start.stderr)
+    );
+    assert!(
+        String::from_utf8_lossy(&start.stdout).contains("daemon started"),
+        "start output: {}",
+        String::from_utf8_lossy(&start.stdout)
+    );
+    let _guard = DaemonGuard {
+        home: Home::at(&env.home),
+    };
+
+    let running = env.run(&["daemon", "status", "--json"]);
+    assert!(running.status.success());
+    let running_json: serde_json::Value = serde_json::from_slice(&running.stdout).unwrap();
+    assert_eq!(running_json["running"], true);
+    assert!(running_json["pid"].as_u64().is_some_and(|pid| pid > 0));
+    let status_text = env.run(&["daemon", "status"]);
+    assert!(
+        String::from_utf8_lossy(&status_text.stdout).contains("daemon running (pid"),
+        "status text: {}",
+        String::from_utf8_lossy(&status_text.stdout)
+    );
+
+    let stop = env.run(&["daemon", "stop"]);
+    assert!(
+        stop.status.success(),
+        "daemon stop failed: stdout={} stderr={}",
+        String::from_utf8_lossy(&stop.stdout),
+        String::from_utf8_lossy(&stop.stderr)
+    );
+    assert!(
+        String::from_utf8_lossy(&stop.stdout).contains("daemon stopped"),
+        "stop output: {}",
+        String::from_utf8_lossy(&stop.stdout)
+    );
+
+    let after = env.run(&["daemon", "status", "--json"]);
+    let after_json: serde_json::Value = serde_json::from_slice(&after.stdout).unwrap();
+    assert_eq!(after_json["running"], false);
+
+    let again = env.run(&["daemon", "stop"]);
+    assert!(again.status.success());
+    assert!(
+        String::from_utf8_lossy(&again.stdout).contains("no daemon running"),
+        "second stop output: {}",
+        String::from_utf8_lossy(&again.stdout)
+    );
+}
+
+#[test]
+fn concurrent_daemon_start_and_stop_are_serialized() {
+    let temp = tempfile::tempdir().unwrap();
+    let home = Home::at(temp.path().join("home"));
+    home.ensure().unwrap();
+    let daemon_bin = env!("CARGO_BIN_EXE_dot-code");
+    // SAFETY: the value matches the one used by the other auto-spawn tests.
+    unsafe {
+        std::env::set_var("DOT_CODE_DAEMON_BIN", daemon_bin);
+    }
+    let _guard = DaemonGuard { home: home.clone() };
+
+    let barrier = Arc::new(Barrier::new(4));
+    let starters: Vec<_> = (0..4)
+        .map(|_| {
+            let home = home.clone();
+            let barrier = barrier.clone();
+            std::thread::spawn(move || {
+                barrier.wait();
+                client::start_daemon(&home, &[])
+            })
+        })
+        .collect();
+    for starter in starters {
+        starter.join().unwrap().expect("concurrent start succeeds");
+    }
+    assert!(
+        daemon::status(&home).running,
+        "exactly one daemon is listening"
+    );
+
+    let barrier = Arc::new(Barrier::new(4));
+    let stoppers: Vec<_> = (0..4)
+        .map(|_| {
+            let home = home.clone();
+            let barrier = barrier.clone();
+            std::thread::spawn(move || {
+                barrier.wait();
+                client::stop_daemon(&home, Duration::from_secs(10))
+            })
+        })
+        .collect();
+    let mut stopped = 0;
+    for stopper in stoppers {
+        if stopper.join().unwrap().expect("concurrent stop succeeds") {
+            stopped += 1;
+        }
+    }
+    assert_eq!(
+        stopped, 1,
+        "only the first stop should find a daemon running"
+    );
+    assert!(!daemon::status(&home).running, "daemon stopped");
+    assert!(
+        !client::stop_daemon(&home, Duration::from_secs(1)).expect("stop when stopped"),
+        "no daemon left to stop"
+    );
+}
+
+#[test]
+fn client_falls_back_to_legacy_host_request_when_daemon_lacks_initialize() {
+    use std::io::{BufRead, BufReader, Write};
+    use std::os::unix::net::UnixListener;
+
+    let temp = tempfile::tempdir().unwrap();
+    let home = Home::at(temp.path().join("home"));
+    home.ensure().unwrap();
+    let dir = daemon::ensure_run_dir(&home).unwrap();
+    let socket = daemon::socket_path(&home);
+    let listener = UnixListener::bind(&socket).unwrap();
+    let server = std::thread::spawn(move || {
+        let (stream, _) = listener.accept().unwrap();
+        let mut writer = stream.try_clone().unwrap();
+        let mut reader = BufReader::new(stream);
+        loop {
+            let mut line = String::new();
+            if reader.read_line(&mut line).unwrap_or(0) == 0 {
+                break;
+            }
+            let request: serde_json::Value = serde_json::from_str(line.trim()).unwrap();
+            let id = request["id"].clone();
+            let method = request["method"].as_str().unwrap_or_default();
+            let (response, stop) = match method {
+                "initialize" => (
+                    serde_json::json!({
+                        "jsonrpc": "2.0",
+                        "id": id,
+                        "error": {
+                            "code": -32601,
+                            "message": "unknown method initialize"
+                        }
+                    }),
+                    false,
+                ),
+                "host.request" => {
+                    let request_method = request["params"]["method"].as_str().unwrap_or_default();
+                    match request_method {
+                        "list_sessions" => (
+                            serde_json::json!({
+                                "jsonrpc": "2.0",
+                                "id": id,
+                                "result": { "kind": "sessions", "sessions": [] }
+                            }),
+                            false,
+                        ),
+                        "shutdown" => (
+                            serde_json::json!({
+                                "jsonrpc": "2.0",
+                                "id": id,
+                                "result": { "kind": "done" }
+                            }),
+                            true,
+                        ),
+                        other => panic!("unexpected host.request: {other}"),
+                    }
+                }
+                other => panic!("unexpected method from new client: {other}"),
+            };
+            writeln!(writer, "{response}").unwrap();
+            writer.flush().unwrap();
+            if stop {
+                break;
+            }
+        }
+    });
+
+    let mut client = Client::connect(&home).expect("legacy daemon connects without handshake");
+    let listed = client
+        .request(HostRequest::ListSessions)
+        .expect("legacy request works");
+    assert!(matches!(listed, HostResponse::Sessions { sessions } if sessions.is_empty()));
+
+    // Shutdown is also a legacy host.request; the fake server exits after it.
+    client.shutdown().expect("legacy shutdown works");
+    drop(client);
+    server.join().unwrap();
+    let _ = dir;
 }

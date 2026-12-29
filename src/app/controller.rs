@@ -14,6 +14,7 @@ use crate::app::session::{self, PendingApplyError, PendingSessionSettings};
 use crate::app::transport::HostTransport;
 use crate::core::code_mode::jobs::{JobControl, JobView};
 use crate::core::images::PreparedImage;
+use crate::core::metrics::TurnMetrics;
 use crate::core::steer::SteerMessage;
 use crate::host::{Config, Home, SessionMeta};
 use crate::peering::Message;
@@ -77,6 +78,9 @@ pub struct SessionController {
     jobs_running: Vec<JobView>,
     peer_inbox: PeerInbox,
     peer_alerts: Vec<String>,
+    /// Whether the peer display baseline has been seeded (remote mode seeds
+    /// from the server's `readIds` on the first peers refresh).
+    peer_seeded: bool,
     /// When set, session mutations and turn lifecycle go through a host
     /// transport (daemon) instead of a locally held `Handle`.
     transport: Option<Arc<dyn HostTransport>>,
@@ -195,9 +199,9 @@ impl SessionController {
         }
     }
 
-    /// Install a daemon-hosted session snapshot. Mutations and turns go
-    /// through `transport`; read-only views (jobs/peers/context/history) still
-    /// use the local session directory because the daemon shares the same home.
+    /// Install a daemon-hosted session snapshot. Mutations, turns and all
+    /// read-only views (history/context/jobs/peers/stats) go through
+    /// `transport`; the frontend never reads session files directly.
     pub fn install_remote(
         &mut self,
         snapshot: &SessionSnapshot,
@@ -232,11 +236,13 @@ impl SessionController {
         self.peer_alerts = snapshot.peer_alerts.clone();
         if changed {
             self.job_monitor.reset();
+            self.peer_inbox = PeerInbox::default();
+            self.peer_seeded = false;
         }
         self.session_id = Some(id.clone());
-        if seed_peers {
-            self.peer_inbox = PeerInbox::seed_dir(home, &dir, Path::new(&snapshot.cwd), &id);
-        }
+        // Peer display state is seeded from the server's peers snapshot on the
+        // first refresh (see `refresh_peers_remote`), not by reading disk.
+        let _ = (home, seed_peers);
         self.transport = Some(transport);
         self.remote_started = if snapshot.running {
             Some(Instant::now())
@@ -334,6 +340,7 @@ impl SessionController {
         self.session_id = Some(session_id);
         if seed_peers {
             self.peer_inbox = PeerInbox::seed_session(home, &handle.session);
+            self.peer_seeded = true;
         }
         self.handle = Some(handle);
         errors
@@ -350,6 +357,7 @@ impl SessionController {
         self.cached_tools.clear();
         self.transport = None;
         self.remote_started = None;
+        self.peer_seeded = false;
         self.handle.take()
     }
 
@@ -796,10 +804,27 @@ impl SessionController {
                 newly_finished: Vec::new(),
             };
         };
+        let poll = self.job_monitor.refresh(dir, now_ms);
+        self.apply_job_poll(poll)
+    }
+
+    /// Apply a jobs list fetched from the server (`jobs/read`) without reading
+    /// the session directory.
+    pub fn refresh_jobs_panel_remote(
+        &mut self,
+        jobs: Vec<WireJob>,
+        now_ms: u64,
+    ) -> JobPanelRefresh {
+        let jobs: Vec<JobView> = jobs.iter().map(wire_job_to_view).collect();
+        let poll = self.job_monitor.refresh_jobs(jobs, now_ms);
+        self.apply_job_poll(poll)
+    }
+
+    fn apply_job_poll(&mut self, poll: JobPoll) -> JobPanelRefresh {
         let JobPoll {
             running,
             newly_finished,
-        } = self.job_monitor.refresh(dir, now_ms);
+        } = poll;
         let changed = self.jobs_running.len() != running.len()
             || self.jobs_running.iter().zip(&running).any(|(old, new)| {
                 old.id != new.id
@@ -812,6 +837,93 @@ impl SessionController {
         JobPanelRefresh {
             changed,
             newly_finished,
+        }
+    }
+
+    /// Read the current transcript context through the server transport.
+    pub fn remote_context_items(
+        &self,
+        session_id: &str,
+    ) -> Result<crate::app::protocol::ContextSnapshot, String> {
+        match self.remote_request(HostRequest::Context {
+            session_id: session_id.to_string(),
+        })? {
+            HostResponse::Context { context } => Ok(context),
+            other => Err(format!("unexpected context response: {other:?}")),
+        }
+    }
+
+    /// List managed jobs through the server transport.
+    pub fn remote_jobs(&self, session_id: &str) -> Result<Vec<WireJob>, String> {
+        match self.remote_request(HostRequest::Jobs {
+            session_id: session_id.to_string(),
+        })? {
+            HostResponse::Jobs { jobs } => Ok(jobs),
+            other => Err(format!("unexpected jobs response: {other:?}")),
+        }
+    }
+
+    /// List managed jobs as view models through the server transport.
+    pub fn remote_job_views(&self, session_id: &str) -> Result<Vec<JobView>, String> {
+        Ok(self
+            .remote_jobs(session_id)?
+            .iter()
+            .map(wire_job_to_view)
+            .collect())
+    }
+
+    /// Tail one managed job's output through the server transport.
+    pub fn remote_job_tail(
+        &self,
+        session_id: &str,
+        job_id: u64,
+        lines: usize,
+    ) -> Result<(String, bool), String> {
+        match self.remote_request(HostRequest::JobTail {
+            session_id: session_id.to_string(),
+            job_id,
+            lines: Some(lines),
+        })? {
+            HostResponse::JobOutput { text, truncated } => Ok((text, truncated)),
+            other => Err(format!("unexpected job tail response: {other:?}")),
+        }
+    }
+
+    /// Read peers through the server transport.
+    pub fn remote_peers(&self, session_id: &str) -> Result<HostResponse, String> {
+        self.remote_request(HostRequest::Peers {
+            session_id: session_id.to_string(),
+        })
+    }
+
+    /// Read per-session stats scopes (plus the aggregate) through the server
+    /// transport.
+    pub fn remote_stats_scopes(
+        &self,
+        session_id: &str,
+    ) -> Result<
+        (
+            crate::core::metrics::StatsSummary,
+            Vec<crate::app::stats::SessionStatsScope>,
+        ),
+        String,
+    > {
+        match self.remote_request(HostRequest::StatsScopes {
+            session_id: session_id.to_string(),
+        })? {
+            HostResponse::StatsScopes { summary, scopes } => Ok((summary, scopes)),
+            other => Err(format!("unexpected stats scopes response: {other:?}")),
+        }
+    }
+
+    /// Read session metric records through the server transport.
+    pub fn remote_stats_records(&self, session_id: &str) -> Result<Vec<TurnMetrics>, String> {
+        match self.remote_request(HostRequest::Stats {
+            session: Some(session_id.to_string()),
+            cwd: None,
+        })? {
+            HostResponse::Stats { records, .. } => Ok(records),
+            other => Err(format!("unexpected stats response: {other:?}")),
         }
     }
 
@@ -870,9 +982,40 @@ impl SessionController {
         self.peer_inbox.refresh(home, workspace, session_id)
     }
 
+    /// Apply a peers snapshot fetched through the server transport. The first
+    /// call seeds the display baseline from `read_ids` so read history is not
+    /// replayed as new.
+    pub fn refresh_peers_remote(
+        &mut self,
+        members: Vec<crate::peering::MemberInfo>,
+        messages: Vec<Message>,
+        alerts: Vec<String>,
+        read_ids: Vec<String>,
+    ) -> (Vec<Message>, bool) {
+        if !self.peer_seeded {
+            self.peer_inbox.seed_from_read_ids(&read_ids);
+            self.peer_seeded = true;
+        } else {
+            self.peer_inbox.set_read_ids(&read_ids);
+        }
+        for alert in alerts {
+            if !self.peer_alerts.contains(&alert) {
+                self.push_peer_alert(alert);
+            }
+        }
+        self.peer_inbox.apply_remote(members, messages)
+    }
+
     pub fn next_peer_wake(&mut self, max_turns: u32, session_dir: &Path) -> Option<Message> {
         self.peer_inbox
             .next_wake(self.is_running(), max_turns, session_dir)
+    }
+
+    /// Remote variant that uses the cached server-reported read state instead
+    /// of reading `seen.json`.
+    pub fn next_peer_wake_remote(&mut self, max_turns: u32) -> Option<Message> {
+        self.peer_inbox
+            .next_wake_cached(self.is_running(), max_turns)
     }
 
     pub fn reset_wake_budget(&mut self) {
