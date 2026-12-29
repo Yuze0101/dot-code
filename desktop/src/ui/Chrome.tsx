@@ -1,7 +1,13 @@
 import { colorScheme, platform, setColorScheme, View } from "nsh";
 import { currentWindow } from "nsh/desktop";
 import { ToneButton, ToneDesktopTitlebar } from "nsh-tone";
-import { panelOpen, togglePanel } from "../store/ui";
+import {
+  panelOpen,
+  setSidebarHovered,
+  sidebarPinned,
+  togglePanel,
+  toggleSidebarPinned,
+} from "../store/ui";
 
 /** Minimal window chrome wired to real window controls. */
 export function Chrome() {
@@ -21,6 +27,23 @@ export function Chrome() {
       onMaximize={toggleMaximize}
       onClose={() => win.close()}
       style={{ borderBottomWidth: 0, boxShadow: [] }}
+      left={
+        <View
+          onMouseEnter={() => setSidebarHovered(true)}
+          onMouseLeave={() => setSidebarHovered(false)}
+        >
+          <ToneButton
+            testID="sidebar-toggle"
+            icon="panel-left"
+            variant={sidebarPinned() ? "secondary" : "ghost"}
+            size="icon-sm"
+            accessibilityLabel={
+              sidebarPinned() ? "Collapse sidebar" : "Pin sidebar open"
+            }
+            onPress={toggleSidebarPinned}
+          />
+        </View>
+      }
       right={
         <View style={{ flexDirection: "row", alignItems: "center", gap: 2 }}>
           <ToneButton

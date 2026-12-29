@@ -22,14 +22,38 @@ const PANEL_MOTION = {
   delete: { type: "easeInEaseOut" as const, duration: 240 },
 };
 
+let sidebarHoverTimer: ReturnType<typeof setTimeout> | undefined;
+
+function clearSidebarHoverTimer(): void {
+  if (sidebarHoverTimer !== undefined) {
+    clearTimeout(sidebarHoverTimer);
+    sidebarHoverTimer = undefined;
+  }
+}
+
+/** Hover peek for the collapsed sidebar. Leaving schedules a short grace
+ * delay so the pointer can travel from the titlebar toggle into the floating
+ * sidebar panel before it closes. */
 export function setSidebarHovered(hovered: boolean): void {
-  if (sidebarPinned()) return;
-  if (sidebarHovered() === hovered) return;
-  sidebarHovered.set(hovered);
+  if (sidebarPinned()) {
+    clearSidebarHoverTimer();
+    return;
+  }
+  if (hovered) {
+    clearSidebarHoverTimer();
+    if (!sidebarHovered()) sidebarHovered.set(true);
+    return;
+  }
+  if (sidebarHoverTimer !== undefined) return;
+  sidebarHoverTimer = setTimeout(() => {
+    sidebarHoverTimer = undefined;
+    if (!sidebarPinned()) sidebarHovered.set(false);
+  }, 220);
 }
 
 export function toggleSidebarPinned(): void {
   LayoutAnimation.configureNext(PANEL_MOTION);
+  clearSidebarHoverTimer();
   sidebarHovered.set(false);
   sidebarPinned.set(!sidebarPinned());
 }

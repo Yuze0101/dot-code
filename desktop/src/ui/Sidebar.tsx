@@ -39,7 +39,6 @@ import {
   sidebarPinned,
   togglePalette,
   togglePinned,
-  toggleSidebarPinned,
 } from "../store/ui";
 import { borderSubtle, ink, inkFaint, raisedSurface } from "./theme";
 import { CARD_RADIUS, SIDEBAR_WIDTH } from "./layout";
@@ -368,16 +367,6 @@ export function Sidebar() {
           selectTextOnFocus
         />
       </ToneDialog>
-      <View style={{ position: "absolute", left: 8, top: 10, zIndex: 2 }}>
-        <ToneButton
-          testID="sidebar-toggle"
-          icon="panel-left"
-          variant={sidebarPinned() ? "secondary" : "ghost"}
-          size="icon-sm"
-          accessibilityLabel={sidebarPinned() ? "Collapse sidebar" : "Pin sidebar open"}
-          onPress={toggleSidebarPinned}
-        />
-      </View>
     </View>
   );
 }
