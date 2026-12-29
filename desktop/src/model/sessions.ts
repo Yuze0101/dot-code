@@ -33,7 +33,9 @@ export function sessionIsRunning(
 function compareStable(a: SessionMeta, b: SessionMeta): number {
   const byTime = sessionOrderMs(b) - sessionOrderMs(a);
   if (byTime !== 0) return byTime;
-  return a.id < b.id ? 1 : a.id > b.id ? -1 : 0;
+  const byCreated = (b.created_at_ms ?? 0) - (a.created_at_ms ?? 0);
+  if (byCreated !== 0) return byCreated;
+  return a.id < b.id ? -1 : a.id > b.id ? 1 : 0;
 }
 
 /**

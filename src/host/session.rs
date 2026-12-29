@@ -226,8 +226,10 @@ impl Session {
     }
 
     pub fn save_meta(&self) -> Result<()> {
-        let mut meta = self.meta.clone();
-        meta.updated_at_ms = now_ms();
+        // `updated_at_ms` is the last user-activity timestamp, bumped when a
+        // turn starts. Metadata-only writes (rename/model/effort/archive/turn
+        // bookkeeping) must not reshuffle the session list.
+        let meta = self.meta.clone();
         let mut bytes = serde_json::to_vec_pretty(&meta)?;
         bytes.push(b'\n');
         write_atomic(&meta_path(&self.dir), &bytes).map_err(anyhow::Error::msg)
@@ -324,7 +326,12 @@ impl Session {
                 sessions.push(meta);
             }
         }
-        sessions.sort_by(|a, b| b.updated_at_ms.cmp(&a.updated_at_ms));
+        sessions.sort_by(|a, b| {
+            b.updated_at_ms
+                .cmp(&a.updated_at_ms)
+                .then_with(|| b.created_at_ms.cmp(&a.created_at_ms))
+                .then_with(|| a.id.cmp(&b.id))
+        });
         Ok(sessions)
     }
 
@@ -377,6 +384,13 @@ impl Session {
         emit: &mut dyn FnMut(AgentEvent),
     ) -> std::result::Result<TurnOutcome, String> {
         let _ = home;
+        self.meta.updated_at_ms = now_ms();
+        if let Err(error) = self.save_meta() {
+            self.journal(serde_json::json!({
+                "event": "meta_save_failed",
+                "error": error.to_string(),
+            }));
+        }
         if self.meta.turns == 0 && self.meta.title_auto {
             let title = if cancel.is_cancelled() {
                 provider::fallback_session_title(user_text)

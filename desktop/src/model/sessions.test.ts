@@ -73,6 +73,20 @@ test("session order follows last update time, not creation time", () => {
   ).toBe(7);
 });
 
+test("equal update times fall back to creation time then id deterministically", () => {
+  const same = [
+    { ...meta("b", 50), created_at_ms: 10 },
+    { ...meta("a", 50), created_at_ms: 10 },
+    { ...meta("c", 50), created_at_ms: 20 },
+  ];
+  expect(sortSessions(same, null, false).map((item) => item.id)).toEqual(["c", "a", "b"]);
+  expect(sortSessions(same.slice().reverse(), null, false).map((item) => item.id)).toEqual([
+    "c",
+    "a",
+    "b",
+  ]);
+});
+
 test("search matches title and workspace, and archived rows are opt-in", () => {
   const list = [
     meta("a", 10),
