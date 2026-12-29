@@ -518,14 +518,21 @@ mod daemon {
             this: Instance<Daemon>,
             session_id: String,
             text: String,
+            images_json: Option<String>,
         ) -> Result<String, String> {
             let inner = inner_of(&this)?;
             blocking(move || {
+                let images: Value = match images_json {
+                    Some(json) => serde_json::from_str(&json)
+                        .map_err(|error| format!("invalid images json: {error}"))?,
+                    None => Value::Array(Vec::new()),
+                };
                 inner
                     .request(json!({
                         "method": "submit_turn",
                         "session_id": session_id,
                         "text": text,
+                        "images": images,
                     }))
                     .map(|value| value.to_string())
             })
@@ -538,14 +545,21 @@ mod daemon {
             this: Instance<Daemon>,
             session_id: String,
             text: String,
+            images_json: Option<String>,
         ) -> Result<String, String> {
             let inner = inner_of(&this)?;
             blocking(move || {
+                let images: Value = match images_json {
+                    Some(json) => serde_json::from_str(&json)
+                        .map_err(|error| format!("invalid images json: {error}"))?,
+                    None => Value::Array(Vec::new()),
+                };
                 inner
                     .request(json!({
                         "method": "queue_message",
                         "session_id": session_id,
                         "text": text,
+                        "images": images,
                     }))
                     .map(|value| value.to_string())
             })

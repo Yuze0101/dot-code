@@ -7,7 +7,19 @@ import {
   useToneMetrics,
   type ToneMenuItem,
   type ToneModelOption,
+  type TonePromptAttachment,
 } from "nsh-tone";
+import {
+  attachmentFromFile,
+  attachmentFromImagePath,
+  attachmentFromUri,
+  formatBytes,
+  isAudioFile,
+  isImageFile,
+  MAX_IMAGES,
+  SLASH_COMMANDS,
+} from "../model/composer";
+import type { ComposerAttachment } from "../model/composer";
 import { effortLevels, modelLabel } from "../model/models";
 import { models, stats } from "../store/catalog";
 import {
@@ -24,7 +36,7 @@ import {
   stop,
   submit,
 } from "../store/session";
-import { input } from "../store/ui";
+import { composerAttachments, input } from "../store/ui";
 import { THREAD_COLUMN_WIDTH } from "./layout";
 
 function EffortControl() {
@@ -68,6 +80,18 @@ function EffortControl() {
   );
 }
 
+/** Attach a local file path copied from a file manager, loading images inline. */
+async function attachPath(path: string): Promise<ComposerAttachment | null> {
+  if (isImageFile(path)) {
+    try {
+      return await attachmentFromImagePath(path);
+    } catch {
+      return attachmentFromUri(path);
+    }
+  }
+  return attachmentFromUri(path);
+}
+
 /** Composer docked under the conversation column. */
 export function Composer() {
   const metrics = useToneMetrics();
@@ -97,6 +121,53 @@ export function Composer() {
       showCounts: false,
     };
   };
+
+  const attachments = computed<TonePromptAttachment[]>(() =>
+    composerAttachments().map((item) => ({
+      id: item.id,
+      name: item.name,
+      kind: isAudioFile(item.name) ? "audio" : item.kind,
+      previewUrl: item.previewUrl,
+      size: item.size !== undefined ? formatBytes(item.size) : undefined,
+    })),
+  );
+
+  const addFiles = async (files: File[]) => {
+    const added: ComposerAttachment[] = [];
+    let error = "";
+    for (const file of files) {
+      try {
+        added.push(await attachmentFromFile(file));
+      } catch (err) {
+        error = err instanceof Error ? err.message : String(err);
+      }
+    }
+    if (added.length) {
+      const imageCount = composerAttachments().filter((item) => item.kind === "image").length;
+      const room = Math.max(0, MAX_IMAGES - imageCount);
+      const extraImages = added.filter((item) => item.kind === "image").length - room;
+      const kept = added.filter((item, index) => {
+        if (item.kind !== "image") return true;
+        const seen = added.slice(0, index).filter((a) => a.kind === "image").length;
+        return seen < room;
+      });
+      composerAttachments.set([...composerAttachments(), ...kept]);
+      if (extraImages > 0) error = `At most ${MAX_IMAGES} images per message`;
+    }
+    if (error) void import("../store/session").then((m) => m.addSessionError(error));
+  };
+
+  const addUris = async (uris: string[]) => {
+    const added: ComposerAttachment[] = [];
+    for (const uri of uris) {
+      const att = await attachPath(uri);
+      if (att) added.push(att);
+    }
+    if (added.length) composerAttachments.set([...composerAttachments(), ...added]);
+  };
+
+  const handleFilesAdded = (files: File[]) => void addFiles(files);
+
   return (
     <View
       style={{
@@ -121,7 +192,19 @@ export function Composer() {
           onSubmit={() => void submit()}
           onStop={() => void stop()}
           streaming={sessionBusy()}
-          placeholder="Ask dot-code to build, fix, or explain…"
+          placeholder="Ask dot-code, type / for commands, or paste files & images…"
+          attachments={attachments()}
+          onFilesAdded={handleFilesAdded}
+          onFileUrisAdded={(uris) => void addUris(uris)}
+          onRemoveAttachment={(id) =>
+            composerAttachments.set(composerAttachments().filter((item) => item.id !== id))
+          }
+          slashCommands={SLASH_COMMANDS.map((cmd) => ({
+            id: cmd.id,
+            command: cmd.command,
+            label: cmd.label,
+            description: cmd.description,
+          }))}
           models={options()}
           model={sessionModel() ?? ""}
           onModelChange={(value) => void setActiveModel(value || null)}

@@ -1,11 +1,16 @@
+import type { ComposerAttachment } from "../model/composer";
+
 import { LayoutAnimation, signal, Storage } from "nsh";
 
 /** Local UI-only state, never persisted or sent to the daemon. */
 export const input = signal("");
+export const composerAttachments = signal<ComposerAttachment[]>([]);
 export const panelOpen = signal(true);
 export const panelWidth = signal(340);
 export const activeEditFile = signal<string | null>(null);
-export const rightTab = signal<"changes" | "context">("changes");
+export const rightTab = signal<"files" | "changes" | "context" | "jobs">("files");
+export const activeJobId = signal<number | null>(null);
+export const activeContextIndex = signal<number | null>(null);
 export const paletteOpen = signal(false);
 export const showArchived = signal(false);
 export const sidebarPinned = signal(true);
@@ -141,6 +146,53 @@ export function setPanelOpen(open: boolean): void {
   if (panelOpen() === open) return;
   LayoutAnimation.configureNext(PANEL_MOTION);
   panelOpen.set(open);
+  saveInspectorUi();
+}
+
+/** Persist inspector geometry and tab choice so they survive a restart. */
+const INSPECTOR_KEY = "dot-code.desktop.inspector";
+const RIGHT_TABS = ["files", "changes", "context", "jobs"] as const;
+
+let inspectorLoaded = false;
+
+export async function loadInspectorUi(): Promise<void> {
+  if (inspectorLoaded) return;
+  inspectorLoaded = true;
+  try {
+    const raw = await Storage.getItem(INSPECTOR_KEY);
+    if (!raw) return;
+    const parsed: unknown = JSON.parse(raw);
+    if (!parsed || typeof parsed !== "object") return;
+    const data = parsed as Record<string, unknown>;
+    if (typeof data.open === "boolean") panelOpen.set(data.open);
+    if (typeof data.width === "number" && Number.isFinite(data.width)) {
+      panelWidth.set(Math.max(260, Math.min(560, Math.round(data.width))));
+    }
+    if (typeof data.tab === "string" && (RIGHT_TABS as readonly string[]).includes(data.tab)) {
+      rightTab.set(data.tab as typeof RIGHT_TABS[number]);
+    }
+  } catch {
+    // Broken or absent storage: keep the defaults.
+  }
+}
+
+function saveInspectorUi(): void {
+  void Storage.setItem(
+    INSPECTOR_KEY,
+    JSON.stringify({ open: panelOpen(), width: panelWidth(), tab: rightTab() }),
+  ).catch(() => {});
+}
+
+export function setPanelWidth(width: number): void {
+  if (panelWidth() === width) return;
+  panelWidth.set(width);
+  saveInspectorUi();
+}
+
+export function setRightTab(tab: typeof RIGHT_TABS[number]): void {
+  if (rightTab() === tab) return;
+  rightTab.set(tab);
+  saveInspectorUi();
 }
 
 export function togglePanel(): void {
@@ -158,6 +210,9 @@ export function togglePalette(): void {
 /** Reset per-session UI selection when switching threads. */
 export function resetSessionUi(): void {
   activeEditFile.set(null);
+  activeJobId.set(null);
+  activeContextIndex.set(null);
+  composerAttachments.set([]);
 }
 
 const PINNED_KEY = "dot-code.pinned-sessions";

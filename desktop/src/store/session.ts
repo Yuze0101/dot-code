@@ -18,8 +18,19 @@ import {
 } from "../model/reducer";
 import { messageOf } from "../model/protocol";
 import * as daemon from "./daemon";
-import { clearStats, loadModels, loadStats, models } from "./catalog";
-import { input, resetSessionUi } from "./ui";
+import {
+  clearContext,
+  clearJobs,
+  clearStats,
+  loadContext,
+  loadJobTail,
+  loadJobs,
+  loadModels,
+  loadStats,
+  models,
+} from "./catalog";
+import { composerAttachments, input, resetSessionUi } from "./ui";
+import { composeTextWithAttachments, wireImages } from "../model/composer";
 import { draftPicks, loadDraftPicks, rememberDraftPick } from "./settings";
 import { effortForModel, resolveDraftPicks } from "../model/models";
 import { sameSessionList } from "../model/sessions";
@@ -36,6 +47,11 @@ export const draftActive = signal(false);
 export const session = signal<SessionState>(initialState());
 export const sessionLoading = signal(false);
 export const sessionError = signal("");
+
+/** Surface a client-side input/attachment error in the existing error line. */
+export function addSessionError(message: string): void {
+  sessionError.set(message);
+}
 
 // Fine-grained selectors keep streaming deltas from re-rendering the sidebar,
 // chrome or workbench.
@@ -344,6 +360,8 @@ export async function openSession(sessionId: string): Promise<boolean> {
   session.set({ ...initialState(), sessionId });
   resetSessionUi();
   clearStats();
+  clearContext();
+  clearJobs();
   try {
     const attach = await daemon.attachSession(sessionId);
     if (gen !== generation) return false;
@@ -413,6 +431,8 @@ export async function newSession(): Promise<boolean> {
   });
   resetSessionUi();
   clearStats();
+  clearContext();
+  clearJobs();
   try {
     // Stop streaming events for the previous session while the user is on an
     // unsaved draft; otherwise the unread event socket can back up and be
@@ -427,8 +447,10 @@ export async function newSession(): Promise<boolean> {
 }
 
 export async function submit(): Promise<void> {
-  const text = input().trim();
-  if (!text) return;
+  const attachments = composerAttachments();
+  const text = composeTextWithAttachments(input().trim(), attachments);
+  if (!text && !attachments.length) return;
+  const images = wireImages(attachments);
   await bootstrap();
   let sessionId = activeSessionId();
   let createdId: string | null = null;
@@ -479,16 +501,18 @@ export async function submit(): Promise<void> {
   const before = session();
   const optimistic = addOptimisticUser(before, text);
   input.set("");
+  composerAttachments.set([]);
   session.set(optimistic.state);
   try {
     if (before.running || before.streaming) {
-      await daemon.queueMessage(sessionId, text);
+      await daemon.queueMessage(sessionId, text, images);
     } else {
-      await daemon.submitTurn(sessionId, text);
+      await daemon.submitTurn(sessionId, text, images);
     }
   } catch (error) {
     session.update((current) => removeRow(current, optimistic.id));
     if (!input()) input.set(text);
+    if (!composerAttachments().length) composerAttachments.set(attachments);
     if (isTransportError(error)) reportTransportFailure(error);
     else sessionError.set(messageOf(error));
     if (createdId) {
@@ -509,6 +533,8 @@ export async function submit(): Promise<void> {
       });
       resetSessionUi();
       clearStats();
+  clearContext();
+  clearJobs();
       void refreshSessions();
       scheduleDraftProbe();
     }
@@ -565,6 +591,8 @@ export async function removeSession(sessionId: string): Promise<void> {
       session.set(initialState());
       resetSessionUi();
       clearStats();
+  clearContext();
+  clearJobs();
     }
     await refreshSessions();
     if (wasActive) {
@@ -668,7 +696,29 @@ export async function cancelJob(jobId: number): Promise<void> {
 }
 
 export function refreshStats(): void {
-  void loadStats(activeSessionId());
+  const id = activeSessionId();
+  void loadStats(id);
+  void loadContext(id);
+  void loadJobs(id);
+}
+
+export async function dropContextIndex(index: number): Promise<void> {
+  const sessionId = activeSessionId();
+  if (!sessionId) return;
+  try {
+    const snapshot = await daemon.dropContextItem(sessionId, index);
+    adoptMetadata(snapshot);
+    session.update((current) => addNotice(current, "Context item removed"));
+    refreshStats();
+  } catch (error) {
+    sessionError.set(messageOf(error));
+  }
+}
+
+export async function inspectJobOutput(jobId: number): Promise<void> {
+  const sessionId = activeSessionId();
+  if (!sessionId) return;
+  await loadJobTail(sessionId, jobId);
 }
 
 let draftProbeTimer: ReturnType<typeof setTimeout> | undefined;

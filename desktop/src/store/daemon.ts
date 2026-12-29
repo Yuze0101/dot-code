@@ -1,15 +1,20 @@
 import { Daemon } from "dot-code-native";
 import type {
   AttachResponse,
+  ContextSnapshot,
   EventEnvelope,
+  JobOutput,
   ModelInfo,
   SessionMeta,
   SessionSnapshot,
+  WireJob,
   StatsSummary,
 } from "../model/types";
 import {
   parseAttach,
+  parseContextSnapshot,
   parseEvents,
+  parseJobOutput,
   parseModels,
   parseSessions,
   parseSnapshot,
@@ -50,12 +55,35 @@ export async function detachSession(): Promise<void> {
   await nativeDaemon.detach();
 }
 
-export async function submitTurn(sessionId: string, text: string): Promise<void> {
-  await nativeDaemon.submit(sessionId, text);
+export interface WireImage {
+  data_base64: string;
+  name?: string;
 }
 
-export async function queueMessage(sessionId: string, text: string): Promise<void> {
-  await nativeDaemon.queueMessage(sessionId, text);
+export async function submitTurn(
+  sessionId: string,
+  text: string,
+  images: WireImage[] = [],
+): Promise<void> {
+  await request({
+    method: "submit_turn",
+    session_id: sessionId,
+    text,
+    images,
+  });
+}
+
+export async function queueMessage(
+  sessionId: string,
+  text: string,
+  images: WireImage[] = [],
+): Promise<void> {
+  await request({
+    method: "queue_message",
+    session_id: sessionId,
+    text,
+    images,
+  });
 }
 
 export async function cancelTurn(sessionId: string): Promise<void> {
@@ -133,6 +161,42 @@ export async function removeSession(sessionId: string): Promise<void> {
 
 export async function cancelJob(sessionId: string, jobId: number): Promise<void> {
   await request({ method: "cancel_job", session_id: sessionId, job_id: jobId });
+}
+
+export async function fetchJobs(sessionId: string): Promise<WireJob[]> {
+  const response = await request({ method: "jobs", session_id: sessionId });
+  return Array.isArray(response.jobs) ? (response.jobs as WireJob[]) : [];
+}
+
+export async function fetchJobTail(
+  sessionId: string,
+  jobId: number,
+  lines = 120,
+): Promise<JobOutput> {
+  const response = await request({
+    method: "job_tail",
+    session_id: sessionId,
+    job_id: jobId,
+    lines,
+  });
+  return parseJobOutput(response);
+}
+
+export async function fetchContext(sessionId: string): Promise<ContextSnapshot> {
+  const response = await request({ method: "context", session_id: sessionId });
+  return parseContextSnapshot(response);
+}
+
+export async function dropContextItem(
+  sessionId: string,
+  index: number,
+): Promise<SessionSnapshot> {
+  const response = await request({
+    method: "drop_context_item",
+    session_id: sessionId,
+    index,
+  });
+  return parseSnapshot(JSON.stringify(response.snapshot ?? response));
 }
 
 export async function fetchStats(sessionId: string): Promise<import("../model/protocol").ParsedStats> {
