@@ -567,6 +567,7 @@ function EmptyView(props: { fill: boolean }) {
 
 export function Thread(props: { fill?: boolean }) {
   const fill = () => props.fill !== false;
+  const scrollY = signal(0);
   // Long sessions render only their newest blocks first; grouping happens over
   // all rows so a window never cuts a Worked turn in half.
   const expandedSession = signal<string | null>(null);
@@ -630,6 +631,7 @@ export function Thread(props: { fill?: boolean }) {
             messages={messages()}
             density={markdownDensity()}
             stickThreshold={64}
+            onScroll={(offsetY) => scrollY.set(offsetY)}
             style={{
               flex: 1,
               minHeight: 0,
@@ -638,11 +640,15 @@ export function Thread(props: { fill?: boolean }) {
               backgroundColor: "transparent",
             }}
           />
-          <ToneProgressiveBlur
-            testID="thread-top-fade"
-            edge="top"
-            height={44}
-          />
+          <If when={scrollY() > 4}>
+            {() => (
+              <ToneProgressiveBlur
+                testID="thread-top-fade"
+                edge="top"
+                height={44}
+              />
+            )}
+          </If>
         </>
       )}
     </View>
