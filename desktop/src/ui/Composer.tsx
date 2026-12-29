@@ -38,7 +38,6 @@ export function Composer() {
     return {
       usedTokens: sessionContextTokens(),
       maxTokens: window,
-      model: sessionModel() ?? undefined,
       cacheHitRate: stats()?.cache_hit_rate,
       estimatedCostUsd: sessionCostUsd() ?? undefined,
     };
