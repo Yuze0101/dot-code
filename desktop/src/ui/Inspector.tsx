@@ -1,10 +1,13 @@
-import { Text, View } from "nsh";
+import { computed, View } from "nsh";
 import {
   ToneBadge,
+  ToneCard,
+  ToneDescriptions,
   ToneDiffViewer,
   ToneEmptyState,
   ToneScrollArea,
   ToneTabs,
+  type ToneDescriptionItem,
   type ToneDiffFile,
   type ToneDiffHunk,
   type ToneDiffLine,
@@ -23,7 +26,6 @@ import {
 } from "../store/session";
 import { activeEditFile, inspectorTab } from "../store/ui";
 import type { EditFile, WireJob } from "../model/types";
-import { ink, muted, borderSubtle } from "../tokens";
 
 function parseDiffFile(edit: EditFile): ToneDiffFile {
   const hunks: ToneDiffHunk[] = [];
@@ -82,128 +84,121 @@ function parseDiffFile(edit: EditFile): ToneDiffFile {
   };
 }
 
-function InfoRow(props: { label: string; value: string }) {
-  return (
-    <View
-      style={{
-        flexDirection: "row",
-        alignItems: "flex-start",
-        gap: 12,
-        paddingVertical: 8,
-        borderBottomWidth: 1,
-        borderBottomColor: borderSubtle(),
-      }}
-    >
-      <Text style={{ width: 84, fontSize: 12, color: muted() }}>{props.label}</Text>
-      <Text style={{ flex: 1, fontSize: 13, color: ink() }}>{props.value}</Text>
-    </View>
-  );
+function jobTone(state: string) {
+  if (state === "running") return "accent" as const;
+  if (state === "failed") return "danger" as const;
+  if (state === "done") return "success" as const;
+  return "neutral" as const;
 }
 
 function ChangesPanel() {
-  const edits = () => sessionEdits();
-  const files = () => edits().map(parseDiffFile);
-  if (!edits().length) {
-    return (
-      <View style={{ paddingTop: 12 }}>
+  const files = computed(() => sessionEdits().map(parseDiffFile));
+  return (
+    <View style={{ flex: 1, minHeight: 0, paddingTop: 12 }}>
+      {sessionEdits().length === 0 ? (
         <ToneEmptyState
           compact
           icon="file-diff"
           title="No changes yet"
           description="File edits from tool calls will appear here as reviewable diffs."
         />
-      </View>
-    );
-  }
-  return (
-    <View style={{ flex: 1, minHeight: 0, paddingTop: 12 }}>
-      <ToneScrollArea padding={0} style={{ flex: 1 }}>
-        <ToneDiffViewer
-          files={files()}
-          activeFileId={activeEditFile() ?? files()[0]?.id}
-          onActiveFileChange={(id) => activeEditFile.set(id)}
-        />
-      </ToneScrollArea>
+      ) : (
+        <ToneScrollArea padding={0} style={{ flex: 1 }}>
+          <ToneDiffViewer
+            files={files()}
+            activeFileId={activeEditFile() ?? files()[0]?.id}
+            onActiveFileChange={(id) => activeEditFile.set(id)}
+          />
+        </ToneScrollArea>
+      )}
     </View>
   );
 }
 
 function JobsPanel() {
   const jobs = () => sessionJobs();
-  if (!jobs().length) {
-    return (
-      <View style={{ paddingTop: 12 }}>
+  return (
+    <View style={{ paddingTop: 12, gap: 8 }}>
+      {jobs().length === 0 ? (
         <ToneEmptyState
           compact
           icon="terminal"
           title="No background jobs"
           description="Long-running commands and their output show up here."
         />
-      </View>
-    );
-  }
-  return (
-    <View style={{ paddingTop: 12, gap: 8 }}>
-      <Each of={jobs()} key={(job: WireJob) => String(job.id)}>
-        {(job) => {
-          const current = job();
-          return (
-            <View
-              style={{
-                padding: 10,
-                gap: 6,
-                borderRadius: 10,
-                borderWidth: 1,
-                borderColor: borderSubtle(),
-              }}
-            >
-              <View style={{ flexDirection: "row", alignItems: "center", gap: 8 }}>
-                <ToneBadge
-                  label={current.state}
-                  tone={
-                    current.state === "running"
-                      ? "accent"
-                      : current.state === "failed"
-                        ? "danger"
-                        : current.state === "done"
-                          ? "success"
-                          : "neutral"
-                  }
-                  size="sm"
-                />
-                <View style={{ flex: 1 }} />
-                <Text style={{ fontSize: 12, color: muted() }}>
-                  {current.elapsed_s !== undefined ? current.elapsed_s + "s" : ""}
-                </Text>
-              </View>
-              <Text style={{ fontSize: 12, color: ink() }}>{current.command}</Text>
-            </View>
-          );
-        }}
-      </Each>
+      ) : (
+        <Each of={jobs()} key={(job: WireJob) => String(job.id)}>
+          {(job) => {
+            const current = job();
+            const meta: string[] = [];
+            if (current.pid) meta.push("pid " + current.pid);
+            if (current.elapsed_s !== undefined) meta.push(current.elapsed_s + "s");
+            if (current.exit_code !== null && current.exit_code !== undefined) {
+              meta.push("exit " + current.exit_code);
+            }
+            return (
+              <ToneCard
+                variant="outline"
+                padding={12}
+                icon="terminal"
+                title={current.command || "Job " + current.id}
+                description={meta.join(" · ") || undefined}
+                actions={
+                  <ToneBadge label={current.state} tone={jobTone(current.state)} size="sm" />
+                }
+              />
+            );
+          }}
+        </Each>
+      )}
     </View>
   );
 }
 
 function SessionPanel() {
-  const tokens = () => sessionContextTokens();
-  const window = () => sessionContextWindow();
+  const items = computed<ToneDescriptionItem[]>(() => {
+    const tokens = sessionContextTokens();
+    const window = sessionContextWindow();
+    const list: ToneDescriptionItem[] = [
+      { label: "Thread", value: sessionTitle() || "—" },
+      {
+        label: "Workspace",
+        value: sessionCwd() || "—",
+        mono: true,
+        copyable: Boolean(sessionCwd()),
+      },
+      { label: "Model", value: sessionModel() || "—", mono: true },
+      { label: "Effort", value: sessionEffort() || "—" },
+      {
+        label: "Context",
+        value:
+          tokens !== undefined
+            ? window
+              ? tokens + " / " + window
+              : String(tokens)
+            : "—",
+        mono: true,
+      },
+      {
+        label: "Daemon",
+        value: connection().status === "ready" ? "Online" : connection().status,
+      },
+    ];
+    if (connection().home) {
+      list.push({ label: "Home", value: connection().home, mono: true, copyable: true });
+    }
+    return list;
+  });
   return (
-    <View style={{ paddingTop: 12, gap: 2 }}>
-      <InfoRow label="Thread" value={sessionTitle() || "—"} />
-      <InfoRow label="Workspace" value={sessionCwd() || "—"} />
-      <InfoRow label="Model" value={sessionModel() || "—"} />
-      <InfoRow label="Effort" value={sessionEffort() || "—"} />
-      <InfoRow
-        label="Context"
-        value={
-          tokens() !== undefined
-            ? (window() ? tokens() + " / " + window() : String(tokens()))
-            : "—"
-        }
+    <View style={{ paddingTop: 12 }}>
+      <ToneDescriptions
+        testID="session-info"
+        columns={1}
+        layout="vertical"
+        density="compact"
+        bordered={false}
+        items={items()}
       />
-      <InfoRow label="Daemon" value={connection().status === "ready" ? "Online" : connection().status} />
-      {connection().home ? <InfoRow label="Home" value={connection().home} /> : null}
     </View>
   );
 }

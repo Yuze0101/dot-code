@@ -10,6 +10,7 @@ import { Inspector } from "./src/ui/Inspector";
 import { Palette } from "./src/ui/Palette";
 import { bootstrap, newSession } from "./src/store/session";
 import { inspectorOpen, paletteOpen } from "./src/store/ui";
+import { INSPECTOR_WIDTH, SIDEBAR_WIDTH } from "./src/ui/layout";
 
 function App() {
   effect(() => {
@@ -31,8 +32,8 @@ function App() {
     <ToneApp testID="app">
       <ToneAppShell
         testID="shell"
-        sidebarWidth={264}
-        inspectorWidth={320}
+        sidebarWidth={SIDEBAR_WIDTH}
+        inspectorWidth={INSPECTOR_WIDTH}
         padded={false}
         maxWidth="full"
         sidebarHeader={<Brand />}

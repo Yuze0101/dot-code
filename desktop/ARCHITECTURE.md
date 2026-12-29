@@ -67,7 +67,10 @@ events mutate the thread.
 
 ## 4. UI (`src/ui`)
 
-Components only read store signals and call store actions. The shell is
+Components only read store signals and call store actions. Surfaces, cards,
+inputs, badges, toolbars, avatars, descriptions, empty states and overlays come
+from `nsh-tone`; custom `View`/`Text` is limited to layout (flex, gap, max
+width) and theme classes/tokens, never hand-rolled borders, cards or colors. The shell is
 `ToneAppShell` (sidebar 264pt, inspector 320pt, full-width unpadded main column)
 with a 760pt centered reading column for `Thread` and `Composer`. Styling comes
 from `nsh-tone` components and theme tokens (`src/tokens.ts`); there are no

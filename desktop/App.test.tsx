@@ -6,10 +6,19 @@ test("desktop shell connects to the daemon and renders the workspace", async () 
   expect(app.texts()).toContain("dot-code");
   expect(app.texts()).toContain("New thread");
   await app.waitUntil(() => app.texts().includes("daemon online"), { timeout: 20000 });
+  await app.waitUntil(() => app.texts().includes("What are we building?"), { timeout: 5000 });
+  expect(app.texts()).toContain("What are we building?");
+  expect(app.texts()).toContain("Explain this repository");
+  expect(app.texts()).toContain("commands");
   expect(app.texts()).toContain("Inspector");
   expect(app.texts()).toContain("Changes");
   expect(app.texts()).toContain("Jobs");
   expect(app.texts()).toContain("Session");
+  await app.press("id:inspector-tabs-tab-jobs");
+  await app.waitUntil(() => app.texts().includes("No background jobs"), { timeout: 3000 });
+  await app.press("id:inspector-tabs-tab-session");
+  await app.waitUntil(() => app.texts().includes("Workspace"), { timeout: 3000 });
+  expect(app.texts()).toContain("Daemon");
 });
 
 test("submitting a message puts it into the live thread", async () => {

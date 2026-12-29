@@ -1,15 +1,18 @@
-import { List, Text, View } from "nsh";
+import { List, View, windowSize } from "nsh";
 import {
   ToneAlert,
   ToneButton,
+  ToneButtonGroup,
   ToneChatMessage,
   ToneEmptyState,
-  ToneIcon,
   ToneKbd,
+  ToneLabel,
   ToneReasoningPanel,
   ToneStatusView,
   ToneStreamMarkdown,
   ToneToolCallCard,
+  ToneToolbar,
+  ToneToolbarGroup,
   type ToneToolCallKind,
 } from "nsh-tone";
 import {
@@ -21,9 +24,9 @@ import {
   sessionLoading,
   sessionRows,
 } from "../store/session";
-import { input } from "../store/ui";
+import { input, inspectorOpen } from "../store/ui";
 import type { ToolRow, UiRow } from "../model/types";
-import { muted } from "../tokens";
+import { INSPECTOR_WIDTH, SIDEBAR_WIDTH, THREAD_COLUMN_MAX_WIDTH } from "./layout";
 
 const SUGGESTIONS: ReadonlyArray<string> = [
   "Explain this repository",
@@ -121,75 +124,94 @@ function retryCurrent() {
 }
 
 function EmptyView() {
-  if (sessionLoading()) {
-    return (
-      <ToneEmptyState
-        testID="thread-loading"
-        illustration="empty"
-        title="Opening thread…"
-        description="Connecting to the local daemon and loading the transcript."
-      />
-    );
-  }
-  if (sessionError() || connection().status === "error") {
-    return (
-      <ToneStatusView
-        status="offline"
-        title="Daemon unavailable"
-        description={sessionError() || connection().error || "Cannot reach the local dot-code daemon."}
-        compact
-        primaryAction={{
-          label: "Retry",
-          icon: "refresh-cw",
-          onClick: sessionError() ? retryCurrent : retryBootstrap,
-        }}
-      />
-    );
-  }
   return (
     <View style={{ gap: 16, alignItems: "center", padding: 32 }}>
-      <ToneEmptyState
-        testID="thread-empty"
-        illustration="empty"
-        title="What are we building?"
-        description="Ask dot-code to inspect the workspace, fix a bug, or implement a change. Tool calls, reasoning and diffs appear inline."
-      />
-      <View
-        style={{
-          flexDirection: "row",
-          flexWrap: "wrap",
-          gap: 8,
-          justifyContent: "center",
-        }}
-      >
-        <Each of={SUGGESTIONS} key={(text: string) => text}>
-          {(text) => (
-            <ToneButton
-              variant="ghost"
-              size="sm"
-              label={text()}
-              onPress={() => input.set(text())}
-            />
-          )}
-        </Each>
-      </View>
-      <View style={{ flexDirection: "row", alignItems: "center", gap: 6 }}>
-        <ToneIcon name="terminal" size={13} tint={muted()} />
-        <ToneKbd keys={["⌘", "K"]} size="sm" />
-        <Text style={{ fontSize: 12, color: muted() }}>commands</Text>
-        <ToneKbd keys={["⌘", "N"]} size="sm" />
-        <Text style={{ fontSize: 12, color: muted() }}>new thread</Text>
-      </View>
+      {sessionLoading() ? (
+        <ToneEmptyState
+          testID="thread-loading"
+          illustration="empty"
+          title="Opening thread…"
+          description="Connecting to the local daemon and loading the transcript."
+        />
+      ) : sessionError() || connection().status === "error" ? (
+        <ToneStatusView
+          status="offline"
+          title="Daemon unavailable"
+          description={
+            sessionError() ||
+            connection().error ||
+            "Cannot reach the local dot-code daemon."
+          }
+          compact
+          primaryAction={{
+            label: "Retry",
+            icon: "refresh-cw",
+            onClick: sessionError() ? retryCurrent : retryBootstrap,
+          }}
+        />
+      ) : (
+        <>
+          <ToneEmptyState
+            testID="thread-empty"
+            illustration="empty"
+            title="What are we building?"
+            description="Ask dot-code to inspect the workspace, fix a bug, or implement a change. Tool calls, reasoning and diffs appear inline."
+          />
+          <ToneButtonGroup
+            accessibilityLabel="Prompt suggestions"
+            attached={false}
+            size="sm"
+          >
+            <Each of={SUGGESTIONS} key={(text: string) => text}>
+              {(text) => (
+                <ToneButton
+                  variant="ghost"
+                  size="sm"
+                  label={text()}
+                  onPress={() => input.set(text())}
+                />
+              )}
+            </Each>
+          </ToneButtonGroup>
+          <ToneToolbar accessibilityLabel="Shortcuts" variant="ghost" size="sm">
+            <ToneToolbarGroup accessibilityLabel="Commands">
+              <ToneKbd keys={["⌘", "K"]} size="sm" />
+              <ToneLabel label="commands" size="sm" tone="muted" />
+            </ToneToolbarGroup>
+            <ToneToolbarGroup accessibilityLabel="New thread">
+              <ToneKbd keys={["⌘", "N"]} size="sm" />
+              <ToneLabel label="new thread" size="sm" tone="muted" />
+            </ToneToolbarGroup>
+          </ToneToolbar>
+        </>
+      )}
     </View>
   );
+}
+
+function threadColumnWidth(): number {
+  const windowWidth = windowSize().width || 0;
+  const mainWidth = Math.max(
+    320,
+    windowWidth - SIDEBAR_WIDTH - (inspectorOpen() ? INSPECTOR_WIDTH : 0),
+  );
+  return Math.min(THREAD_COLUMN_MAX_WIDTH, mainWidth);
 }
 
 export function Thread() {
   const rows = () => sessionRows();
   return (
-    <View style={{ flex: 1, minHeight: 0 }}>
+    <View style={{ flex: 1, minHeight: 0, alignItems: "center" }}>
       {rows().length === 0 ? (
-        <View style={{ flex: 1, minHeight: 0, justifyContent: "center", alignItems: "center" }}>
+        <View
+          style={{
+            flex: 1,
+            minHeight: 0,
+            width: "100%",
+            justifyContent: "center",
+            alignItems: "center",
+          }}
+        >
           <EmptyView />
         </View>
       ) : (
@@ -201,14 +223,17 @@ export function Thread() {
           initialScrollAtEnd
           maintainVisibleContentPosition={{ autoscrollToBottomThreshold: 64, animated: true }}
           alignment="bottom"
-          style={{ flexGrow: 1, flexShrink: 1, minHeight: 0 }}
+          style={{
+            flexGrow: 1,
+            flexShrink: 1,
+            minHeight: 0,
+            alignSelf: "center",
+            width: threadColumnWidth(),
+          }}
           contentStyle={{ paddingHorizontal: 24, paddingVertical: 20, gap: 20 }}
         >
           {(item) => (
-            <View
-              testID={"row-" + item().id}
-              style={{ width: "100%", maxWidth: 760, alignSelf: "center" }}
-            >
+            <View testID={"row-" + item().id} style={{ width: "100%" }}>
               {rowContent(item())}
             </View>
           )}

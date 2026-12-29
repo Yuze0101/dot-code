@@ -1,4 +1,4 @@
-import { colorScheme, setColorScheme } from "nsh";
+import { colorScheme, computed, setColorScheme } from "nsh";
 import { ToneCommandDialog, type ToneCommandItem } from "nsh-tone";
 import { paletteOpen, inspectorOpen } from "../store/ui";
 import {
@@ -67,11 +67,12 @@ function commandItems(): ToneCommandItem[] {
 }
 
 export function Palette() {
+  const items = computed(() => commandItems());
   return (
     <ToneCommandDialog
       testID="palette"
       open={paletteOpen()}
-      items={commandItems()}
+      items={items()}
       placeholder="Search commands or threads…"
       onOpenChange={(event) => paletteOpen.set(event.open)}
     />

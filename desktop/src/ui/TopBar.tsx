@@ -1,5 +1,11 @@
 import { Text, View, colorScheme, setColorScheme } from "nsh";
-import { ToneBadge, ToneButton, ToneInlineEdit } from "nsh-tone";
+import {
+  ToneBadge,
+  ToneButton,
+  ToneInlineEdit,
+  ToneToolbar,
+  ToneToolbarGroup,
+} from "nsh-tone";
 import {
   renameSession,
   sessionError,
@@ -9,7 +15,6 @@ import {
   sessionTitle,
 } from "../store/session";
 import { inspectorOpen, paletteOpen } from "../store/ui";
-import { muted } from "../tokens";
 
 function baseName(path: string): string {
   const parts = (path || "").split("/").filter(Boolean);
@@ -30,7 +35,7 @@ export function TopBar() {
           selectAllOnFocus
           onSave={(value) => renameSession(value)}
         />
-        <Text style={{ fontSize: 12, color: muted(), numberOfLines: 1 }}>
+        <Text class="text-xs text-tone-ink-muted" style={{ numberOfLines: 1 }}>
           {sessionCwd()
             ? baseName(sessionCwd()) + " · " + sessionCwd()
             : "No workspace selected"}
@@ -47,27 +52,35 @@ export function TopBar() {
       {sessionError() ? (
         <ToneBadge label="error" tone="danger" dot size="sm" />
       ) : null}
-      <ToneButton
-        icon="search"
+      <ToneToolbar
+        accessibilityLabel="View controls"
         variant="ghost"
-        size="icon-sm"
-        accessibilityLabel="Open command palette"
-        onPress={() => paletteOpen.set(true)}
-      />
-      <ToneButton
-        icon="sun-moon"
-        variant="ghost"
-        size="icon-sm"
-        accessibilityLabel="Toggle light or dark"
-        onPress={() => setColorScheme(colorScheme() === "dark" ? "light" : "dark")}
-      />
-      <ToneButton
-        icon="layers"
-        variant={inspectorOpen() ? "secondary" : "ghost"}
-        size="icon-sm"
-        accessibilityLabel="Toggle inspector"
-        onPress={() => inspectorOpen.set(!inspectorOpen())}
-      />
+        size="sm"
+      >
+        <ToneToolbarGroup accessibilityLabel="View">
+          <ToneButton
+            icon="search"
+            variant="ghost"
+            size="icon-sm"
+            accessibilityLabel="Open command palette"
+            onPress={() => paletteOpen.set(true)}
+          />
+          <ToneButton
+            icon="sun-moon"
+            variant="ghost"
+            size="icon-sm"
+            accessibilityLabel="Toggle light or dark"
+            onPress={() => setColorScheme(colorScheme() === "dark" ? "light" : "dark")}
+          />
+          <ToneButton
+            icon="layers"
+            variant={inspectorOpen() ? "secondary" : "ghost"}
+            size="icon-sm"
+            accessibilityLabel="Toggle inspector"
+            onPress={() => inspectorOpen.set(!inspectorOpen())}
+          />
+        </ToneToolbarGroup>
+      </ToneToolbar>
     </View>
   );
 }

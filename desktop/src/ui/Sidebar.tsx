@@ -1,9 +1,11 @@
-import { Text, View } from "nsh";
+import { computed, View } from "nsh";
 import {
+  ToneAvatar,
   ToneBadge,
   ToneButton,
-  ToneIcon,
+  ToneEmptyState,
   ToneInput,
+  ToneLabel,
   ToneSidebarNav,
   type ToneSidebarNavGroup,
 } from "nsh-tone";
@@ -18,7 +20,6 @@ import {
   refreshSessions,
 } from "../store/session";
 import { sessionsQuery } from "../store/ui";
-import { ink, muted, faint, secondary, onPrimary } from "../tokens";
 
 function baseName(path: string): string {
   const parts = (path || "").split("/").filter(Boolean);
@@ -60,27 +61,15 @@ function buildGroups(): ToneSidebarNavGroup[] {
 export function Brand() {
   return (
     <View style={{ flexDirection: "row", alignItems: "center", gap: 10 }}>
-      <View
-        style={{
-          width: 26,
-          height: 26,
-          borderRadius: 7,
-          alignItems: "center",
-          justifyContent: "center",
-          backgroundColor: ink(),
-        }}
-      >
-        <Text style={{ fontSize: 14, fontWeight: 600, color: onPrimary() }}>d</Text>
-      </View>
-      <Text style={{ fontSize: 15, fontWeight: 600, color: ink(), letterSpacing: -0.2 }}>
-        dot-code
-      </Text>
+      <ToneAvatar name="dot-code" size="sm" shape="squircle" />
+      <ToneLabel label="dot-code" size="lg" />
     </View>
   );
 }
 
 export function Sidebar() {
-  const isEmpty = () => sessions().filter((item) => !item.archived).length === 0;
+  const activeCount = computed(() => sessions().filter((item) => !item.archived).length);
+  const groups = computed(() => buildGroups());
 
   return (
     <View style={{ flex: 1, minHeight: 0, gap: 12 }}>
@@ -109,46 +98,23 @@ export function Sidebar() {
           flexDirection: "row",
           alignItems: "center",
           justifyContent: "space-between",
-          paddingHorizontal: 4,
         }}
       >
-        <Text style={{ fontSize: 12, fontWeight: 600, color: faint(), letterSpacing: 0.4 }}>
-          THREADS
-        </Text>
-        <Text style={{ fontSize: 12, color: faint() }}>
-          {sessions().filter((item) => !item.archived).length}
-        </Text>
+        <ToneLabel label="Threads" size="sm" tone="muted" />
+        <ToneBadge count={activeCount()} tone="neutral" variant="outline" size="sm" />
       </View>
       <View style={{ flex: 1, minHeight: 0 }}>
-        {isEmpty() ? (
-          <View
-            style={{
-              alignItems: "center",
-              justifyContent: "center",
-              gap: 8,
-              paddingVertical: 28,
-              paddingHorizontal: 12,
-            }}
-          >
-            <ToneIcon name="message-square" size={18} tint={faint()} />
-            <Text style={{ fontSize: 13, fontWeight: 500, color: secondary() }}>
-              No threads yet
-            </Text>
-            <Text
-              style={{
-                fontSize: 12,
-                color: muted(),
-                textAlign: "center",
-                lineHeight: 1.45,
-              }}
-            >
-              New conversations appear here, grouped by workspace.
-            </Text>
-          </View>
+        {activeCount() === 0 ? (
+          <ToneEmptyState
+            compact
+            icon="message-square"
+            title="No threads yet"
+            description="New conversations appear here, grouped by workspace."
+          />
         ) : (
           <ToneSidebarNav
             testID="thread-list"
-            groups={buildGroups()}
+            groups={groups()}
             activeId={activeSessionId() ?? ""}
             onSelect={(id) => void openSession(id)}
             ariaLabel="Threads"

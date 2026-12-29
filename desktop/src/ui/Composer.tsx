@@ -1,4 +1,4 @@
-import { View } from "nsh";
+import { computed, View } from "nsh";
 import {
   TonePromptComposer,
   type ToneModelOption,
@@ -26,17 +26,16 @@ const slashCommands: ToneSlashCommand[] = [
   { id: "stop", command: "/stop", label: "Stop turn", description: "Cancel the running turn" },
 ];
 
-function modelOptions(): ToneModelOption[] {
-  return models().map((option) => ({
-    value: option.value,
-    label: option.label,
-    description: option.description,
-    contextWindow: option.contextWindow ? compactNumber(option.contextWindow) : undefined,
-  }));
-}
-
 export function Composer() {
   const streaming = () => sessionBusy();
+  const options = computed<ToneModelOption[]>(() =>
+    models().map((option) => ({
+      value: option.value,
+      label: option.label,
+      description: option.description,
+      contextWindow: option.contextWindow ? compactNumber(option.contextWindow) : undefined,
+    })),
+  );
   return (
     <View style={{ paddingHorizontal: 24, paddingBottom: 20, paddingTop: 8 }}>
       <View style={{ width: "100%", maxWidth: 760, alignSelf: "center" }}>
@@ -54,7 +53,7 @@ export function Composer() {
             else if (command.id === "clear") void clearContext();
             else if (command.id === "stop") void stop();
           }}
-          models={modelOptions()}
+          models={options()}
           model={sessionModel()}
           onModelChange={(next) => void changeModel(next)}
           modelParams={{ reasoning: sessionEffort() !== null && sessionEffort() !== "none" }}
