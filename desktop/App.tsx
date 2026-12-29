@@ -6,8 +6,15 @@ import { Chrome } from "./src/ui/Chrome";
 import { Sidebar } from "./src/ui/Sidebar";
 import { Workspace } from "./src/ui/Workspace";
 import { Palette } from "./src/ui/Palette";
+import { Settings } from "./src/ui/Settings";
 import { bootstrap, newSession } from "./src/store/session";
-import { loadPinnedSessions, sidebarPinned, togglePalette, togglePanel } from "./src/store/ui";
+import {
+  loadPinnedSessions,
+  settingsOpen,
+  sidebarPinned,
+  togglePalette,
+  togglePanel,
+} from "./src/store/ui";
 import {
   PANEL_GAP,
   TITLEBAR_HEIGHT,
@@ -44,14 +51,20 @@ function App() {
             minHeight: 0,
             position: "relative",
             flexDirection: "row",
-            gap: sidebarPinned() ? PANEL_GAP : 0,
+            gap: sidebarPinned() && !settingsOpen() ? PANEL_GAP : 0,
             paddingHorizontal: WINDOW_GUTTER,
             paddingTop: 4,
             paddingBottom: WINDOW_GUTTER,
           }}
         >
-          <Sidebar />
-          <Workspace />
+          {settingsOpen() ? (
+            <Settings />
+          ) : (
+            <>
+              <Sidebar />
+              <Workspace />
+            </>
+          )}
         </View>
         <Palette />
       </View>

@@ -35,8 +35,11 @@ import {
   isPinned,
   pinnedSessions,
   setSidebarHovered,
+  setSidebarMenuOpen,
+  setSettingsOpen,
   showArchived,
   sidebarHovered,
+  sidebarPeekVisible,
   sidebarPinned,
   togglePalette,
   togglePinned,
@@ -189,6 +192,7 @@ export function Sidebar() {
       <ToneContextMenu
         testID={"session-menu-" + meta.id}
         items={threadMenu(meta)}
+        onOpenChange={(event) => setSidebarMenuOpen(event.open)}
         trigger={row}
       />
     );
@@ -235,8 +239,13 @@ export function Sidebar() {
           borderColor: borderSubtle(),
           borderRadius: CARD_RADIUS,
           overflow: "hidden",
-          visibility: sidebarHovered() ? "visible" : "hidden",
+          visibility: sidebarHovered() || sidebarPeekVisible() ? "visible" : "hidden",
           pointerEvents: sidebarHovered() ? "auto" : "none",
+          opacity: sidebarHovered() ? 1 : 0,
+          transform: sidebarHovered() ? "translateX(0px)" : "translateX(-100%)",
+          transitionProperty: "transform, opacity",
+          transitionDuration: "220ms",
+          transitionTimingFunction: "cubic-bezier(0.23, 1, 0.32, 1)",
         };
 
   return (
@@ -419,6 +428,14 @@ function SidebarFooter(props: { archivedCount: number }) {
           onPress={() => showArchived.set(!showArchived())}
         />
       ) : null}
+      <ToneButton
+        testID="open-settings"
+        icon="settings"
+        variant="ghost"
+        size="icon-xs"
+        accessibilityLabel="Settings"
+        onPress={() => setSettingsOpen(true)}
+      />
       <ToneButton
         testID="refresh-sessions"
         icon="refresh-cw"

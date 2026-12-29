@@ -10,6 +10,13 @@ export const paletteOpen = signal(false);
 export const showArchived = signal(false);
 export const sidebarPinned = signal(true);
 export const sidebarHovered = signal(false);
+/** Stays true while the hover-peek panel slides out after the pointer leaves. */
+export const sidebarPeekVisible = signal(false);
+/** A thread context menu is open; keep the hover-peek sidebar up meanwhile. */
+export const sidebarMenuOpen = signal(false);
+export const settingsOpen = signal(false);
+export const settingsSection = signal("general");
+let sidebarPointerInside = false;
 
 const PANEL_MOTION = {
   duration: 240,
@@ -23,6 +30,8 @@ const PANEL_MOTION = {
 };
 
 let sidebarHoverTimer: ReturnType<typeof setTimeout> | undefined;
+let sidebarCloseTimer: ReturnType<typeof setTimeout> | undefined;
+const SIDEBAR_SLIDE_MS = 220;
 
 function clearSidebarHoverTimer(): void {
   if (sidebarHoverTimer !== undefined) {
@@ -31,29 +40,99 @@ function clearSidebarHoverTimer(): void {
   }
 }
 
+function clearSidebarCloseTimer(): void {
+  if (sidebarCloseTimer !== undefined) {
+    clearTimeout(sidebarCloseTimer);
+    sidebarCloseTimer = undefined;
+  }
+}
+
 /** Hover peek for the collapsed sidebar. Leaving schedules a short grace
  * delay so the pointer can travel from the titlebar toggle into the floating
  * sidebar panel before it closes. */
 export function setSidebarHovered(hovered: boolean): void {
+  sidebarPointerInside = hovered;
   if (sidebarPinned()) {
     clearSidebarHoverTimer();
+    clearSidebarCloseTimer();
+    sidebarPeekVisible.set(false);
     return;
   }
   if (hovered) {
     clearSidebarHoverTimer();
+    clearSidebarCloseTimer();
+    if (!sidebarPeekVisible()) sidebarPeekVisible.set(true);
     if (!sidebarHovered()) sidebarHovered.set(true);
     return;
   }
+  if (sidebarMenuOpen()) return;
   if (sidebarHoverTimer !== undefined) return;
   sidebarHoverTimer = setTimeout(() => {
     sidebarHoverTimer = undefined;
-    if (!sidebarPinned()) sidebarHovered.set(false);
+    if (sidebarPinned() || sidebarMenuOpen()) return;
+    sidebarHovered.set(false);
+    clearSidebarCloseTimer();
+    sidebarCloseTimer = setTimeout(() => {
+      sidebarCloseTimer = undefined;
+      if (!sidebarPinned() && !sidebarHovered() && !sidebarMenuOpen()) {
+        sidebarPeekVisible.set(false);
+      }
+    }, SIDEBAR_SLIDE_MS);
   }, 220);
+}
+
+/** Hold the hover-peek sidebar open while a thread menu is open. */
+export function setSidebarMenuOpen(open: boolean): void {
+  if (sidebarPinned()) {
+    sidebarMenuOpen.set(false);
+    return;
+  }
+  sidebarMenuOpen.set(open);
+  if (open) {
+    clearSidebarHoverTimer();
+    clearSidebarCloseTimer();
+    if (!sidebarPeekVisible()) sidebarPeekVisible.set(true);
+    if (!sidebarHovered()) sidebarHovered.set(true);
+    return;
+  }
+  if (sidebarPointerInside) return;
+  if (sidebarHoverTimer !== undefined) return;
+  sidebarHoverTimer = setTimeout(() => {
+    sidebarHoverTimer = undefined;
+    if (sidebarPinned() || sidebarMenuOpen()) return;
+    sidebarHovered.set(false);
+    clearSidebarCloseTimer();
+    sidebarCloseTimer = setTimeout(() => {
+      sidebarCloseTimer = undefined;
+      if (!sidebarPinned() && !sidebarHovered() && !sidebarMenuOpen()) {
+        sidebarPeekVisible.set(false);
+      }
+    }, SIDEBAR_SLIDE_MS);
+  }, 220);
+}
+
+export function setSidebarPinned(pinned: boolean): void {
+  if (sidebarPinned() === pinned) return;
+  toggleSidebarPinned();
+}
+
+export function setSettingsOpen(open: boolean): void {
+  settingsOpen.set(open);
+}
+
+export function toggleSettings(): void {
+  settingsOpen.set(!settingsOpen());
+}
+
+export function setSettingsSection(id: string): void {
+  settingsSection.set(id);
 }
 
 export function toggleSidebarPinned(): void {
   LayoutAnimation.configureNext(PANEL_MOTION);
   clearSidebarHoverTimer();
+  clearSidebarCloseTimer();
+  sidebarPeekVisible.set(false);
   sidebarHovered.set(false);
   sidebarPinned.set(!sidebarPinned());
 }

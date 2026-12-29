@@ -22,6 +22,7 @@ import {
   setPaletteOpen,
   showArchived,
   togglePanel,
+  toggleSettings,
 } from "../store/ui";
 
 function buildItems(): ToneCommandItem[] {
@@ -58,6 +59,14 @@ function buildItems(): ToneCommandItem[] {
       icon: "archive",
       checked: showArchived(),
       onSelect: () => showArchived.set(!showArchived()),
+    },
+    {
+      id: "settings",
+      label: "Settings",
+      group: "View",
+      icon: "settings",
+      keywords: ["preferences", "theme", "appearance"],
+      onSelect: toggleSettings,
     },
     {
       id: "refresh",
