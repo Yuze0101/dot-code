@@ -1,18 +1,13 @@
-import { List, View, windowSize } from "nsh";
+import { List, View } from "nsh";
 import {
   ToneAlert,
-  ToneButton,
-  ToneButtonGroup,
   ToneChatMessage,
+  ToneButton,
   ToneEmptyState,
-  ToneKbd,
-  ToneLabel,
   ToneReasoningPanel,
   ToneStatusView,
   ToneStreamMarkdown,
   ToneToolCallCard,
-  ToneToolbar,
-  ToneToolbarGroup,
   type ToneToolCallKind,
 } from "nsh-tone";
 import {
@@ -24,9 +19,9 @@ import {
   sessionLoading,
   sessionRows,
 } from "../store/session";
-import { input, inspectorOpen } from "../store/ui";
-import type { ToolRow, UiRow } from "../model/types";
-import { INSPECTOR_WIDTH, SIDEBAR_WIDTH, THREAD_COLUMN_MAX_WIDTH } from "./layout";
+import { input } from "../store/ui";
+import type { Row, ToolRow } from "../model/types";
+import { THREAD_COLUMN_WIDTH } from "./layout";
 
 const SUGGESTIONS: ReadonlyArray<string> = [
   "Explain this repository",
@@ -37,8 +32,12 @@ const SUGGESTIONS: ReadonlyArray<string> = [
 function toolKind(row: ToolRow): ToneToolCallKind {
   const name = (row.tool + " " + row.action).toLowerCase();
   if (name.includes("sql") || name.includes("duckdb")) return "sql";
-  if (name.includes("bash") || name.includes("shell") || name.includes("terminal")) return "terminal";
-  if (name.includes("search") || name.includes("grep") || name.includes("find")) return "search";
+  if (name.includes("bash") || name.includes("shell") || name.includes("terminal")) {
+    return "terminal";
+  }
+  if (name.includes("search") || name.includes("grep") || name.includes("find")) {
+    return "search";
+  }
   return "generic";
 }
 
@@ -46,6 +45,7 @@ function toolCard(row: ToolRow) {
   const kind = toolKind(row);
   return (
     <ToneToolCallCard
+      testID={"tool-" + row.callId}
       kind={kind}
       toolName={row.tool || "tool"}
       title={row.description || row.action || undefined}
@@ -72,7 +72,7 @@ function toolCard(row: ToolRow) {
   );
 }
 
-function rowContent(row: UiRow) {
+function rowContent(row: Row) {
   switch (row.kind) {
     case "user":
       return <ToneChatMessage role="user" content={row.text} />;
@@ -125,16 +125,24 @@ function retryCurrent() {
 
 function EmptyView() {
   return (
-    <View style={{ gap: 16, alignItems: "center", padding: 32 }}>
+    <View
+      style={{
+        flex: 1,
+        alignItems: "center",
+        justifyContent: "center",
+        padding: 32,
+      }}
+    >
       {sessionLoading() ? (
         <ToneEmptyState
           testID="thread-loading"
           illustration="empty"
-          title="Opening thread…"
+          title="Opening session…"
           description="Connecting to the local daemon and loading the transcript."
         />
       ) : sessionError() || connection().status === "error" ? (
         <ToneStatusView
+          testID="thread-error"
           status="offline"
           title="Daemon unavailable"
           description={
@@ -150,87 +158,63 @@ function EmptyView() {
           }}
         />
       ) : (
-        <>
+        <View style={{ alignItems: "center", gap: 16, maxWidth: 540 }}>
           <ToneEmptyState
             testID="thread-empty"
             illustration="empty"
             title="What are we building?"
             description="Ask dot-code to inspect the workspace, fix a bug, or implement a change. Tool calls, reasoning and diffs appear inline."
           />
-          <ToneButtonGroup
-            accessibilityLabel="Prompt suggestions"
-            attached={false}
-            size="sm"
+          <View
+            style={{
+              flexDirection: "row",
+              flexWrap: "wrap",
+              justifyContent: "center",
+              gap: 8,
+            }}
           >
             <Each of={SUGGESTIONS} key={(text: string) => text}>
               {(text) => (
                 <ToneButton
-                  variant="ghost"
+                  variant="secondary"
                   size="sm"
+                  testID={
+                    "suggestion-" +
+                    text().toLowerCase().replace(/[^a-z0-9]+/g, "-")
+                  }
                   label={text()}
                   onPress={() => input.set(text())}
                 />
               )}
             </Each>
-          </ToneButtonGroup>
-          <ToneToolbar accessibilityLabel="Shortcuts" variant="ghost" size="sm">
-            <ToneToolbarGroup accessibilityLabel="Commands">
-              <ToneKbd keys={["⌘", "K"]} size="sm" />
-              <ToneLabel label="commands" size="sm" tone="muted" />
-            </ToneToolbarGroup>
-            <ToneToolbarGroup accessibilityLabel="New thread">
-              <ToneKbd keys={["⌘", "N"]} size="sm" />
-              <ToneLabel label="new thread" size="sm" tone="muted" />
-            </ToneToolbarGroup>
-          </ToneToolbar>
-        </>
+          </View>
+        </View>
       )}
     </View>
   );
 }
 
-function threadColumnWidth(): number {
-  const windowWidth = windowSize().width || 0;
-  const mainWidth = Math.max(
-    320,
-    windowWidth - SIDEBAR_WIDTH - (inspectorOpen() ? INSPECTOR_WIDTH : 0),
-  );
-  return Math.min(THREAD_COLUMN_MAX_WIDTH, mainWidth);
-}
-
 export function Thread() {
   const rows = () => sessionRows();
   return (
-    <View style={{ flex: 1, minHeight: 0, alignItems: "center" }}>
+    <View style={{ flex: 1, minHeight: 0 }}>
       {rows().length === 0 ? (
-        <View
-          style={{
-            flex: 1,
-            minHeight: 0,
-            width: "100%",
-            justifyContent: "center",
-            alignItems: "center",
-          }}
-        >
-          <EmptyView />
-        </View>
+        <EmptyView />
       ) : (
         <List
           testID="thread-list"
           each={rows()}
-          keyExtractor={(row: UiRow) => row.id}
+          keyExtractor={(row: Row) => row.id}
           estimatedItemSize={140}
-          initialScrollAtEnd
-          maintainVisibleContentPosition={{ autoscrollToBottomThreshold: 64, animated: true }}
           alignment="bottom"
+          maintainVisibleContentPosition={{ autoscrollToBottomThreshold: 0.2 }}
           style={{
-            flexGrow: 1,
-            flexShrink: 1,
-            minHeight: 0,
+            flex: 1,
+            width: "100%",
+            maxWidth: THREAD_COLUMN_WIDTH,
             alignSelf: "center",
-            width: threadColumnWidth(),
           }}
-          contentStyle={{ paddingHorizontal: 24, paddingVertical: 20, gap: 20 }}
+          contentStyle={{ paddingHorizontal: 24, paddingVertical: 24, gap: 24 }}
         >
           {(item) => (
             <View testID={"row-" + item().id} style={{ width: "100%" }}>

@@ -1,119 +1,74 @@
 import { computed, View } from "nsh";
 import {
-  ToneAvatar,
   ToneBadge,
   ToneButton,
   ToneEmptyState,
-  ToneInput,
-  ToneLabel,
   ToneSidebarNav,
   type ToneSidebarNavGroup,
 } from "nsh-tone";
+import { sortSessions } from "../model/sessions";
 import {
-  connection,
-  sessions,
   activeSessionId,
-  sessionRunning,
-  sessionStreaming,
-  openSession,
+  connection,
   newSession,
+  openSession,
   refreshSessions,
+  sessionBusy,
+  sessions,
 } from "../store/session";
-import { sessionsQuery } from "../store/ui";
-
-function baseName(path: string): string {
-  const parts = (path || "").split("/").filter(Boolean);
-  return parts.length ? parts[parts.length - 1] : path || "workspace";
-}
+import { borderSubtle, panelSurface } from "./theme";
+import { SIDEBAR_WIDTH } from "./layout";
 
 function buildGroups(): ToneSidebarNavGroup[] {
-  const query = sessionsQuery().trim().toLowerCase();
-  const visible = sessions().filter((item) => {
-    if (item.archived) return false;
-    if (!query) return true;
-    return (item.title + " " + item.cwd + " " + item.id).toLowerCase().includes(query);
-  });
-  const byWorkspace = new Map<string, typeof visible>();
-  for (const item of visible) {
-    const key = item.cwd || "";
-    const list = byWorkspace.get(key);
-    if (list) list.push(item);
-    else byWorkspace.set(key, [item]);
-  }
-  const groups: ToneSidebarNavGroup[] = [];
-  for (const [cwd, items] of byWorkspace.entries()) {
-    groups.push({
-      label: baseName(cwd),
-      items: items.map((item) => ({
-        id: item.id,
-        label: item.title || item.id,
-        icon: "message-square" as const,
-        badge:
-          item.id === activeSessionId() && (sessionRunning() || sessionStreaming())
-            ? "…"
-            : undefined,
-      })),
-    });
-  }
-  return groups;
+  const items = sortSessions(sessions(), activeSessionId(), sessionBusy()).map((item) => ({
+    id: item.id,
+    label: item.title || "Untitled session",
+    icon: "message-square" as const,
+    badge: item.id === activeSessionId() && sessionBusy() ? "…" : undefined,
+  }));
+  return items.length ? [{ items }] : [];
 }
 
-export function Brand() {
-  return (
-    <View style={{ flexDirection: "row", alignItems: "center", gap: 10 }}>
-      <ToneAvatar name="dot-code" size="sm" shape="squircle" />
-      <ToneLabel label="dot-code" size="lg" />
-    </View>
-  );
-}
-
+/** Quiet Codex-style sidebar: a New thread action over a flat session list. */
 export function Sidebar() {
-  const activeCount = computed(() => sessions().filter((item) => !item.archived).length);
   const groups = computed(() => buildGroups());
+  const count = computed(() => sortSessions(sessions(), null, false).length);
 
   return (
-    <View style={{ flex: 1, minHeight: 0, gap: 12 }}>
-      <ToneButton
-        testID="new-thread"
-        label="New thread"
-        icon="plus"
-        variant="secondary"
-        size="sm"
-        fullWidth
-        onPress={() => void newSession()}
-      />
-      <ToneInput
-        testID="thread-search"
-        value={sessionsQuery()}
-        onChange={(event) => sessionsQuery.set(event.value)}
-        placeholder="Search threads"
-        size="sm"
-        surface="ghost"
-        leadingIcon="search"
-        clearable
-        onClear={() => sessionsQuery.set("")}
-      />
-      <View
-        style={{
-          flexDirection: "row",
-          alignItems: "center",
-          justifyContent: "space-between",
-        }}
-      >
-        <ToneLabel label="Threads" size="sm" tone="muted" />
-        <ToneBadge count={activeCount()} tone="neutral" variant="outline" size="sm" />
+    <View
+      testID="sidebar"
+      style={{
+        width: SIDEBAR_WIDTH,
+        flexShrink: 0,
+        flexDirection: "column",
+        backgroundColor: panelSurface(),
+        borderRightWidth: 1,
+        borderRightColor: borderSubtle(),
+      }}
+    >
+      <View style={{ padding: 12 }}>
+        <ToneButton
+          testID="new-session"
+          icon="plus"
+          label="New thread"
+          variant="secondary"
+          size="sm"
+          fullWidth
+          onPress={() => void newSession()}
+        />
       </View>
+
       <View style={{ flex: 1, minHeight: 0 }}>
-        {activeCount() === 0 ? (
+        {count() === 0 ? (
           <ToneEmptyState
             compact
             icon="message-square"
             title="No threads yet"
-            description="New conversations appear here, grouped by workspace."
+            description="Start a conversation and it will appear here."
           />
         ) : (
           <ToneSidebarNav
-            testID="thread-list"
+            testID="session-nav"
             groups={groups()}
             activeId={activeSessionId() ?? ""}
             onSelect={(id) => void openSession(id)}
@@ -121,28 +76,47 @@ export function Sidebar() {
           />
         )}
       </View>
+
+      <SidebarFooter />
     </View>
   );
 }
 
-export function SidebarFooter() {
+function SidebarFooter() {
   const label = () => {
-    const current = connection().status;
-    if (current === "ready") return "daemon online";
-    if (current === "connecting") return "connecting";
-    return "daemon offline";
+    const status = connection().status;
+    if (status === "ready") return "Connected";
+    if (status === "connecting") return "Connecting";
+    return "Offline";
   };
   const tone = () => {
-    const current = connection().status;
-    if (current === "ready") return "success" as const;
-    if (current === "error") return "danger" as const;
-    return "neutral" as const;
+    const status = connection().status;
+    if (status === "ready") return "success" as const;
+    if (status === "connecting") return "neutral" as const;
+    return "danger" as const;
   };
   return (
-    <View style={{ flexDirection: "row", alignItems: "center", gap: 8 }}>
-      <ToneBadge testID="daemon-status" label={label()} tone={tone()} dot size="sm" />
+    <View
+      style={{
+        flexDirection: "row",
+        alignItems: "center",
+        gap: 6,
+        paddingHorizontal: 12,
+        paddingVertical: 10,
+        borderTopWidth: 1,
+        borderTopColor: borderSubtle(),
+      }}
+    >
+      <ToneBadge
+        testID="daemon-status"
+        label={label()}
+        tone={tone()}
+        dot
+        size="sm"
+      />
       <View style={{ flex: 1 }} />
       <ToneButton
+        testID="refresh-sessions"
         icon="refresh-cw"
         variant="ghost"
         size="icon-xs"

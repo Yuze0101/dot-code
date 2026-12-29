@@ -2,7 +2,6 @@ import type {
   AttachResponse,
   EditFile,
   EventEnvelope,
-  ModelOption,
   SessionHistory,
   SessionMeta,
   SessionSnapshot,
@@ -14,12 +13,6 @@ const MAX_EDIT_FILES = 30;
 const MAX_TOOL_OUTPUT = 4_000;
 const MAX_TOOL_CODE = 2_000;
 
-/** Bound a large wire payload before it reaches UI state. */
-export function clip(text: string, max: number): string {
-  if (text.length <= max) return text;
-  return text.slice(0, max) + "\n… [" + (text.length - max) + " chars truncated]";
-}
-
 export const payloadLimits = {
   diff: MAX_DIFF_CHARS,
   editFiles: MAX_EDIT_FILES,
@@ -27,12 +20,18 @@ export const payloadLimits = {
   toolCode: MAX_TOOL_CODE,
 };
 
+/** Bound a large wire payload before it reaches UI state. */
+export function clip(text: string, max: number): string {
+  if (text.length <= max) return text;
+  return text.slice(0, max) + "\n… [" + (text.length - max) + " chars truncated]";
+}
+
 export function messageOf(error: unknown): string {
   if (error instanceof Error) return error.message;
   return String(error ?? "unknown error");
 }
 
-export function parseJson<T>(raw: string, fallback: T): T {
+function parseJson<T>(raw: string, fallback: T): T {
   try {
     return JSON.parse(raw) as T;
   } catch {
@@ -43,30 +42,6 @@ export function parseJson<T>(raw: string, fallback: T): T {
 export function parseSessions(raw: string): SessionMeta[] {
   const value = parseJson<unknown>(raw, []);
   return Array.isArray(value) ? (value as SessionMeta[]) : [];
-}
-
-export function parseModels(raw: string): ModelOption[] {
-  const value = parseJson<unknown>(raw, []);
-  if (!Array.isArray(value)) return [];
-  const out: ModelOption[] = [];
-  for (const item of value) {
-    const record = (item ?? {}) as Record<string, unknown>;
-    const id = String(record.id ?? record.value ?? "").trim();
-    if (!id) continue;
-    const contextWindow =
-      typeof record.context_window === "number" ? record.context_window : null;
-    const efforts = Array.isArray(record.reasoning_efforts)
-      ? record.reasoning_efforts.map(String)
-      : null;
-    out.push({
-      value: id,
-      label: String(record.display_name ?? id),
-      description: contextWindow ? compactNumber(contextWindow) + " context" : undefined,
-      contextWindow,
-      reasoningEfforts: efforts,
-    });
-  }
-  return out;
 }
 
 export function parseSnapshot(raw: string): SessionSnapshot {
@@ -155,19 +130,11 @@ export function normalizeTable(raw: unknown): ToolTable | undefined {
   const record = raw as Record<string, unknown>;
   const columns = Array.isArray(record.columns) ? record.columns.map(String) : [];
   const rows = Array.isArray(record.rows)
-    ? record.rows.map((row) => {
-        if (!Array.isArray(row)) return [];
-        return row.map((cell) =>
-          cell === null || cell === undefined ? null : String(cell),
-        );
-      })
+    ? record.rows.map((row) =>
+        Array.isArray(row)
+          ? row.map((cell) => (cell === null || cell === undefined ? "" : String(cell)))
+          : [],
+      )
     : [];
   return { columns, rows };
-}
-
-export function compactNumber(value: number): string {
-  if (!Number.isFinite(value)) return "0";
-  if (value >= 1_000_000) return (value / 1_000_000).toFixed(value % 1_000_000 === 0 ? 0 : 1) + "M";
-  if (value >= 1_000) return (value / 1_000).toFixed(value % 1_000 === 0 ? 0 : 1) + "K";
-  return String(Math.round(value));
 }

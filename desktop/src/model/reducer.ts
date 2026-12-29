@@ -1,11 +1,11 @@
 import type {
   EditFile,
   EventEnvelope,
+  Row,
   SessionSnapshot,
   SessionState,
   ToolRow,
   ToolStatus,
-  UiRow,
 } from "./types";
 import {
   clip,
@@ -17,48 +17,42 @@ import {
   textFromContent,
 } from "./protocol";
 
-/** Cap rendered history rows; older rows stay on disk and in transcript.json. */
+/** Cap rendered history rows; older rows stay in transcript.json on disk. */
 const MAX_HISTORY_ROWS = 200;
 
-export function initialSessionState(): SessionState {
+export function initialState(): SessionState {
   return {
     sessionId: null,
-    title: "New thread",
+    title: "New session",
     cwd: "",
-    tool: "auto",
-    model: "",
-    effort: null,
     running: false,
     streaming: false,
     rows: [],
     edits: [],
-    jobs: [],
-    peerAlerts: [],
-    contextTokens: undefined,
-    contextWindow: undefined,
-    contextPercent: undefined,
-    costUsd: undefined,
     lastSeq: 0,
     nextRowId: 1,
   };
 }
 
-function finishStreamingRows(rows: UiRow[]): UiRow[] {
-  return rows.map((row) => {
+function finishStreaming(rows: Row[]): Row[] {
+  let changed = false;
+  const next = rows.map((row) => {
     if ((row.kind === "assistant" || row.kind === "reasoning") && row.streaming) {
+      changed = true;
       return { ...row, streaming: false };
     }
     return row;
   });
+  return changed ? next : rows;
 }
 
-function nextId(state: SessionState, prefix: string): { id: string; nextRowId: number } {
-  return { id: prefix + "-" + state.nextRowId, nextRowId: state.nextRowId + 1 };
-}
-
-function appendRow(state: SessionState, prefix: string, build: (id: string) => UiRow): SessionState {
-  const { id, nextRowId } = nextId(state, prefix);
-  return { ...state, rows: [...state.rows, build(id)], nextRowId };
+function appendRow(
+  state: SessionState,
+  prefix: string,
+  build: (id: string) => Row,
+): SessionState {
+  const id = prefix + "-" + state.nextRowId;
+  return { ...state, rows: [...state.rows, build(id)], nextRowId: state.nextRowId + 1 };
 }
 
 function appendNotice(state: SessionState, message: string): SessionState {
@@ -78,56 +72,47 @@ function appendUser(state: SessionState, text: string, local = false): SessionSt
   }));
 }
 
-export function addOptimisticUser(state: SessionState, text: string): { state: SessionState; id: string } {
-  const { id, nextRowId } = nextId(state, "user-local");
+export function addOptimisticUser(
+  state: SessionState,
+  text: string,
+): { state: SessionState; id: string } {
+  const id = "user-local-" + state.nextRowId;
   return {
     id,
     state: {
       ...state,
-      nextRowId,
+      nextRowId: state.nextRowId + 1,
       rows: [...state.rows, { kind: "user", id, text, local: true }],
     },
   };
 }
 
 export function removeRow(state: SessionState, id: string): SessionState {
-  return { ...state, rows: state.rows.filter((row) => row.id !== id) };
+  const rows = state.rows.filter((row) => row.id !== id);
+  return rows.length === state.rows.length ? state : { ...state, rows };
 }
 
-function updateLastAssistant(state: SessionState, delta: string): SessionState {
+function appendDelta(
+  state: SessionState,
+  kind: "assistant" | "reasoning",
+  delta: string,
+): SessionState {
+  if (!delta) return state;
   const rows = state.rows;
   const last = rows[rows.length - 1];
-  if (last && last.kind === "assistant" && last.streaming) {
+  if (last && last.kind === kind && last.streaming) {
     const next = rows.slice();
     next[next.length - 1] = { ...last, text: last.text + delta };
     return { ...state, rows: next, streaming: true, running: true };
   }
+  const id = kind + "-" + state.nextRowId;
+  const row: Row =
+    kind === "assistant"
+      ? { kind: "assistant", id, text: delta, streaming: true }
+      : { kind: "reasoning", id, text: delta, streaming: true };
   return {
     ...state,
-    rows: [
-      ...finishStreamingRows(rows),
-      { kind: "assistant", id: "assistant-" + state.nextRowId, text: delta, streaming: true },
-    ],
-    nextRowId: state.nextRowId + 1,
-    streaming: true,
-    running: true,
-  };
-}
-
-function updateLastReasoning(state: SessionState, delta: string): SessionState {
-  const rows = state.rows;
-  const last = rows[rows.length - 1];
-  if (last && last.kind === "reasoning" && last.streaming) {
-    const next = rows.slice();
-    next[next.length - 1] = { ...last, text: last.text + delta };
-    return { ...state, rows: next, streaming: true, running: true };
-  }
-  return {
-    ...state,
-    rows: [
-      ...finishStreamingRows(rows),
-      { kind: "reasoning", id: "reasoning-" + state.nextRowId, text: delta, streaming: true },
-    ],
+    rows: [...finishStreaming(rows), row],
     nextRowId: state.nextRowId + 1,
     streaming: true,
     running: true,
@@ -138,23 +123,31 @@ function finalizeAssistant(state: SessionState, text: string): SessionState {
   const rows = state.rows;
   const last = rows[rows.length - 1];
   if (last && last.kind === "assistant" && last.streaming) {
+    if (!text) return { ...state, rows: finishStreaming(rows) };
     const next = rows.slice();
-    next[next.length - 1] = {
-      ...last,
-      text: text || last.text,
-      streaming: false,
-    };
+    next[next.length - 1] = { ...last, text, streaming: false };
     return { ...state, rows: next };
   }
-  if (!text) return { ...state, rows: finishStreamingRows(rows) };
+  if (!text) return { ...state, rows: finishStreaming(rows) };
   return {
     ...state,
     rows: [
-      ...finishStreamingRows(rows),
+      ...finishStreaming(rows),
       { kind: "assistant", id: "assistant-" + state.nextRowId, text },
     ],
     nextRowId: state.nextRowId + 1,
   };
+}
+
+function mergeEdits(state: SessionState, incoming: EditFile[]): SessionState {
+  if (!incoming.length) return state;
+  const current = state.edits.slice();
+  for (const edit of incoming) {
+    const index = current.findIndex((item) => item.path === edit.path);
+    if (index >= 0) current[index] = edit;
+    else current.push(edit);
+  }
+  return { ...state, edits: current };
 }
 
 function applyToolStarted(state: SessionState, data: Record<string, any>): SessionState {
@@ -166,82 +159,66 @@ function applyToolStarted(state: SessionState, data: Record<string, any>): Sessi
     action: String(data.action ?? ""),
     description: String(data.description ?? ""),
     code: clip(String(data.code ?? ""), payloadLimits.toolCode),
-    editing: Array.isArray(data.editing) ? data.editing.map(String) : [],
     status: "running",
     edits: [],
   };
   return {
     ...state,
-    rows: [...finishStreamingRows(state.rows), row],
+    rows: [...finishStreaming(state.rows), row],
     nextRowId: state.nextRowId + 1,
     running: true,
     streaming: true,
   };
 }
 
-export function mergeEdits(state: SessionState, incoming: EditFile[]): SessionState {
-  if (!incoming.length) return state;
-  const current = state.edits.slice();
-  for (const edit of incoming) {
-    const index = current.findIndex((item) => item.path === edit.path);
-    if (index >= 0) current[index] = edit;
-    else current.push(edit);
-  }
-  return { ...state, edits: current };
-}
-
 function applyToolFinished(state: SessionState, data: Record<string, any>): SessionState {
   const callId = String(data.call_id ?? "");
   const statusCode = Number(data.status ?? 0);
   const incoming = normalizeEdits(data.edits);
-  const nextStatus: ToolStatus = statusCode === 0 ? "success" : "error";
+  const status: ToolStatus = statusCode === 0 ? "success" : "error";
   const patch = (row: ToolRow): ToolRow => ({
     ...row,
     tool: row.tool || String(data.tool ?? "tool"),
     action: row.action || String(data.action ?? ""),
-    status: nextStatus,
+    status,
     exitCode: statusCode,
     durationMs: Number(data.duration_ms ?? 0),
     outputPreview: clip(String(data.output_preview ?? ""), payloadLimits.toolOutput),
-    outputPath: String(data.output_path ?? ""),
     conflict: !!data.conflict,
     table: normalizeTable(data.table) ?? row.table,
     edits: incoming,
   });
   const index = state.rows.findIndex((row) => row.kind === "tool" && row.callId === callId);
   let rows = state.rows;
+  let nextRowId = state.nextRowId;
   if (index >= 0) {
     const copy = state.rows.slice();
     copy[index] = patch(copy[index] as ToolRow);
     rows = copy;
   } else {
-    const row = patch({
-      kind: "tool",
-      id: "tool-" + state.nextRowId,
-      callId,
-      tool: String(data.tool ?? "tool"),
-      action: String(data.action ?? ""),
-      description: "",
-      code: "",
-      editing: [],
-      status: nextStatus,
-      edits: [],
-    });
-    rows = [...state.rows, row];
+    rows = [
+      ...state.rows,
+      patch({
+        kind: "tool",
+        id: "tool-" + state.nextRowId,
+        callId,
+        tool: String(data.tool ?? "tool"),
+        action: String(data.action ?? ""),
+        description: "",
+        code: "",
+        status,
+        edits: [],
+      }),
+    ];
+    nextRowId += 1;
   }
-  const withRows = {
-    ...state,
-    rows,
-    nextRowId: index >= 0 ? state.nextRowId : state.nextRowId + 1,
-  };
-  return mergeEdits(withRows, incoming);
+  return mergeEdits({ ...state, rows, nextRowId }, incoming);
 }
 
-function historyRows(snapshot: SessionSnapshot): { rows: UiRow[]; nextRowId: number } {
+function historyRows(snapshot: SessionSnapshot): { rows: Row[]; nextRowId: number } {
   const items = snapshot.history?.transcript_items ?? [];
-  const rows: UiRow[] = [];
+  const rows: Row[] = [];
   const tools = new Map<string, number>();
-  let nextRowId = 1;
   let historyIndex = 0;
   for (const raw of items) {
     if (!raw || typeof raw !== "object") continue;
@@ -257,7 +234,6 @@ function historyRows(snapshot: SessionSnapshot): { rows: UiRow[]; nextRowId: num
         action: String(args.action ?? ""),
         description: String(args.description ?? ""),
         code: clip(String(args.code ?? ""), payloadLimits.toolCode),
-        editing: Array.isArray(args.editing) ? args.editing.map(String) : [],
         status: "success",
         edits: [],
       };
@@ -299,86 +275,30 @@ function historyRows(snapshot: SessionSnapshot): { rows: UiRow[]; nextRowId: num
         },
         ...rows.slice(-MAX_HISTORY_ROWS),
       ],
-      nextRowId,
+      nextRowId: 1,
     };
   }
-  return { rows, nextRowId };
-}
-
-function latestMetrics(snapshot: SessionSnapshot): {
-  contextTokens?: number;
-  contextWindow?: number;
-  costUsd?: number;
-} {
-  const metrics = snapshot.history?.metrics ?? [];
-  for (let index = metrics.length - 1; index >= 0; index -= 1) {
-    const metric = metrics[index] as Record<string, any>;
-    const contextTokens = Number(metric.context_tokens ?? 0);
-    const contextWindow =
-      snapshot.context_window_override ??
-      (typeof metric.context_window === "number" ? metric.context_window : undefined);
-    const costUsd = typeof metric.cost_usd === "number" ? metric.cost_usd : undefined;
-    if (contextTokens || contextWindow || costUsd !== undefined) {
-      return { contextTokens: contextTokens || undefined, contextWindow, costUsd };
-    }
-  }
-  return {
-    contextWindow: snapshot.context_window_override ?? undefined,
-  };
-}
-
-function contextPercentOf(tokens?: number, window?: number): number | undefined {
-  if (tokens === undefined || !window || window <= 0) return undefined;
-  return Math.max(0, Math.min(100, Math.round((tokens / window) * 100)));
+  return { rows, nextRowId: 1 };
 }
 
 export function stateFromSnapshot(snapshot: SessionSnapshot, cursor: number): SessionState {
   const { rows, nextRowId } = historyRows(snapshot);
-  const edits = editsFromHistory(snapshot.history?.edits);
-  const metrics = latestMetrics(snapshot);
   return {
     sessionId: snapshot.session_id,
-    title: snapshot.title || "New thread",
+    title: snapshot.title || "New session",
     cwd: snapshot.cwd || "",
-    tool: snapshot.tool || "auto",
-    model: snapshot.model ?? "",
-    effort: snapshot.effort ?? null,
     running: !!snapshot.running,
     streaming: !!snapshot.running,
     rows,
-    edits,
-    jobs: snapshot.jobs_running ?? [],
-    peerAlerts: snapshot.peer_alerts ?? [],
-    contextTokens: metrics.contextTokens,
-    contextWindow: metrics.contextWindow,
-    contextPercent: contextPercentOf(metrics.contextTokens, metrics.contextWindow),
-    costUsd: metrics.costUsd,
+    edits: editsFromHistory(snapshot.history?.edits),
     lastSeq: cursor || 0,
     nextRowId,
   };
 }
 
-/** Merge metadata from command responses (set model/effort/rename/clear)
- * without rebuilding the live transcript rows. */
-export function applySnapshotMeta(state: SessionState, snapshot: SessionSnapshot): SessionState {
-  return {
-    ...state,
-    title: snapshot.title || state.title,
-    cwd: snapshot.cwd || state.cwd,
-    tool: snapshot.tool || state.tool,
-    model: snapshot.model ?? "",
-    effort: snapshot.effort ?? null,
-    running: !!snapshot.running,
-    streaming: !!snapshot.running,
-    jobs: snapshot.jobs_running ?? state.jobs,
-    peerAlerts: snapshot.peer_alerts ?? state.peerAlerts,
-    contextWindow: snapshot.context_window_override ?? state.contextWindow,
-  };
-}
-
-function reduceAgent(state: SessionState, event: Record<string, any>): SessionState {
+function applyAgent(state: SessionState, event: Record<string, any>): SessionState {
   if (!event || typeof event !== "object") return state;
-  const key = Object.keys(event)[0];
+  const key = Object.keys(event)[0] ?? "";
   const data = (event as Record<string, any>)[key] ?? {};
   switch (key) {
     case "TurnStarted":
@@ -409,62 +329,52 @@ function reduceAgent(state: SessionState, event: Record<string, any>): SessionSt
         : state;
     }
     case "TextDelta":
-      return updateLastAssistant(state, String(data.delta ?? ""));
+      return appendDelta(state, "assistant", String(data.delta ?? ""));
     case "ReasoningDelta":
-      return updateLastReasoning(state, String(data.delta ?? ""));
+      return appendDelta(state, "reasoning", String(data.delta ?? ""));
     case "AssistantMessage":
       return finalizeAssistant(state, String(data.text ?? ""));
     case "ToolStarted":
       return applyToolStarted(state, data);
     case "ToolFinished":
       return applyToolFinished(state, data);
-    case "UsageUpdated": {
-      const contextTokens = Number(data.context_tokens ?? 0);
-      const contextWindow =
-        typeof data.context_window === "number" && data.context_window > 0
-          ? data.context_window
-          : state.contextWindow;
-      const costUsd = typeof data.cost_usd === "number" ? data.cost_usd : state.costUsd;
-      return {
-        ...state,
-        contextTokens: contextTokens || state.contextTokens,
-        contextWindow,
-        contextPercent: contextPercentOf(
-          contextTokens || state.contextTokens,
-          contextWindow,
-        ),
-        costUsd,
-      };
-    }
-    case "ContextEdited":
-      return appendNotice(
-        state,
-        data.accepted
-          ? "Context updated"
-          : "Context update failed" + (data.error ? ": " + String(data.error) : ""),
-      );
+    case "Notice":
+      return data.message ? appendNotice(state, String(data.message)) : state;
     case "PeerConflict":
       return appendError(state, String(data.message ?? "Peer conflict"));
-    case "Notice":
-      return appendNotice(state, String(data.message ?? ""));
-    case "EffortChanged":
-      return { ...state, effort: data.effort ?? null };
     case "Error": {
       const withError = appendError(state, String(data.message ?? "error"));
       return {
         ...withError,
         running: false,
         streaming: false,
-        rows: finishStreamingRows(withError.rows),
+        rows: finishStreaming(withError.rows),
       };
     }
     case "TurnFinished":
-      return {
-        ...state,
-        running: false,
-        streaming: false,
-        rows: finishStreamingRows(state.rows),
-      };
+      return { ...state, running: false, streaming: false, rows: finishStreaming(state.rows) };
+    default:
+      return state;
+  }
+}
+
+function applyEvent(state: SessionState, event: Record<string, any>): SessionState {
+  if (!event || typeof event !== "object") return state;
+  switch (event.type) {
+    case "agent":
+      return applyAgent(state, event.event);
+    case "turn_finished": {
+      if (event.error) {
+        const withError = appendError(state, String(event.error));
+        return {
+          ...withError,
+          running: false,
+          streaming: false,
+          rows: finishStreaming(withError.rows),
+        };
+      }
+      return { ...state, running: false, streaming: false, rows: finishStreaming(state.rows) };
+    }
     default:
       return state;
   }
@@ -473,84 +383,10 @@ function reduceAgent(state: SessionState, event: Record<string, any>): SessionSt
 export function reduceEnvelope(state: SessionState, envelope: EventEnvelope): SessionState {
   const seq = Number(envelope.seq ?? 0);
   if (seq && seq <= state.lastSeq) return state;
-  const event = envelope.event;
-  if (!event || typeof event !== "object") {
-    return { ...state, lastSeq: Math.max(state.lastSeq, seq) };
-  }
-  const withSeq = (next: SessionState): SessionState => ({
-    ...next,
-    lastSeq: Math.max(next.lastSeq, seq),
-  });
-  switch (event.type) {
-    case "agent":
-      return withSeq(reduceAgent(state, event.event));
-    case "turn_finished": {
-      const rows = finishStreamingRows(
-        event.error
-          ? appendError(state, String(event.error)).rows
-          : state.rows,
-      );
-      return withSeq({
-        ...state,
-        rows,
-        running: false,
-        streaming: false,
-      });
-    }
-    case "jobs_changed":
-      return withSeq({
-        ...state,
-        jobs: Array.isArray(event.running) ? event.running : [],
-      });
-    case "peers_changed":
-      return withSeq({ ...state });
-    case "user_cell":
-      return withSeq({ ...state });
-    default:
-      return state;
-  }
-}
-
-function applyAssistantBatch(state: SessionState, text: string): SessionState {
-  if (!text) return state;
-  const rows = state.rows;
-  const last = rows[rows.length - 1];
-  if (last && last.kind === "assistant" && last.streaming) {
-    const next = rows.slice();
-    next[next.length - 1] = { ...last, text: last.text + text };
-    return { ...state, rows: next, running: true, streaming: true };
-  }
-  return {
-    ...state,
-    rows: [
-      ...finishStreamingRows(rows),
-      { kind: "assistant", id: "assistant-" + state.nextRowId, text, streaming: true },
-    ],
-    nextRowId: state.nextRowId + 1,
-    running: true,
-    streaming: true,
-  };
-}
-
-function applyReasoningBatch(state: SessionState, text: string): SessionState {
-  if (!text) return state;
-  const rows = state.rows;
-  const last = rows[rows.length - 1];
-  if (last && last.kind === "reasoning" && last.streaming) {
-    const next = rows.slice();
-    next[next.length - 1] = { ...last, text: last.text + text };
-    return { ...state, rows: next, running: true, streaming: true };
-  }
-  return {
-    ...state,
-    rows: [
-      ...finishStreamingRows(rows),
-      { kind: "reasoning", id: "reasoning-" + state.nextRowId, text, streaming: true },
-    ],
-    nextRowId: state.nextRowId + 1,
-    running: true,
-    streaming: true,
-  };
+  const next = applyEvent(state, envelope.event);
+  const lastSeq = Math.max(state.lastSeq, seq);
+  if (next === state) return lastSeq === state.lastSeq ? state : { ...state, lastSeq };
+  return next.lastSeq === lastSeq ? next : { ...next, lastSeq };
 }
 
 /**
@@ -565,20 +401,12 @@ export function reduceEnvelopes(
   let current = state;
   let pendingKind: "assistant" | "reasoning" | null = null;
   let pendingText = "";
-  let pendingSeq = current.lastSeq;
   let lastSeq = current.lastSeq;
 
   const flush = () => {
-    if (!pendingKind || !pendingText) {
-      pendingKind = null;
-      pendingText = "";
-      return;
+    if (pendingKind && pendingText) {
+      current = appendDelta(current, pendingKind, pendingText);
     }
-    const withText =
-      pendingKind === "assistant"
-        ? applyAssistantBatch(current, pendingText)
-        : applyReasoningBatch(current, pendingText);
-    current = { ...withText, lastSeq: Math.max(withText.lastSeq, pendingSeq) };
     pendingKind = null;
     pendingText = "";
   };
@@ -588,15 +416,14 @@ export function reduceEnvelopes(
     if (seq && seq <= lastSeq) continue;
     const event = envelope.event;
     const agent = event && event.type === "agent" ? event.event : null;
-    const key = agent && typeof agent === "object" ? Object.keys(agent)[0] : "";
+    const key = agent && typeof agent === "object" ? (Object.keys(agent)[0] ?? "") : "";
     if (key === "TextDelta" || key === "ReasoningDelta") {
       const kind = key === "TextDelta" ? "assistant" : "reasoning";
       if (pendingKind && pendingKind !== kind) flush();
       const data = (agent as Record<string, any>)[key] ?? {};
       pendingKind = kind;
       pendingText += String(data.delta ?? "");
-      pendingSeq = seq;
-      lastSeq = seq;
+      lastSeq = Math.max(lastSeq, seq);
       continue;
     }
     flush();
