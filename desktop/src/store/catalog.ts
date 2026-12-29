@@ -1,5 +1,5 @@
 import { signal } from "nsh";
-import type { ModelInfo, StatsSummary } from "../model/types";
+import type { ModelInfo, RestoredUsage, StatsSummary } from "../model/types";
 import { messageOf } from "../model/protocol";
 import * as daemon from "./daemon";
 
@@ -19,15 +19,21 @@ export async function loadModels(): Promise<void> {
   }
 }
 
-export async function loadStats(sessionId: string | null): Promise<void> {
+export async function loadStats(
+  sessionId: string | null,
+  onRestored?: (usage: RestoredUsage) => void,
+): Promise<void> {
   const generation = ++statsGeneration;
   if (!sessionId) {
     stats.set(null);
     return;
   }
   try {
-    const summary = await daemon.fetchStats(sessionId);
-    if (generation === statsGeneration) stats.set(summary);
+    const parsed = await daemon.fetchStats(sessionId);
+    if (generation === statsGeneration) {
+      stats.set(parsed.summary);
+      if (parsed.usage) onRestored?.(parsed.usage);
+    }
   } catch {
     if (generation === statsGeneration) stats.set(null);
   }

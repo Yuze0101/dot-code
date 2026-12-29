@@ -135,7 +135,7 @@ export async function cancelJob(sessionId: string, jobId: number): Promise<void>
   await request({ method: "cancel_job", session_id: sessionId, job_id: jobId });
 }
 
-export async function fetchStats(sessionId: string): Promise<StatsSummary | null> {
+export async function fetchStats(sessionId: string): Promise<import("../model/protocol").ParsedStats> {
   const raw = await nativeDaemon.request(
     JSON.stringify({ method: "stats", session: sessionId }),
   );

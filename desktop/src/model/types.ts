@@ -63,6 +63,15 @@ export interface StatsSummary {
   priced_turns?: number;
 }
 
+export interface RestoredUsage {
+  contextTokens: number;
+  contextWindow: number | null;
+  inputTokens: number;
+  outputTokens: number;
+  cachedTokens: number;
+  costUsd: number | null;
+}
+
 export interface SessionMeta {
   id: string;
   title: string;

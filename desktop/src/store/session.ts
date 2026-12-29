@@ -2,6 +2,7 @@ import { computed, signal } from "nsh";
 import type {
   ConnectionState,
   EventEnvelope,
+  RestoredUsage,
   SessionMeta,
   SessionSnapshot,
   SessionState,
@@ -105,11 +106,35 @@ function reportTransportFailure(error: unknown): string {
   return message;
 }
 
-/** Replace the active session view from an authoritative snapshot. */
+const usageBySession = new Map<string, RestoredUsage>();
+
+function applyRestoredUsage(current: SessionState, usage: RestoredUsage): SessionState {
+  return {
+    ...current,
+    contextTokens: usage.contextTokens,
+    contextWindow: current.contextWindow ?? usage.contextWindow,
+    costUsd: usage.costUsd ?? current.costUsd,
+    inputTokens: usage.inputTokens,
+    outputTokens: usage.outputTokens,
+    cachedTokens: usage.cachedTokens,
+  };
+}
+
+/** Replace the active session view from an authoritative snapshot. The meter
+ * restores the last persisted turn usage from the daemon's stats records so
+ * opening or switching sessions does not reset it to zero. */
 function applySnapshot(snapshot: SessionSnapshot, cursor: number): void {
-  session.set(stateFromSnapshot(snapshot, cursor));
+  const base = stateFromSnapshot(snapshot, cursor);
+  const cached = usageBySession.get(snapshot.session_id);
+  session.set(cached ? applyRestoredUsage(base, cached) : base);
   resetSessionUi();
-  void loadStats(snapshot.session_id);
+  void loadStats(snapshot.session_id, (usage) => {
+    usageBySession.set(snapshot.session_id, usage);
+    if (session().sessionId !== snapshot.session_id) return;
+    session.update((current) =>
+      current.sessionId === snapshot.session_id ? applyRestoredUsage(current, usage) : current,
+    );
+  });
 }
 
 /** Adopt metadata-only snapshot fields (rename, model/effort/tool changes)

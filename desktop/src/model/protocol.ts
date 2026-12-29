@@ -3,6 +3,7 @@ import type {
   EditFile,
   EventEnvelope,
   ModelInfo,
+  RestoredUsage,
   SessionHistory,
   SessionMeta,
   SessionSnapshot,
@@ -73,11 +74,63 @@ export function parseEvents(raw: string): EventEnvelope[] {
   return Array.isArray(value) ? (value as EventEnvelope[]) : [];
 }
 
-export function parseStats(raw: string): StatsSummary | null {
+export interface ParsedStats {
+  summary: StatsSummary | null;
+  usage: RestoredUsage | null;
+}
+
+/** Parse the stats RPC summary and restore the last context usage from its
+ * turn records (mirroring the daemon's `restore_session_usage` fallback). */
+export function parseStats(raw: string): ParsedStats {
   const value = parseJson<Record<string, any> | null>(raw, null);
-  if (!value || typeof value !== "object") return null;
-  const summary = value.summary;
-  return summary && typeof summary === "object" ? (summary as StatsSummary) : null;
+  if (!value || typeof value !== "object") return { summary: null, usage: null };
+  const summary =
+    value.summary && typeof value.summary === "object"
+      ? (value.summary as StatsSummary)
+      : null;
+  const records = Array.isArray(value.records)
+    ? (value.records as Array<Record<string, any>>)
+    : [];
+  if (records.length === 0) return { summary, usage: null };
+  const last = records[records.length - 1] ?? {};
+  const lastUsage = last.usage && typeof last.usage === "object" ? last.usage : {};
+  let inputTokens = Number(lastUsage.input_tokens ?? 0);
+  let outputTokens = Number(lastUsage.output_tokens ?? 0);
+  let cachedTokens = Number(lastUsage.cached_tokens ?? 0);
+  let costUsd =
+    last.cost_usd === null || last.cost_usd === undefined ? null : Number(last.cost_usd);
+  if (inputTokens === 0) {
+    for (let i = records.length - 1; i >= 0; i -= 1) {
+      const record = records[i] ?? {};
+      const usage = record.usage && typeof record.usage === "object" ? record.usage : {};
+      const input = Number(usage.input_tokens ?? 0);
+      if (input > 0) {
+        inputTokens = input;
+        outputTokens = Number(usage.output_tokens ?? 0);
+        cachedTokens = Number(usage.cached_tokens ?? 0);
+        costUsd =
+          record.cost_usd === null || record.cost_usd === undefined
+            ? null
+            : Number(record.cost_usd);
+        break;
+      }
+    }
+  }
+  const contextWindow =
+    last.context_window === null || last.context_window === undefined
+      ? null
+      : Number(last.context_window);
+  return {
+    summary,
+    usage: {
+      contextTokens: Number(last.context_tokens ?? 0),
+      contextWindow: contextWindow && Number.isFinite(contextWindow) ? contextWindow : null,
+      inputTokens: Number.isFinite(inputTokens) ? inputTokens : 0,
+      outputTokens: Number.isFinite(outputTokens) ? outputTokens : 0,
+      cachedTokens: Number.isFinite(cachedTokens) ? cachedTokens : 0,
+      costUsd: costUsd !== null && Number.isFinite(costUsd) ? costUsd : null,
+    },
+  };
 }
 
 export function parseJobs(raw: unknown): WireJob[] {
