@@ -7,7 +7,7 @@ import { Sidebar } from "./src/ui/Sidebar";
 import { Workspace } from "./src/ui/Workspace";
 import { Palette } from "./src/ui/Palette";
 import { bootstrap, newSession } from "./src/store/session";
-import { togglePalette, togglePanel } from "./src/store/ui";
+import { loadPinnedSessions, togglePalette, togglePanel } from "./src/store/ui";
 import {
   PANEL_GAP,
   TITLEBAR_HEIGHT,
@@ -17,6 +17,10 @@ import {
 function App() {
   effect(() => {
     void Promise.resolve().then(() => bootstrap());
+  });
+
+  effect(() => {
+    void loadPinnedSessions();
   });
 
   effect(() => {

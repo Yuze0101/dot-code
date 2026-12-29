@@ -15,6 +15,7 @@ import {
 import type { SessionMeta } from "../model/types";
 import {
   activeSessionId,
+  archiveSession,
   connection,
   newSession,
   openSession,
@@ -23,28 +24,58 @@ import {
   sessions,
 } from "../store/session";
 import {
+  isPinned,
+  pinnedSessions,
   showArchived,
   togglePalette,
+  togglePinned,
 } from "../store/ui";
 import { accent, borderSubtle, ink, inkFaint } from "./theme";
 import { SIDEBAR_WIDTH } from "./layout";
 
 function threadItem(item: SessionMeta, activeId: string | null, busy: boolean): ToneHoverHighlightItem {
   const running = item.id === activeId && busy;
+  const pinned = isPinned(item.id);
   return {
     id: item.id,
     label: item.title || "Untitled session",
-    meta: running ? (
+    meta: (
       <View
-        accessible={false}
         style={{
-          width: 7,
-          height: 7,
-          borderRadius: 4,
-          backgroundColor: accent(),
+          flexDirection: "row",
+          alignItems: "center",
+          gap: 2,
         }}
-      />
-    ) : undefined,
+      >
+        {running ? (
+          <View
+            accessible={false}
+            style={{
+              width: 7,
+              height: 7,
+              borderRadius: 4,
+              backgroundColor: accent(),
+            }}
+          />
+        ) : null}
+        <ToneButton
+          testID={"session-pin-" + item.id}
+          icon="pin"
+          variant={pinned ? "secondary" : "ghost"}
+          size="icon-xs"
+          accessibilityLabel={pinned ? "Unpin thread" : "Pin thread"}
+          onPress={() => togglePinned(item.id)}
+        />
+        <ToneButton
+          testID={"session-archive-" + item.id}
+          icon="archive"
+          variant="ghost"
+          size="icon-xs"
+          accessibilityLabel={item.archived ? "Unarchive thread" : "Archive thread"}
+          onPress={() => void archiveSession(item.id, !item.archived)}
+        />
+      </View>
+    ),
   };
 }
 
@@ -70,6 +101,7 @@ export function Sidebar() {
   const activeGroups = computed(() =>
     groupSessionsByDate(sessions(), activeSessionId(), sessionBusy(), Date.now(), {
       includeArchived: false,
+      pinnedIds: pinnedSessions(),
     }),
   );
   const archivedItems = computed<ToneHoverHighlightItem[]>(() =>

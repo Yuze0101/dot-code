@@ -90,3 +90,16 @@ test("threads group by recency like ChatGPT chats", () => {
   expect(groups[0].items.map((item) => item.id)).toEqual(["today"]);
   expect(groups[4].items.map((item) => item.id)).toEqual(["old"]);
 });
+
+test("pinned threads lead the list in a Pinned group and leave their date group", () => {
+  const now = new Date(2026, 11, 29, 12, 0, 0).getTime();
+  const list = [
+    { ...meta("pinned-a", now - 1000), created_at_ms: now - 1000 },
+    { ...meta("today-b", now - 2000), created_at_ms: now - 2000 },
+    { ...meta("old-c", now - 60 * 24 * 60 * 60 * 1000), created_at_ms: now - 60 * 24 * 60 * 60 * 1000 },
+  ];
+  const groups = groupSessionsByDate(list, null, false, now, { pinnedIds: ["old-c", "pinned-a"] });
+  expect(groups.map((group) => group.label)).toEqual(["Pinned", "Today"]);
+  expect(groups[0].items.map((item) => item.id)).toEqual(["pinned-a", "old-c"]);
+  expect(groups[1].items.map((item) => item.id)).toEqual(["today-b"]);
+});

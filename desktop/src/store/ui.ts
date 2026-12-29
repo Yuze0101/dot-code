@@ -1,4 +1,4 @@
-import { LayoutAnimation, signal } from "nsh";
+import { LayoutAnimation, signal, Storage } from "nsh";
 
 /** Local UI-only state, never persisted or sent to the daemon. */
 export const input = signal("");
@@ -41,4 +41,49 @@ export function togglePalette(): void {
 /** Reset per-session UI selection when switching threads. */
 export function resetSessionUi(): void {
   activeEditFile.set(null);
+}
+
+const PINNED_KEY = "dot-code.pinned-sessions";
+
+/** Thread ids pinned to the top of the sidebar (persisted in app storage). */
+export const pinnedSessions = signal<string[]>([]);
+
+let pinnedLoaded = false;
+
+export async function loadPinnedSessions(): Promise<void> {
+  if (pinnedLoaded) return;
+  pinnedLoaded = true;
+  try {
+    const raw = await Storage.getItem(PINNED_KEY);
+    if (!raw) return;
+    const parsed: unknown = JSON.parse(raw);
+    if (Array.isArray(parsed)) {
+      pinnedSessions.set(parsed.filter((id): id is string => typeof id === "string"));
+    }
+  } catch {
+    // Broken or absent storage: start with no pins.
+  }
+}
+
+function savePinnedSessions(ids: string[]): void {
+  void Storage.setItem(PINNED_KEY, JSON.stringify(ids)).catch(() => {});
+}
+
+export function isPinned(sessionId: string): boolean {
+  return pinnedSessions().includes(sessionId);
+}
+
+export function setPinned(sessionId: string, pinned: boolean): void {
+  const current = pinnedSessions();
+  const has = current.includes(sessionId);
+  if (has === pinned) return;
+  const next = pinned
+    ? [sessionId, ...current]
+    : current.filter((id) => id !== sessionId);
+  pinnedSessions.set(next);
+  savePinnedSessions(next);
+}
+
+export function togglePinned(sessionId: string): void {
+  setPinned(sessionId, !isPinned(sessionId));
 }

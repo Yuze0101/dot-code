@@ -59,6 +59,8 @@ export function sessionMatches(item: SessionMeta, query: string): boolean {
 export interface SessionListFilter {
   query?: string;
   includeArchived?: boolean;
+  /** Session ids pinned to the top of the sidebar. */
+  pinnedIds?: ReadonlyArray<string>;
 }
 
 /** Filtered, attention-ordered session list. Archived rows are appended after
@@ -122,7 +124,8 @@ export interface SessionGroup {
   items: SessionMeta[];
 }
 
-/** Non-archived threads ordered and bucketed like ChatGPT's chat list. */
+/** Non-archived threads ordered and bucketed like ChatGPT's chat list.
+ * Pinned threads form a leading "Pinned" group and leave their date group. */
 export function groupSessionsByDate(
   list: readonly SessionMeta[],
   activeId: string | null,
@@ -133,9 +136,13 @@ export function groupSessionsByDate(
   const ordered = sortSessions(list, activeId, activeBusy).filter((item) =>
     sessionMatches(item, options.query ?? ""),
   );
+  const pinnedIds = new Set(options.pinnedIds ?? []);
   const groups: SessionGroup[] = [];
+  const pinned = ordered.filter((item) => pinnedIds.has(item.id));
+  if (pinned.length > 0) groups.push({ label: "Pinned", items: pinned });
+  const unpinned = ordered.filter((item) => !pinnedIds.has(item.id));
   for (const label of SESSION_DATE_GROUPS) {
-    const items = ordered.filter(
+    const items = unpinned.filter(
       (item) => sessionDateGroup(sessionOrderMs(item), nowMs) === label,
     );
     if (items.length > 0) groups.push({ label, items });

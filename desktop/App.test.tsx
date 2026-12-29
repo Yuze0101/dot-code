@@ -145,6 +145,44 @@ test("composer context meter shows details on hover without a header meter", asy
   expect(app.texts()).toContain("System");
 });
 
+test("sidebar row shortcuts pin and archive threads without opening them", async () => {
+  const control = new Daemon();
+  await control.connect();
+  for (const item of JSON.parse(await control.listSessions()) as { id: string }[]) {
+    await control.request(
+      JSON.stringify({ method: "remove_session", session_id: item.id }),
+    );
+  }
+  await control.request(JSON.stringify({ method: "open_or_create_session", cwd: "/tmp" }));
+  const [saved] = JSON.parse(await control.listSessions()) as { id: string }[];
+  await control.request(
+    JSON.stringify({ method: "rename", session_id: saved.id, title: "Keep me" }),
+  );
+
+  const app = await open("./App.tsx", {
+    width: 1440,
+    height: 900,
+    platform: "linux",
+    storage: { "dot-code.pinned-sessions": JSON.stringify([saved.id]) },
+  });
+  await app.waitUntil(() => app.texts().includes("Connected"), { timeout: 20000 });
+  await app.waitUntil(() => app.texts().includes("Pinned"), { timeout: 5000 });
+  expect(app.shows("id:session-pin-" + saved.id)).toBe(true);
+  expect(app.shows("id:session-archive-" + saved.id)).toBe(true);
+  // Unpin: the Pinned group disappears and the id leaves storage.
+  await app.press("id:session-pin-" + saved.id);
+  await app.waitUntil(() => !app.texts().includes("Pinned"), { timeout: 3000 });
+  await app.waitUntil(() => app.storage()["dot-code.pinned-sessions"] === "[]", {
+    timeout: 3000,
+  });
+  // Archive: the row leaves the active list and the session is archived on disk.
+  await app.press("id:session-archive-" + saved.id);
+  await app.waitUntil(() => !app.shows("id:session-archive-" + saved.id), { timeout: 3000 });
+  await app.waitUntil(() => app.texts().includes("No threads yet"), { timeout: 3000 });
+  const archived = JSON.parse(await control.listSessions()) as { archived?: boolean }[];
+  expect(archived[0]?.archived).toBe(true);
+});
+
 test("a new thread stays a local draft until the first message is sent", async () => {
   const control = new Daemon();
   await control.connect();
