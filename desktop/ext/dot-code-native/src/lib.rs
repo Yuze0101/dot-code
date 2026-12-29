@@ -353,20 +353,27 @@ mod daemon {
         if let Ok(stream) = UnixStream::connect(&socket) {
             return Conn::from_stream(stream);
         }
-        let spawn_error = spawn_daemon(home).err();
         let deadline = Instant::now() + CONNECT_TIMEOUT;
+        let mut last_spawn: Option<Instant> = None;
+        let mut last_error = String::new();
         loop {
+            // Retry spawning while an old daemon releases the single-instance
+            // lock; a replacement spawned too early exits and needs another try.
+            if last_spawn.map_or(true, |at| at.elapsed() >= Duration::from_millis(300)) {
+                spawn_daemon(home)?;
+                last_spawn = Some(Instant::now());
+            }
             match UnixStream::connect(&socket) {
                 Ok(stream) => return Conn::from_stream(stream),
-                Err(error) => {
-                    if Instant::now() >= deadline {
-                        return Err(spawn_error.unwrap_or_else(|| {
-                            format!("daemon did not become ready at {}: {error}", socket.display())
-                        }));
-                    }
-                    std::thread::sleep(Duration::from_millis(50));
-                }
+                Err(error) => last_error = error.to_string(),
             }
+            if Instant::now() >= deadline {
+                return Err(format!(
+                    "daemon did not become ready at {}: {last_error}",
+                    socket.display()
+                ));
+            }
+            std::thread::sleep(Duration::from_millis(50));
         }
     }
 

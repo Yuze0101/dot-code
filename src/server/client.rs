@@ -427,46 +427,51 @@ impl Client {
 /// Spawn a detached daemon for `home` and wait until it accepts connections.
 pub fn spawn_daemon(home: &Home, extra_dirs: &[std::path::PathBuf]) -> Result<(), String> {
     ensure_run_dir(home)?;
-    let exe = Client::resolve_daemon_exe()?;
-    let mut command = Command::new(exe);
-    command.arg("daemon");
-    for dir in extra_dirs {
-        command.arg("--code-modes-dir").arg(dir);
-    }
-    command
-        .env("DOT_CODE_HOME", home.root())
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null());
-    // Detach from the launching terminal so the daemon outlives the client.
-    unsafe {
-        use std::os::unix::process::CommandExt as _;
-        command.pre_exec(|| {
-            if libc::setsid() == -1 {
-                return Err(std::io::Error::last_os_error());
-            }
-            Ok(())
-        });
-    }
-    let child = command
-        .spawn()
-        .map_err(|error| format!("cannot spawn daemon: {error}"))?;
-    // Drop the child handle; the daemon is detached and owns its own lock.
-    drop(child);
     let deadline = Instant::now() + Duration::from_secs(15);
+    let mut last_spawn: Option<Instant> = None;
+    let mut last_error = String::new();
     loop {
         match Client::connect(home) {
             Ok(client) => {
                 drop(client);
                 return Ok(());
             }
-            Err(error) => {
-                if Instant::now() >= deadline {
-                    return Err(format!("daemon did not become ready: {error}"));
-                }
-                std::thread::sleep(Duration::from_millis(50));
-            }
+            Err(error) => last_error = error.to_string(),
         }
+        // A daemon that is still shutting down can reject an immediate
+        // replacement (single-instance lock); retry spawning until the socket
+        // answers instead of waiting out the whole timeout on a dead child.
+        if last_spawn.map_or(true, |at| at.elapsed() >= Duration::from_millis(300)) {
+            let exe = Client::resolve_daemon_exe()?;
+            let mut command = Command::new(exe);
+            command.arg("daemon");
+            for dir in extra_dirs {
+                command.arg("--code-modes-dir").arg(dir);
+            }
+            command
+                .env("DOT_CODE_HOME", home.root())
+                .stdin(Stdio::null())
+                .stdout(Stdio::null())
+                .stderr(Stdio::null());
+            // Detach from the launching terminal so the daemon outlives the client.
+            unsafe {
+                use std::os::unix::process::CommandExt as _;
+                command.pre_exec(|| {
+                    if libc::setsid() == -1 {
+                        return Err(std::io::Error::last_os_error());
+                    }
+                    Ok(())
+                });
+            }
+            command
+                .spawn()
+                .map_err(|error| format!("cannot spawn daemon: {error}"))?;
+            last_spawn = Some(Instant::now());
+        }
+        if Instant::now() >= deadline {
+            return Err(format!("daemon did not become ready: {last_error}"));
+        }
+        std::thread::sleep(Duration::from_millis(50));
     }
 }
 

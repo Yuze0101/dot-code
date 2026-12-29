@@ -108,15 +108,19 @@ fn event_thread(
     cmd_rx: Receiver<RemoteCommand>,
     msg_tx: Sender<RemoteMessage>,
 ) {
-    let mut client = match connect_event_client(&home, &extra_dirs) {
-        Ok(client) => client,
-        Err(error) => {
-            let _ = msg_tx.send(RemoteMessage::Closed { error });
-            return;
+    let mut client = loop {
+        match connect_event_client(&home, &extra_dirs) {
+            Ok(client) => break client,
+            Err(error) => {
+                let _ = msg_tx.send(RemoteMessage::Error {
+                    message: format!("session daemon unavailable; reconnecting… ({error})"),
+                });
+                thread::sleep(Duration::from_millis(100));
+            }
         }
     };
-    // Attached sessions with their last processed cursor, for reconnect.
-    let mut attached: Vec<(String, Option<u64>)> = Vec::new();
+    // Attached sessions with their last processed cursor and writer flag, for reconnect.
+    let mut attached: Vec<(String, Option<u64>, bool)> = Vec::new();
     loop {
         loop {
             match cmd_rx.try_recv() {
@@ -131,8 +135,8 @@ fn event_thread(
                 }) {
                     Ok(attach) => {
                         let id = attach.session_id.clone();
-                        attached.retain(|(existing, _)| existing != &id);
-                        attached.push((id, Some(attach.cursor)));
+                        attached.retain(|(existing, _, _)| existing != &id);
+                        attached.push((id, Some(attach.cursor), writer));
                         if msg_tx.send(RemoteMessage::Attached { attach }).is_err() {
                             return;
                         }
@@ -144,7 +148,7 @@ fn event_thread(
                     }
                 },
                 Ok(RemoteCommand::Detach { session_id }) => {
-                    attached.retain(|(existing, _)| existing != &session_id);
+                    attached.retain(|(existing, _, _)| existing != &session_id);
                     let _ = client.detach(&session_id);
                 }
                 Err(TryRecvError::Empty) => break,
@@ -153,9 +157,9 @@ fn event_thread(
         }
         match client.next_event(Some(Duration::from_millis(50))) {
             Ok(Some(envelope)) => {
-                if let Some((_, cursor)) = attached
+                if let Some((_, cursor, _)) = attached
                     .iter_mut()
-                    .find(|(id, _)| id == &envelope.session_id)
+                    .find(|(id, _, _)| id == &envelope.session_id)
                 {
                     *cursor = Some(envelope.seq);
                 }
@@ -165,38 +169,46 @@ fn event_thread(
             }
             Ok(None) => {}
             Err(_) => {
-                // Daemon restarted or connection dropped: reconnect and
-                // re-attach every session from its last cursor.
-                let deadline = std::time::Instant::now() + Duration::from_secs(10);
-                let mut reconnected = None;
-                while std::time::Instant::now() < deadline {
-                    if let Ok(fresh) = connect_event_client(&home, &extra_dirs) {
-                        reconnected = Some(fresh);
-                        break;
+                // Daemon restarted or connection dropped: reconnect forever
+                // (auto-spawning a fresh daemon) and re-attach every session
+                // from its last cursor. The frontend stays usable without a
+                // manual restart.
+                let mut announced = false;
+                let mut fresh = loop {
+                    match connect_event_client(&home, &extra_dirs) {
+                        Ok(fresh) => break fresh,
+                        Err(error) => {
+                            if !announced {
+                                let _ = msg_tx.send(RemoteMessage::Error {
+                                    message: format!(
+                                        "session daemon disconnected; reconnecting… ({error})"
+                                    ),
+                                });
+                                announced = true;
+                            }
+                            thread::sleep(Duration::from_millis(100));
+                        }
                     }
-                    thread::sleep(Duration::from_millis(100));
-                }
-                let Some(mut fresh) = reconnected else {
-                    let _ = msg_tx.send(RemoteMessage::Closed {
-                        error: "session daemon connection lost".to_string(),
-                    });
-                    return;
                 };
                 let previous = std::mem::take(&mut attached);
-                for (session_id, cursor) in previous {
+                for (session_id, cursor, writer) in previous {
                     match fresh.attach(AttachRequest {
                         session_id: session_id.clone(),
                         cursor,
-                        writer: false,
+                        writer,
                     }) {
                         Ok(attach) => {
                             let id = attach.session_id.clone();
-                            attached.push((id, Some(attach.cursor)));
+                            attached.push((id, Some(attach.cursor), writer));
                             if msg_tx.send(RemoteMessage::Attached { attach }).is_err() {
                                 return;
                             }
                         }
-                        Err(_) => {}
+                        Err(error) => {
+                            let _ = msg_tx.send(RemoteMessage::Error {
+                                message: error.message,
+                            });
+                        }
                     }
                 }
                 client = fresh;
