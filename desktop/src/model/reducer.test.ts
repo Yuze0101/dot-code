@@ -7,7 +7,7 @@ import {
 } from "./reducer";
 import type { EventEnvelope, SessionSnapshot } from "./types";
 
-function snapshot(): SessionSnapshot {
+function snapshot(overrides: Partial<SessionSnapshot> = {}): SessionSnapshot {
   return {
     session_id: "s1",
     title: "Demo",
@@ -53,6 +53,7 @@ function snapshot(): SessionSnapshot {
         ],
       },
     },
+    ...overrides,
   };
 }
 
@@ -307,13 +308,9 @@ test("usage, effort, jobs, peers and user cells fold into session state", () => 
     }),
   );
   expect(state.peerAlerts[0]).toBe("Planner: ping");
-  // A new peer message is projected into the thread once, as a peer row.
-  const peerRow = state.rows[state.rows.length - 1];
-  expect(peerRow.kind).toBe("peer");
-  if (peerRow.kind === "peer") {
-    expect(peerRow.from).toBe("Planner");
-    expect(peerRow.text).toBe("ping");
-  }
+  // Peer inbox messages are tracked for alerts/dedupe without appending a
+  // duplicate row at the bottom; the chronological peer wake turn comes from
+  // transcript.json as a UserMessage below.
   // Repeating the same message does not duplicate the row.
   const beforeLen = state.rows.length;
   state = reduceEnvelope(
@@ -366,4 +363,146 @@ test("usage, effort, jobs, peers and user cells fold into session state", () => 
   const notice = state.rows[state.rows.length - 1];
   expect(notice.kind).toBe("notice");
   if (notice.kind === "notice") expect(notice.message).toContain("4 → 2");
+});
+
+test("peer wake turns already in the transcript are shown as peer rows in place", () => {
+  let state = stateFromSnapshot(
+    snapshot({
+      history: {
+        transcript_items: [
+          {
+            type: "message",
+            role: "user",
+            timestamp_ms: 1000,
+            content: [{ type: "input_text", text: "hello" }],
+          },
+          {
+            type: "message",
+            role: "assistant",
+            timestamp_ms: 2000,
+            content: [{ type: "output_text", text: "answer" }],
+          },
+          {
+            type: "message",
+            role: "user",
+            timestamp_ms: 3000,
+            content: [{ type: "input_text", text: "[peer message from Scout]\nping" }],
+          },
+          {
+            type: "message",
+            role: "assistant",
+            timestamp_ms: 4000,
+            content: [{ type: "output_text", text: "pong" }],
+          },
+        ],
+      },
+    }),
+    0,
+  );
+  expect(state.rows.map((row) => row.kind)).toEqual(["user", "assistant", "peer", "assistant"]);
+  state = reduceEnvelope(
+    state,
+    envelope(1, {
+      type: "peers_changed",
+      members: [],
+      messages: [
+        {
+          id: "m-ping",
+          from: "p1",
+          from_name: "Scout",
+          to: "me",
+          text: "ping",
+          timestamp_ms: 3000,
+        },
+      ],
+    }),
+  );
+  expect(state.rows.length).toBe(4);
+  expect(state.rows.map((row) => row.kind)).toEqual(["user", "assistant", "peer", "assistant"]);
+  const peer = state.rows[2];
+  if (peer.kind === "peer") {
+    expect(peer.from).toBe("Scout");
+    expect(peer.text).toBe("ping");
+  }
+});
+
+test("peer wake turns from the transcript stay in chronological order without duplicates", () => {
+  const state = stateFromSnapshot(
+    snapshot({
+      history: {
+        transcript_items: [
+          {
+            type: "message",
+            role: "user",
+            timestamp_ms: 1000,
+            content: [{ type: "input_text", text: "first user" }],
+          },
+          {
+            type: "message",
+            role: "assistant",
+            timestamp_ms: 2000,
+            content: [{ type: "output_text", text: "first answer" }],
+          },
+          {
+            type: "message",
+            role: "user",
+            timestamp_ms: 3000,
+            content: [{ type: "input_text", text: "[peer message from Scout]\nmiddle peer" }],
+          },
+          {
+            type: "message",
+            role: "assistant",
+            timestamp_ms: 4000,
+            content: [{ type: "output_text", text: "middle answer" }],
+          },
+          {
+            type: "message",
+            role: "user",
+            timestamp_ms: 5000,
+            content: [{ type: "input_text", text: "last user" }],
+          },
+          {
+            type: "message",
+            role: "assistant",
+            timestamp_ms: 6000,
+            content: [{ type: "output_text", text: "last answer" }],
+          },
+        ],
+      },
+    }),
+    0,
+  );
+  expect(state.rows.map((row) => row.kind)).toEqual([
+    "user",
+    "assistant",
+    "peer",
+    "assistant",
+    "user",
+    "assistant",
+  ]);
+  const peer = state.rows[2];
+  if (peer.kind === "peer") {
+    expect(peer.from).toBe("Scout");
+    expect(peer.text).toBe("middle peer");
+  }
+  // A peers_changed inbox projection does not append a second peer row.
+  const updated = reduceEnvelope(
+    state,
+    envelope(1, {
+      type: "peers_changed",
+      members: [],
+      messages: [
+        {
+          id: "m-middle",
+          from: "p1",
+          from_name: "Scout",
+          to: "me",
+          text: "middle peer",
+          timestamp_ms: 3000,
+        },
+      ],
+    }),
+  );
+  expect(updated.rows.length).toBe(state.rows.length);
+  expect(updated.rows.map((row) => row.kind)).toEqual(state.rows.map((row) => row.kind));
 });

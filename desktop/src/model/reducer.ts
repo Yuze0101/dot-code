@@ -595,16 +595,41 @@ function historyRows(snapshot: SessionSnapshot): HistoryProjection {
   };
 }
 
-export function stateFromSnapshot(snapshot: SessionSnapshot, cursor: number): SessionState {
+export function stateFromSnapshot(
+  snapshot: SessionSnapshot,
+  cursor: number,
+  previous?: SessionState,
+): SessionState {
   const projection = historyRows(snapshot);
   const jobs: WireJob[] = parseJobs(snapshot.jobs_running);
+  // A snapshot refresh can omit peer wake rows that arrived live (recent
+  // transcript history is capped). Keep their relative order ahead of the new
+  // history rows instead of letting them reappear at the bottom.
+  let rows = projection.rows;
+  if (previous && previous.sessionId === snapshot.session_id) {
+    const historyPeerKeys = new Set(
+      rows
+        .filter((row): row is Extract<Row, { kind: "peer" }> => row.kind === "peer")
+        .map((row) => row.from + "\0" + row.text.trim()),
+    );
+    const missing: Row[] = [];
+    for (const row of previous.rows) {
+      if (row.kind !== "peer") continue;
+      const key = row.from + "\0" + row.text.trim();
+      if (!historyPeerKeys.has(key)) {
+        missing.push(row);
+        historyPeerKeys.add(key);
+      }
+    }
+    if (missing.length) rows = [...missing, ...rows];
+  }
   return {
     sessionId: snapshot.session_id,
     title: snapshot.title || "New thread",
     cwd: snapshot.cwd || "",
     running: !!snapshot.running,
     streaming: !!snapshot.running,
-    rows: projection.rows,
+    rows,
     edits: editsFromHistory(snapshot.history?.edits),
     lastSeq: cursor || 0,
     nextRowId: projection.nextRowId,
@@ -675,7 +700,13 @@ function applyAgent(
           (row) => row.kind === "peer" && row.from === peer.from && row.text === peer.text,
         );
         if (duplicate) return state;
-        return appendPeer(state, peer.from, peer.text);
+        // Like the TUI's push_peer_message: a peer wake closes the current
+        // work block and starts a fresh turn below the peer row.
+        const now = timestampMs || Date.now();
+        const prior = state.running
+          ? finishTurnMeta(state, now, "completed", true)
+          : state;
+        return reconcilePeerRows(appendPeer(prior, peer.from, peer.text, now));
       }
       const rows = state.rows;
       const localIndex = rows.findIndex(
@@ -819,33 +850,18 @@ function applyEvent(
         const from = String(message.from_name || message.from || "peer");
         return from + ": " + String(message.text ?? "");
       });
-      // Project newly arrived peer messages into the thread like user
-      // messages, skipping ids already shown and duplicates of history rows
-      // parsed from the transcript. An in-flight turn closes above the peer
-      // message (like a mid-turn steer) and a fresh live block opens below it.
+      // Peer wake turns arrive in transcript.json in chronological order as
+      // `[peer message from X]` user prompts; historyRows projects them into
+      // in-place peer rows. peers_changed only records the message ids so we
+      // do not append duplicates at the bottom of the thread.
       const shown = new Set(state.shownPeerIds);
-      let next = state;
       for (const message of messages) {
         if (!message || typeof message !== "object") continue;
         const id = String(message.id ?? "");
-        if (!id || shown.has(id)) continue;
-        shown.add(id);
-        const from = peerLabel(message);
-        const text = String(message.text ?? "");
-        const already = next.rows.some(
-          (row) => row.kind === "peer" && row.from === from && row.text === text,
-        );
-        if (already) continue;
-        if (next.running) {
-          const now = timestampMs || Date.now();
-          const prior = finishTurnMeta(next, now, "completed", true);
-          next = appendPeer(prior, from, text, now);
-        } else {
-          next = appendPeer(next, from, text);
-        }
+        if (id) shown.add(id);
       }
       return {
-        ...next,
+        ...reconcilePeerRows(state),
         peerAlerts: alerts,
         shownPeerIds: [...shown],
       };
@@ -876,6 +892,29 @@ export function reduceEnvelope(state: SessionState, envelope: EventEnvelope): Se
   const lastSeq = Math.max(state.lastSeq, seq);
   if (next === state) return lastSeq === state.lastSeq ? state : { ...state, lastSeq };
   return next.lastSeq === lastSeq ? next : { ...next, lastSeq };
+}
+
+/** Peers wake turns can arrive twice: once from peers_changed and once as a
+ * `[peer message from X]` UserMessage. The canonical chronological order comes
+ * from the transcript snapshot; this removes duplicates and keeps peer rows in
+ * their transcript order when a snapshot refresh brings them in. */
+function reconcilePeerRows(state: SessionState): SessionState {
+  const rows = state.rows;
+  const seen = new Set<string>();
+  let changed = false;
+  const deduped: Row[] = [];
+  for (const row of rows) {
+    if (row.kind === "peer") {
+      const key = row.from + "\0" + row.text.trim();
+      if (seen.has(key)) {
+        changed = true;
+        continue;
+      }
+      seen.add(key);
+    }
+    deduped.push(row);
+  }
+  return changed ? { ...state, rows: deduped } : state;
 }
 
 /**
