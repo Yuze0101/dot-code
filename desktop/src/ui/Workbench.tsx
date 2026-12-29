@@ -133,6 +133,7 @@ function ChangesPanel() {
               </View>
               <ToneScrollArea padding={12} style={{ flex: 1 }}>
                 <ToneDiffViewer
+                  locale="en"
                   testID="diff-detail"
                   filename={edit.path}
                   hunks={parseUnifiedDiff(edit.diff, edit.path)}

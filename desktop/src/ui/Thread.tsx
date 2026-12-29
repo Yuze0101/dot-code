@@ -157,6 +157,7 @@ function ActivityEdits(props: { activity: WorkedActivity }) {
         >
           {open() ? (
             <ToneDiffViewer
+              locale="en"
               testID={"worked-diff-" + props.activity.id}
               files={diffFiles(props.activity)}
               collapseThreshold={4}
@@ -173,6 +174,7 @@ function ActivityView(props: { activity: WorkedActivity }) {
   return (
     <View style={{ width: "100%", gap: 4 }}>
       <ToneToolTrace
+        locale="en"
         testID={"worked-activity-" + props.activity.id}
         steps={traceSteps(props.activity.rows)}
         title={activityTitle(props.activity)}
@@ -188,12 +190,14 @@ function ActivityView(props: { activity: WorkedActivity }) {
 function reasoningView(item: Extract<WorkedItem, { kind: "reasoning" }>) {
   return (
     <ToneReasoningPanel
+      locale="en"
       testID={"worked-reasoning-" + item.id}
       status={item.streaming ? "thinking" : "done"}
       title={item.streaming ? "Reasoning" : "Thought"}
       defaultOpen={!!item.streaming}
       content={
         <ToneStreamMarkdown
+          locale="en"
           density={markdownDensity()}
           content={item.text}
           mode="static"
@@ -215,6 +219,7 @@ function narrationView(item: Extract<WorkedItem, { kind: "narration" }>) {
       }}
     >
       <ToneStreamMarkdown
+        locale="en"
         density={markdownDensity()}
         content={item.text}
         mode="static"
@@ -378,6 +383,7 @@ function WorkedTurnBlock(props: { turn: WorkedTurn }) {
     return (
       <View testID={"worked-final-" + turn().id} style={{ width: "100%" }}>
         <ToneStreamMarkdown
+          locale="en"
           density={markdownDensity()}
           content={answer.text}
           isAnimating={!!answer.streaming}
@@ -434,6 +440,7 @@ function rowToMessage(row: Row): ToneChatThreadMessage | null {
         role: "assistant",
         content: (
           <ToneStreamMarkdown
+            locale="en"
             density={markdownDensity()}
             content={row.text}
             isAnimating={!!row.streaming}
@@ -461,6 +468,7 @@ function rowToMessage(row: Row): ToneChatThreadMessage | null {
         content: (
           <View testID={"row-" + row.id} style={{ width: "100%" }}>
             <ToneToolTrace
+              locale="en"
               testID={"tool-" + row.callId}
               steps={traceSteps([row])}
               title={row.description || row.action || row.tool}
@@ -627,6 +635,7 @@ export function Thread(props: { fill?: boolean }) {
             </View>
           ) : null}
           <ToneChatThread
+            locale="en"
             testID="thread-list"
             messages={messages()}
             density={markdownDensity()}
