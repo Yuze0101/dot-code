@@ -4,11 +4,25 @@ Native NSH desktop client for dot-code, built with `nsh-tone`. It shares live
 sessions with the TUI through the local daemon.
 
 The layout is a clean Codex-style workbench: a minimal window bar with real
-platform window controls, a quiet sidebar with a "New thread" action over a
-flat thread list, a centered conversation column with inline tool cards and a
-standard composer, and a resizable Changes pane supplied by `ToneSplitPane`.
-Surfaces use the standard `nsh-tone` theme tokens (no glass layers); all
-widgets come from `nsh-tone`.
+platform window controls, a quiet sidebar with search + a "New thread" action
+over a flat thread list, a centered conversation column with inline tool cards
+and a standard composer, and a resizable inspector pane supplied by
+`ToneSplitPane` (Changes review and Context usage). Surfaces use the standard
+`nsh-tone` theme tokens (no glass layers); all widgets come from `nsh-tone`.
+
+## Features
+
+- Connect / auto-spawn the local daemon, flat thread list with search and
+  archived toggle, live event stream (text, reasoning, inline tool cards,
+  queued messages, peer alerts, running jobs).
+- Thread actions: inline rename, archive / unarchive, delete, clear / restore
+  context; model and reasoning-effort pickers backed by the daemon model
+  catalog; context usage meter and cost.
+- Command palette (`Cmd/Ctrl+K`) for thread, view, model and effort commands.
+- Resizable Changes inspector with reviewable diffs, and a Context inspector
+  with usage statistics.
+- Reconnect with exponential backoff, optimistic submit with rollback, and
+  frame-coalesced streaming updates.
 
 ## Run
 
@@ -38,23 +52,27 @@ isolated `DOT_CODE_HOME` so tests never touch `~/.dot-code`.
 ## Layout
 
 ```text
-App.tsx                       Window (hidden title bar, sidebar backdrop) + composition
+App.tsx                       Window (hidden title bar, sidebar backdrop) + composition + keymap
 src/model/types.ts            domain + wire types
 src/model/protocol.ts         JSON parsing and normalization helpers
 src/model/reducer.ts          pure snapshot/event -> SessionState reducer
-src/model/sessions.ts         flat session ordering (running first, then newest)
+src/model/sessions.ts         session ordering, search and filtering
+src/model/diff.ts             pure unified-diff parser
+src/model/models.ts           model/effort/formatting helpers
 src/store/daemon.ts           typed adapter over the Rust transport
+src/store/catalog.ts          model catalog + usage statistics
 src/store/session.ts          connection, sessions, event pump, actions
-src/store/ui.ts               local UI signals (input, panel, diff selection)
-src/ui/Chrome.tsx             ToneDesktopTitlebar with real window controls
-src/ui/Sidebar.tsx            flat sunken session list + daemon status
-src/ui/Conversation.tsx       session header + thread + composer column
-src/ui/Workspace.tsx          ToneSplitPane (conversation | changes)
-src/ui/Thread.tsx             conversation rows and empty/error states
-src/ui/Composer.tsx           TonePromptComposer column
-src/ui/Workbench.tsx          Changes pane (list + diff)
-src/ui/theme.ts               typed Token accessors
+src/store/ui.ts               local UI signals (input, panel, palette, filters)
+src/ui/theme.ts               typed token accessors
 src/ui/layout.ts              widths and resize limits
+src/ui/Chrome.tsx             ToneDesktopTitlebar with real window controls
+src/ui/Sidebar.tsx            search, flat sunken thread list + daemon status
+src/ui/Conversation.tsx       header (rename, model/effort, meter), jobs strip, thread, composer
+src/ui/Thread.tsx             conversation rows and empty/error states
+src/ui/Composer.tsx           TonePromptComposer with model/context controls
+src/ui/Workbench.tsx          Changes + Context inspector tabs
+src/ui/Workspace.tsx          ToneSplitPane (conversation | inspector)
+src/ui/Palette.tsx            ToneCommandDialog command palette
 ext/dot-code-native/          Rust JSON-RPC daemon client (two sockets)
 theme/tone.theme.json         nsh-tone theme tokens
 ```

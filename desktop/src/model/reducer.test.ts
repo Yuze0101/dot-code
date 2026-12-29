@@ -238,3 +238,92 @@ test("a 2000-delta streaming frame folds in one bounded pass", () => {
   expect(last.kind).toBe("assistant");
   if (last.kind === "assistant") expect(last.text.length).toBe(2000);
 });
+
+test("usage, effort, jobs, peers and user cells fold into session state", () => {
+  let state = stateFromSnapshot(snapshot(), 0);
+  state = reduceEnvelope(
+    state,
+    envelope(1, {
+      type: "agent",
+      event: {
+        UsageUpdated: {
+          usage: { input_tokens: 120, output_tokens: 40, cached_tokens: 20 },
+          context_tokens: 900,
+          context_window: 8000,
+          cost_usd: 0.0123,
+        },
+      },
+    }),
+  );
+  expect(state.contextTokens).toBe(900);
+  expect(state.contextWindow).toBe(8000);
+  expect(state.costUsd).toBe(0.0123);
+  expect(state.inputTokens).toBe(120);
+
+  state = reduceEnvelope(
+    state,
+    envelope(2, { type: "agent", event: { EffortChanged: { effort: "high" } } }),
+  );
+  expect(state.effort).toBe("high");
+
+  state = reduceEnvelope(
+    state,
+    envelope(3, {
+      type: "jobs_changed",
+      running: [{ id: 7, command: "sleep 5", state: "running" }],
+    }),
+  );
+  expect(state.jobs.length).toBe(1);
+  expect(state.jobs[0].command).toBe("sleep 5");
+
+  state = reduceEnvelope(
+    state,
+    envelope(4, {
+      type: "peers_changed",
+      members: [],
+      messages: [{ id: "m1", from: "p1", from_name: "Planner", to: "me", text: "ping" }],
+    }),
+  );
+  expect(state.peerAlerts[0]).toBe("Planner: ping");
+
+  state = reduceEnvelope(
+    state,
+    envelope(5, {
+      type: "user_cell",
+      cell: {
+        call_id: "cell-1",
+        tool: "javascript",
+        code: "1 + 1",
+        status: 0,
+        output: "2",
+        duration_ms: 5,
+      },
+    }),
+  );
+  const cell = state.rows[state.rows.length - 1];
+  expect(cell.kind).toBe("tool");
+  if (cell.kind === "tool") {
+    expect(cell.action).toBe("run");
+    expect(cell.code).toBe("1 + 1");
+    expect(cell.outputPreview).toBe("2");
+  }
+
+  state = reduceEnvelope(
+    state,
+    envelope(6, {
+      type: "agent",
+      event: {
+        ContextEdited: {
+          accepted: true,
+          before_items: 4,
+          after_items: 2,
+          before_tokens: 300,
+          after_tokens: 150,
+        },
+      },
+    }),
+  );
+  const notice = state.rows[state.rows.length - 1];
+  expect(notice.kind).toBe("notice");
+  if (notice.kind === "notice") expect(notice.message).toContain("4 → 2");
+});

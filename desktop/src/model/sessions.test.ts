@@ -1,5 +1,5 @@
 import { expect, test } from "nsh/test";
-import { sortSessions } from "./sessions";
+import { filterSessions, sortSessions } from "./sessions";
 import type { SessionMeta } from "./types";
 
 function meta(id: string, updated: number, archived = false): SessionMeta {
@@ -18,4 +18,23 @@ test("sessions are flat, newest first, archived hidden", () => {
 test("a running active session sorts first", () => {
   const list = sortSessions([meta("old", 10), meta("newer", 30)], "old", true);
   expect(list.map((item) => item.id)).toEqual(["old", "newer"]);
+});
+
+test("search matches title and workspace, and archived rows are opt-in", () => {
+  const list = [
+    meta("a", 10),
+    meta("b", 30),
+    { ...meta("c", 20), title: "Refactor desktop", cwd: "/repo/desktop" },
+    meta("z", 99, true),
+  ];
+  expect(
+    filterSessions(list, null, false, { query: "desktop" }).map((item) => item.id),
+  ).toEqual(["c"]);
+  expect(
+    filterSessions(list, null, false, {}).map((item) => item.id),
+  ).toEqual(["b", "c", "a"]);
+  expect(
+    filterSessions(list, null, false, { includeArchived: true }).map((item) => item.id),
+  ).toEqual(["b", "c", "a", "z"]);
+  expect(filterSessions(list, null, false, { query: "zzz" }).length).toBe(0);
 });

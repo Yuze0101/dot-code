@@ -3,10 +3,11 @@ import {
   ToneBadge,
   ToneButton,
   ToneEmptyState,
+  ToneInput,
   ToneSidebarNav,
   type ToneSidebarNavGroup,
 } from "nsh-tone";
-import { sortSessions } from "../model/sessions";
+import { archivedCount, filterSessions } from "../model/sessions";
 import {
   activeSessionId,
   connection,
@@ -16,23 +17,43 @@ import {
   sessionBusy,
   sessions,
 } from "../store/session";
+import { showArchived, sidebarQuery } from "../store/ui";
 import { borderSubtle, panelSurface } from "./theme";
 import { SIDEBAR_WIDTH } from "./layout";
 
 function buildGroups(): ToneSidebarNavGroup[] {
-  const items = sortSessions(sessions(), activeSessionId(), sessionBusy()).map((item) => ({
+  const active = filterSessions(sessions(), activeSessionId(), sessionBusy(), {
+    query: sidebarQuery(),
+    includeArchived: false,
+  }).map((item) => ({
     id: item.id,
     label: item.title || "Untitled session",
     icon: "message-square" as const,
     badge: item.id === activeSessionId() && sessionBusy() ? "…" : undefined,
   }));
-  return items.length ? [{ items }] : [];
+  const groups: ToneSidebarNavGroup[] = [];
+  if (active.length > 0) groups.push({ label: "Threads", items: active });
+  if (showArchived()) {
+    const archived = filterSessions(sessions(), activeSessionId(), false, {
+      query: sidebarQuery(),
+      includeArchived: true,
+    })
+      .filter((item) => item.archived)
+      .map((item) => ({
+        id: item.id,
+        label: item.title || "Untitled session",
+        icon: "archive" as const,
+      }));
+    if (archived.length > 0) groups.push({ label: "Archived", items: archived });
+  }
+  return groups;
 }
 
-/** Quiet Codex-style sidebar: a New thread action over a flat session list. */
+/** Quiet Codex-style sidebar: search, New thread and a flat session list. */
 export function Sidebar() {
   const groups = computed(() => buildGroups());
-  const count = computed(() => sortSessions(sessions(), null, false).length);
+  const count = computed(() => groups().reduce((sum, group) => sum + group.items.length, 0));
+  const archived = computed(() => archivedCount(sessions()));
 
   return (
     <View
@@ -46,7 +67,7 @@ export function Sidebar() {
         borderRightColor: borderSubtle(),
       }}
     >
-      <View style={{ padding: 12 }}>
+      <View style={{ padding: 12, gap: 8 }}>
         <ToneButton
           testID="new-session"
           icon="plus"
@@ -56,15 +77,31 @@ export function Sidebar() {
           fullWidth
           onPress={() => void newSession()}
         />
+        <ToneInput
+          testID="session-search"
+          value={sidebarQuery()}
+          onChange={({ value }) => sidebarQuery.set(value)}
+          placeholder="Search threads"
+          size="sm"
+          surface="ghost"
+          leadingIcon="search"
+          clearable
+          onClear={() => sidebarQuery.set("")}
+          accessibilityLabel="Search threads"
+        />
       </View>
 
       <View style={{ flex: 1, minHeight: 0 }}>
         {count() === 0 ? (
           <ToneEmptyState
             compact
-            icon="message-square"
-            title="No threads yet"
-            description="Start a conversation and it will appear here."
+            icon={sidebarQuery().trim() ? "search" : "message-square"}
+            title={sidebarQuery().trim() ? "No matching threads" : "No threads yet"}
+            description={
+              sidebarQuery().trim()
+                ? "Try a different search."
+                : "Start a conversation and it will appear here."
+            }
           />
         ) : (
           <ToneSidebarNav
@@ -77,12 +114,12 @@ export function Sidebar() {
         )}
       </View>
 
-      <SidebarFooter />
+      <SidebarFooter archivedCount={archived()} />
     </View>
   );
 }
 
-function SidebarFooter() {
+function SidebarFooter(props: { archivedCount: number }) {
   const label = () => {
     const status = connection().status;
     if (status === "ready") return "Connected";
@@ -115,6 +152,20 @@ function SidebarFooter() {
         size="sm"
       />
       <View style={{ flex: 1 }} />
+      {props.archivedCount > 0 || showArchived() ? (
+        <ToneButton
+          testID="toggle-archived"
+          icon="archive"
+          variant={showArchived() ? "secondary" : "ghost"}
+          size="icon-xs"
+          accessibilityLabel={
+            showArchived()
+              ? "Hide archived threads"
+              : "Show archived threads (" + props.archivedCount + ")"
+          }
+          onPress={() => showArchived.set(!showArchived())}
+        />
+      ) : null}
       <ToneButton
         testID="refresh-sessions"
         icon="refresh-cw"

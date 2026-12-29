@@ -5,8 +5,9 @@ import { ToneApp } from "nsh-tone";
 import { Chrome } from "./src/ui/Chrome";
 import { Sidebar } from "./src/ui/Sidebar";
 import { Workspace } from "./src/ui/Workspace";
+import { Palette } from "./src/ui/Palette";
 import { bootstrap, newSession } from "./src/store/session";
-import { togglePanel } from "./src/store/ui";
+import { togglePalette, togglePanel } from "./src/store/ui";
 import { TITLEBAR_HEIGHT } from "./src/ui/layout";
 
 function App() {
@@ -21,6 +22,7 @@ function App() {
   keymap.bind({
     "mod+n": () => void newSession(),
     "mod+b": togglePanel,
+    "mod+k": togglePalette,
     "mod+shift+l": () => setColorScheme(colorScheme() === "dark" ? "light" : "dark"),
   });
 
@@ -32,6 +34,7 @@ function App() {
           <Sidebar />
           <Workspace />
         </View>
+        <Palette />
       </View>
     </ToneApp>
   );

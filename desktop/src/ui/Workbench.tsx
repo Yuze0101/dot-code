@@ -1,4 +1,4 @@
-import { computed, View } from "nsh";
+import { computed, Text, View } from "nsh";
 import {
   ToneBadge,
   ToneButton,
@@ -7,12 +7,26 @@ import {
   ToneHoverHighlight,
   ToneLabel,
   ToneScrollArea,
+  ToneTabs,
   type ToneHoverHighlightItem,
+  type ToneTabItem,
 } from "nsh-tone";
-import { sessionEdits } from "../store/session";
-import { activeEditFile, setPanelOpen } from "../store/ui";
+import { contextPercent, formatCompact, formatCost, formatDuration } from "../model/models";
+import { stats } from "../store/catalog";
+import {
+  clearActiveContext,
+  restoreActiveContext,
+  sessionContextTokens,
+  sessionContextWindow,
+  sessionCostUsd,
+  sessionEdits,
+  sessionModel,
+  sessionTool,
+  sessionCwd,
+} from "../store/session";
+import { activeEditFile, rightTab, setPanelOpen } from "../store/ui";
 import type { EditFile } from "../model/types";
-import { borderSubtle } from "./theme";
+import { borderSubtle, ink, inkMuted } from "./theme";
 
 function fileName(path: string): string {
   const parts = path.split("/").filter(Boolean);
@@ -35,89 +49,228 @@ function ChangesPanel() {
     })),
   );
 
-  return (
-    <View style={{ flex: 1, minHeight: 0 }}>
-      {edits().length === 0 ? (
-        <View style={{ flex: 1, minHeight: 0, paddingTop: 12 }}>
-          <ToneEmptyState
-            compact
-            icon="file-diff"
-            title="No changes yet"
-            description="File edits from tool calls will appear here as reviewable diffs."
+  if (edits().length === 0) {
+    return (
+      <View style={{ flex: 1, minHeight: 0, paddingTop: 12 }}>
+        <ToneEmptyState
+          compact
+          icon="file-diff"
+          title="No changes yet"
+          description="File edits from tool calls will appear here as reviewable diffs."
+        />
+      </View>
+    );
+  }
+
+  if (selected()) {
+    const edit = selected()!;
+    return (
+      <View style={{ flex: 1, minHeight: 0 }}>
+        <View
+          style={{
+            flexDirection: "row",
+            alignItems: "center",
+            gap: 8,
+            paddingHorizontal: 12,
+            paddingVertical: 8,
+          }}
+        >
+          <ToneButton
+            testID="changes-back"
+            icon="arrow-left"
+            variant="ghost"
+            size="sm"
+            label="All files"
+            onPress={() => activeEditFile.set(null)}
+          />
+          <ToneLabel
+            label={fileName(edit.path)}
+            size="sm"
+            style={{ flex: 1 }}
+          />
+          <ToneBadge
+            label={"+" + edit.added + " -" + edit.removed}
+            tone="neutral"
+            variant="outline"
+            size="sm"
           />
         </View>
-      ) : selected() ? (
-        <View style={{ flex: 1, minHeight: 0 }}>
-          <View
-            style={{
-              flexDirection: "row",
-              alignItems: "center",
-              gap: 8,
-              paddingHorizontal: 12,
-              paddingVertical: 8,
-            }}
-          >
-            <ToneButton
-              testID="changes-back"
-              icon="arrow-left"
-              variant="ghost"
-              size="sm"
-              label="All files"
-              onPress={() => activeEditFile.set(null)}
-            />
-            <ToneLabel
-              label={fileName(selected()!.path)}
-              size="sm"
-              style={{ flex: 1 }}
-            />
-            <ToneBadge
-              label={"+" + selected()!.added + " -" + selected()!.removed}
-              tone="neutral"
-              variant="outline"
-              size="sm"
-            />
-          </View>
-          <ToneScrollArea padding={0} style={{ flex: 1 }}>
-            <ToneCodeBlock
-              testID="diff-detail"
-              title={selected()!.path}
-              language="diff"
-              code={selected()!.diff}
-              collapsible
-              maxVisibleLines={40}
-              showLineNumbers={false}
-              showWrapToggle
-              copyable
-              style={{ width: "100%" }}
-            />
-          </ToneScrollArea>
-        </View>
-      ) : (
-        <ToneScrollArea padding={12} style={{ flex: 1 }}>
-          <View style={{ gap: 8 }}>
-            <ToneLabel
-              label={
-                edits().length + " changed file" + (edits().length === 1 ? "" : "s")
-              }
-              size="sm"
-              tone="muted"
-            />
-            <ToneHoverHighlight
-              testID="changed-files"
-              role="listbox"
-              ariaLabel="Changed files"
-              activeId={activeEditFile() ?? undefined}
-              items={fileItems()}
-              onSelect={(id) => activeEditFile.set(id)}
-            />
-          </View>
+        <ToneScrollArea padding={0} style={{ flex: 1 }}>
+          <ToneCodeBlock
+            testID="diff-detail"
+            title={edit.path}
+            language="diff"
+            code={edit.diff}
+            collapsible
+            maxVisibleLines={40}
+            showLineNumbers={false}
+            showWrapToggle
+            copyable
+            style={{ width: "100%" }}
+          />
         </ToneScrollArea>
-      )}
+      </View>
+    );
+  }
+
+  return (
+    <ToneScrollArea padding={12} style={{ flex: 1 }}>
+      <View style={{ gap: 8 }}>
+        <ToneLabel
+          label={edits().length + " changed file" + (edits().length === 1 ? "" : "s")}
+          size="sm"
+          tone="muted"
+        />
+        <ToneHoverHighlight
+          testID="changed-files"
+          role="listbox"
+          ariaLabel="Changed files"
+          activeId={activeEditFile() ?? undefined}
+          items={fileItems()}
+          onSelect={(id) => activeEditFile.set(id)}
+        />
+      </View>
+    </ToneScrollArea>
+  );
+}
+
+function InfoRow(props: { label: string; value: string; testID?: string }) {
+  return (
+    <View
+      testID={props.testID}
+      style={{
+        flexDirection: "row",
+        alignItems: "center",
+        justifyContent: "space-between",
+        gap: 12,
+        paddingVertical: 3,
+      }}
+    >
+      <Text style={{ fontSize: 12, color: inkMuted() }}>{props.label}</Text>
+      <Text
+        style={{
+          fontSize: 12,
+          color: ink(),
+          flexShrink: 1,
+          numberOfLines: 1,
+          textAlign: "right",
+        }}
+      >
+        {props.value}
+      </Text>
     </View>
   );
 }
 
-/** Changes pane content; the split pane supplies its nested glass surface. */
+function ContextPanel() {
+  const summary = () => stats();
+  const window = () =>
+    sessionContextWindow() ?? 0;
+  const used = () => sessionContextTokens();
+  const pct = () => contextPercent(used(), window());
+  const inputTokens = () => summary()?.input_tokens ?? 0;
+  const outputTokens = () => summary()?.output_tokens ?? 0;
+  const cachedTokens = () => summary()?.cached_tokens ?? 0;
+  const cost = () => sessionCostUsd() ?? summary()?.cost_usd ?? null;
+  const hasUsage = () =>
+    used() > 0 ||
+    inputTokens() > 0 ||
+    outputTokens() > 0 ||
+    (summary()?.turns ?? 0) > 0;
+
+  return (
+    <ToneScrollArea padding={12} style={{ flex: 1 }}>
+      <View testID="context-panel" style={{ gap: 14 }}>
+        <View style={{ gap: 4 }}>
+          <ToneLabel label="Context" size="sm" tone="muted" />
+          <InfoRow
+            testID="context-window"
+            label="Used / window"
+            value={
+              formatCompact(used()) +
+              " / " +
+              (window() > 0 ? formatCompact(window()) : "—") +
+              (window() > 0 ? " (" + pct() + "%)" : "")
+            }
+          />
+          <InfoRow label="Input tokens" value={formatCompact(inputTokens())} />
+          <InfoRow label="Output tokens" value={formatCompact(outputTokens())} />
+          <InfoRow label="Cached tokens" value={formatCompact(cachedTokens())} />
+          <InfoRow label="Cost" value={formatCost(cost())} />
+          <View style={{ flexDirection: "row", gap: 8, paddingTop: 6 }}>
+            <ToneButton
+              testID="clear-context"
+              variant="secondary"
+              size="sm"
+              label="Clear context"
+              onPress={() => void clearActiveContext()}
+            />
+            <ToneButton
+              testID="restore-context"
+              variant="ghost"
+              size="sm"
+              label="Restore"
+              onPress={() => void restoreActiveContext()}
+            />
+          </View>
+        </View>
+
+        <View style={{ gap: 4 }}>
+          <ToneLabel label="Usage" size="sm" tone="muted" />
+          {hasUsage() ? (
+            <>
+              <InfoRow label="Turns" value={String(summary()?.turns ?? 0)} />
+              <InfoRow label="Tool calls" value={String(summary()?.tool_calls ?? 0)} />
+              <InfoRow
+                label="Avg turn"
+                value={formatDuration(summary()?.avg_turn_ms ?? 0)}
+              />
+              <InfoRow
+                label="Cache hit rate"
+                value={
+                  summary()?.cache_hit_rate !== undefined
+                    ? Math.round((summary()?.cache_hit_rate ?? 0) * 100) + "%"
+                    : "—"
+                }
+              />
+              <InfoRow
+                label="Edited files"
+                value={String(summary()?.edited_files ?? 0)}
+              />
+              <InfoRow
+                label="Lines"
+                value={
+                  "+" +
+                  String(summary()?.lines_added ?? 0) +
+                  " -" +
+                  String(summary()?.lines_removed ?? 0)
+                }
+              />
+            </>
+          ) : (
+            <Text style={{ fontSize: 12, color: inkMuted() }}>
+              Usage and cost appear after the first turn.
+            </Text>
+          )}
+        </View>
+
+        <View style={{ gap: 4 }}>
+          <ToneLabel label="Thread" size="sm" tone="muted" />
+          <InfoRow label="Tool" value={sessionTool()} />
+          <InfoRow label="Model" value={sessionModel() ?? "default"} />
+          <InfoRow label="Workspace" value={sessionCwd() || "—"} />
+        </View>
+      </View>
+    </ToneScrollArea>
+  );
+}
+
+const TABS: ToneTabItem[] = [
+  { id: "changes", label: "Changes", icon: "file-diff" },
+  { id: "context", label: "Context", icon: "sliders-horizontal" },
+];
+
+/** Right pane: changes review and context/usage inspector. */
 export function WorkbenchContent() {
   return (
     <View
@@ -129,13 +282,22 @@ export function WorkbenchContent() {
           flexDirection: "row",
           alignItems: "center",
           gap: 8,
-          paddingHorizontal: 14,
-          paddingVertical: 12,
+          paddingHorizontal: 12,
+          paddingVertical: 8,
           borderBottomWidth: 1,
           borderBottomColor: borderSubtle(),
         }}
       >
-        <ToneLabel label="Changes" size="md" style={{ flex: 1 }} />
+        <View style={{ flex: 1, minWidth: 0 }}>
+          <ToneTabs
+            testID="workbench-tabs"
+            items={TABS}
+            value={rightTab()}
+            onChange={({ value }) => rightTab.set(value as "changes" | "context")}
+            variant="segmented"
+            accessibilityLabel="Inspector tabs"
+          />
+        </View>
         <ToneBadge
           testID="changes-count"
           count={sessionEdits().length}
@@ -152,7 +314,7 @@ export function WorkbenchContent() {
           onPress={() => setPanelOpen(false)}
         />
       </View>
-      <ChangesPanel />
+      {rightTab() === "changes" ? <ChangesPanel /> : <ContextPanel />}
     </View>
   );
 }

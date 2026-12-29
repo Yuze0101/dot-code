@@ -6,6 +6,7 @@ import type {
   SessionState,
   ToolRow,
   ToolStatus,
+  WireJob,
 } from "./types";
 import {
   clip,
@@ -13,6 +14,7 @@ import {
   normalizeEdits,
   normalizeTable,
   parseArgs,
+  parseJobs,
   payloadLimits,
   textFromContent,
 } from "./protocol";
@@ -31,6 +33,18 @@ export function initialState(): SessionState {
     edits: [],
     lastSeq: 0,
     nextRowId: 1,
+    model: null,
+    effort: null,
+    tool: "auto",
+    tools: [],
+    contextTokens: 0,
+    contextWindow: null,
+    costUsd: null,
+    inputTokens: 0,
+    outputTokens: 0,
+    cachedTokens: 0,
+    jobs: [],
+    peerAlerts: [],
   };
 }
 
@@ -61,6 +75,11 @@ function appendNotice(state: SessionState, message: string): SessionState {
 
 function appendError(state: SessionState, message: string): SessionState {
   return appendRow(state, "error", (id) => ({ kind: "error", id, message }));
+}
+
+/** Append a local notice row (used for client-side confirmations). */
+export function addNotice(state: SessionState, message: string): SessionState {
+  return appendNotice(state, message);
 }
 
 function appendUser(state: SessionState, text: string, local = false): SessionState {
@@ -215,6 +234,30 @@ function applyToolFinished(state: SessionState, data: Record<string, any>): Sess
   return mergeEdits({ ...state, rows, nextRowId }, incoming);
 }
 
+function applyUserCell(state: SessionState, data: Record<string, any>): SessionState {
+  const statusCode = Number(data.status ?? 0);
+  const row: ToolRow = {
+    kind: "tool",
+    id: "cell-" + state.nextRowId,
+    callId: String(data.call_id ?? "cell-" + state.nextRowId),
+    tool: String(data.tool ?? "tool"),
+    action: "run",
+    description: "Run cell",
+    code: clip(String(data.code ?? ""), payloadLimits.toolCode),
+    status: statusCode === 0 ? "success" : "error",
+    exitCode: statusCode,
+    durationMs: Number(data.duration_ms ?? 0),
+    outputPreview: clip(String(data.output ?? ""), payloadLimits.toolOutput),
+    table: normalizeTable(data.table),
+    edits: [],
+  };
+  return {
+    ...state,
+    rows: [...finishStreaming(state.rows), row],
+    nextRowId: state.nextRowId + 1,
+  };
+}
+
 function historyRows(snapshot: SessionSnapshot): { rows: Row[]; nextRowId: number } {
   const items = snapshot.history?.transcript_items ?? [];
   const rows: Row[] = [];
@@ -254,6 +297,19 @@ function historyRows(snapshot: SessionSnapshot): { rows: Row[]; nextRowId: numbe
       }
       continue;
     }
+    if (item.type === "reasoning") {
+      const summary = Array.isArray(item.summary)
+        ? item.summary
+            .map((part: any) => (part && typeof part === "object" ? String(part.text ?? "") : String(part ?? "")))
+            .filter(Boolean)
+            .join("\n")
+        : "";
+      const text = (summary || textFromContent(item.content)).trim();
+      if (text) {
+        rows.push({ kind: "reasoning", id: "history-" + historyIndex++, text });
+      }
+      continue;
+    }
     if (item.type === "message" && (item.role === "user" || item.role === "assistant")) {
       const text = textFromContent(item.content).trim();
       if (!text) continue;
@@ -283,6 +339,7 @@ function historyRows(snapshot: SessionSnapshot): { rows: Row[]; nextRowId: numbe
 
 export function stateFromSnapshot(snapshot: SessionSnapshot, cursor: number): SessionState {
   const { rows, nextRowId } = historyRows(snapshot);
+  const jobs: WireJob[] = parseJobs(snapshot.jobs_running);
   return {
     sessionId: snapshot.session_id,
     title: snapshot.title || "New session",
@@ -293,6 +350,18 @@ export function stateFromSnapshot(snapshot: SessionSnapshot, cursor: number): Se
     edits: editsFromHistory(snapshot.history?.edits),
     lastSeq: cursor || 0,
     nextRowId,
+    model: snapshot.model ?? null,
+    effort: snapshot.effort ?? null,
+    tool: snapshot.tool || "auto",
+    tools: Array.isArray(snapshot.tools) ? snapshot.tools.map(String) : [],
+    contextTokens: 0,
+    contextWindow: snapshot.context_window_override ?? null,
+    costUsd: null,
+    inputTokens: 0,
+    outputTokens: 0,
+    cachedTokens: 0,
+    jobs,
+    peerAlerts: Array.isArray(snapshot.peer_alerts) ? snapshot.peer_alerts.map(String) : [],
   };
 }
 
@@ -338,6 +407,39 @@ function applyAgent(state: SessionState, event: Record<string, any>): SessionSta
       return applyToolStarted(state, data);
     case "ToolFinished":
       return applyToolFinished(state, data);
+    case "UsageUpdated": {
+      const usage = data.usage && typeof data.usage === "object" ? data.usage : {};
+      const window = Number(data.context_window ?? 0);
+      const cost = data.cost_usd === null || data.cost_usd === undefined
+        ? state.costUsd
+        : Number(data.cost_usd);
+      return {
+        ...state,
+        contextTokens: Number(data.context_tokens ?? state.contextTokens),
+        contextWindow: window > 0 ? window : state.contextWindow,
+        costUsd: Number.isFinite(cost as number) ? (cost as number) : state.costUsd,
+        inputTokens: Number(usage.input_tokens ?? state.inputTokens),
+        outputTokens: Number(usage.output_tokens ?? state.outputTokens),
+        cachedTokens: Number(usage.cached_tokens ?? state.cachedTokens),
+      };
+    }
+    case "EffortChanged":
+      return { ...state, effort: data.effort === null || data.effort === undefined ? null : String(data.effort) };
+    case "ContextEdited": {
+      if (data.error) {
+        return appendError(state, String(data.error));
+      }
+      const before = Number(data.before_items ?? 0);
+      const after = Number(data.after_items ?? 0);
+      const beforeTokens = Number(data.before_tokens ?? 0);
+      const afterTokens = Number(data.after_tokens ?? 0);
+      const message =
+        "Context " +
+        (data.accepted === false ? "edit rejected" : "edited") +
+        " (" + before + " → " + after + " items, " +
+        beforeTokens + " → " + afterTokens + " tokens)";
+      return appendNotice(state, message);
+    }
     case "Notice":
       return data.message ? appendNotice(state, String(data.message)) : state;
     case "PeerConflict":
@@ -363,6 +465,18 @@ function applyEvent(state: SessionState, event: Record<string, any>): SessionSta
   switch (event.type) {
     case "agent":
       return applyAgent(state, event.event);
+    case "user_cell":
+      return event.cell ? applyUserCell(state, event.cell) : state;
+    case "jobs_changed":
+      return { ...state, jobs: parseJobs(event.running) };
+    case "peers_changed": {
+      const messages = Array.isArray(event.messages) ? event.messages : [];
+      const alerts = messages.slice(-5).map((message: any) => {
+        const from = String(message.from_name || message.from || "peer");
+        return from + ": " + String(message.text ?? "");
+      });
+      return { ...state, peerAlerts: alerts };
+    }
     case "turn_finished": {
       if (event.error) {
         const withError = appendError(state, String(event.error));

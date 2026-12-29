@@ -2,10 +2,13 @@ import type {
   AttachResponse,
   EditFile,
   EventEnvelope,
+  ModelInfo,
   SessionHistory,
   SessionMeta,
   SessionSnapshot,
+  StatsSummary,
   ToolTable,
+  WireJob,
 } from "./types";
 
 const MAX_DIFF_CHARS = 20_000;
@@ -44,6 +47,11 @@ export function parseSessions(raw: string): SessionMeta[] {
   return Array.isArray(value) ? (value as SessionMeta[]) : [];
 }
 
+export function parseModels(raw: string): ModelInfo[] {
+  const value = parseJson<unknown>(raw, []);
+  return Array.isArray(value) ? (value as ModelInfo[]) : [];
+}
+
 export function parseSnapshot(raw: string): SessionSnapshot {
   const value = parseJson<SessionSnapshot | null>(raw, null);
   if (!value || typeof value !== "object") {
@@ -63,6 +71,20 @@ export function parseAttach(raw: string): AttachResponse {
 export function parseEvents(raw: string): EventEnvelope[] {
   const value = parseJson<unknown>(raw, []);
   return Array.isArray(value) ? (value as EventEnvelope[]) : [];
+}
+
+export function parseStats(raw: string): StatsSummary | null {
+  const value = parseJson<Record<string, any> | null>(raw, null);
+  if (!value || typeof value !== "object") return null;
+  const summary = value.summary;
+  return summary && typeof summary === "object" ? (summary as StatsSummary) : null;
+}
+
+export function parseJobs(raw: unknown): WireJob[] {
+  if (!Array.isArray(raw)) return [];
+  return raw
+    .filter((item) => item && typeof item === "object")
+    .map((item) => item as WireJob);
 }
 
 export function textFromContent(content: unknown): string {
@@ -137,4 +159,9 @@ export function normalizeTable(raw: unknown): ToolTable | undefined {
       )
     : [];
   return { columns, rows };
+}
+
+export function normalizeNumber(raw: unknown): number {
+  const value = Number(raw ?? 0);
+  return Number.isFinite(value) ? value : 0;
 }

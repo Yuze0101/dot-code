@@ -16,10 +16,9 @@ function clampWidth(value: number): number {
 }
 
 /**
- * Main area: a ToneSplitPane between the conversation and a quiet Changes
- * pane. The split pane supplies the draggable divider, collapse button,
- * restore pill and keyboard stepping; LayoutAnimation animates the open/close
- * width change.
+ * Main area: a ToneSplitPane between the conversation and the inspector.
+ * The split pane supplies the draggable divider, collapse button, restore
+ * pill and keyboard stepping; LayoutAnimation animates the open/close width.
  */
 export function Workspace() {
   const containerWidth = computed(() =>

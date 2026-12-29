@@ -8,15 +8,77 @@ export interface ConnectionState {
   home: string;
 }
 
+export interface Usage {
+  input_tokens: number;
+  output_tokens: number;
+  cached_tokens: number;
+}
+
+export interface ModelInfo {
+  id: string;
+  display_name?: string | null;
+  context_window?: number | null;
+  reasoning_efforts?: string[] | null;
+}
+
+export interface WireJob {
+  id: number;
+  command: string;
+  state: string;
+  lifetime?: string;
+  exit_code?: number | null;
+  pid?: number;
+  elapsed_s?: number;
+  finished_at_ms?: number | null;
+  output_path?: string;
+}
+
+export interface PeerMessage {
+  id: string;
+  from: string;
+  from_name?: string;
+  to: string;
+  text: string;
+  timestamp_ms?: number;
+}
+
+export interface StatsSummary {
+  turns?: number;
+  completed?: number;
+  cancelled?: number;
+  errors?: number;
+  duration_ms?: number;
+  avg_turn_ms?: number;
+  model_requests?: number;
+  tool_calls?: number;
+  input_tokens?: number;
+  output_tokens?: number;
+  cached_tokens?: number;
+  cost_usd?: number;
+  cache_hit_rate?: number;
+  output_tokens_per_sec?: number;
+  edited_files?: number;
+  lines_added?: number;
+  lines_removed?: number;
+  priced_turns?: number;
+}
+
 export interface SessionMeta {
   id: string;
   title: string;
   cwd: string;
+  name?: string | null;
+  role?: string | null;
   created_at_ms?: number;
   updated_at_ms?: number;
-  archived?: boolean;
+  tool?: string;
+  model?: string | null;
+  reasoning_effort?: string | null;
+  context_window_override?: number | null;
   turns?: number;
   calls?: number;
+  archived?: boolean;
+  title_auto?: boolean;
 }
 
 export type ToolStatus = "running" | "success" | "error";
@@ -69,8 +131,17 @@ export interface SessionSnapshot {
   session_id: string;
   title: string;
   cwd: string;
-  running: boolean;
+  tool?: string;
+  model?: string | null;
+  effort?: string | null;
+  name?: string | null;
+  role?: string | null;
+  context_window_override?: number | null;
   archived?: boolean;
+  tools?: string[];
+  running: boolean;
+  jobs_running?: WireJob[];
+  peer_alerts?: string[];
   history?: SessionHistory | null;
 }
 
@@ -100,4 +171,16 @@ export interface SessionState {
   edits: EditFile[];
   lastSeq: number;
   nextRowId: number;
+  model: string | null;
+  effort: string | null;
+  tool: string;
+  tools: string[];
+  contextTokens: number;
+  contextWindow: number | null;
+  costUsd: number | null;
+  inputTokens: number;
+  outputTokens: number;
+  cachedTokens: number;
+  jobs: WireJob[];
+  peerAlerts: string[];
 }

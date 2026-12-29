@@ -3,9 +3,11 @@ import type {
   ConnectionState,
   EventEnvelope,
   SessionMeta,
+  SessionSnapshot,
   SessionState,
 } from "../model/types";
 import {
+  addNotice,
   addOptimisticUser,
   initialState,
   reduceEnvelopes,
@@ -14,7 +16,8 @@ import {
 } from "../model/reducer";
 import { messageOf } from "../model/protocol";
 import * as daemon from "./daemon";
-import { activeEditFile, input } from "./ui";
+import { clearStats, loadModels, loadStats } from "./catalog";
+import { input, resetSessionUi } from "./ui";
 
 export const connection = signal<ConnectionState>({
   status: "connecting",
@@ -36,6 +39,20 @@ export const sessionEdits = computed(() => session().edits);
 export const sessionRunning = computed(() => session().running);
 export const sessionStreaming = computed(() => session().streaming);
 export const sessionBusy = computed(() => session().running || session().streaming);
+export const sessionModel = computed(() => session().model);
+export const sessionEffort = computed(() => session().effort);
+export const sessionTool = computed(() => session().tool);
+export const sessionTools = computed(() => session().tools);
+export const sessionJobs = computed(() => session().jobs);
+export const sessionPeerAlerts = computed(() => session().peerAlerts);
+export const sessionContextTokens = computed(() => session().contextTokens);
+export const sessionContextWindow = computed(() => session().contextWindow);
+export const sessionCostUsd = computed(() => session().costUsd);
+export const sessionContextPercent = computed(() => {
+  const state = session();
+  if (!state.contextWindow || state.contextWindow <= 0) return 0;
+  return Math.min(100, Math.round((state.contextTokens / state.contextWindow) * 100));
+});
 
 const IDLE_WAIT_MS = 100;
 const FRAME_WINDOW_MS = 16;
@@ -44,6 +61,32 @@ const RECONNECT_DELAYS_MS = [250, 500, 1_000, 2_000, 4_000];
 
 let bootPromise: Promise<void> | null = null;
 let generation = 0;
+
+/** Replace the active session view from an authoritative snapshot. */
+function applySnapshot(snapshot: SessionSnapshot, cursor: number): void {
+  session.set(stateFromSnapshot(snapshot, cursor));
+  resetSessionUi();
+  void loadStats(snapshot.session_id);
+}
+
+/** Adopt metadata-only snapshot fields (rename, model/effort/tool changes)
+ * without discarding live rows or the event cursor. */
+function adoptMetadata(snapshot: SessionSnapshot): void {
+  session.update((current) => ({
+    ...current,
+    title: snapshot.title || current.title,
+    cwd: snapshot.cwd || current.cwd,
+    model: snapshot.model ?? null,
+    effort: snapshot.effort ?? null,
+    tool: snapshot.tool || current.tool,
+    tools:
+      Array.isArray(snapshot.tools) && snapshot.tools.length > 0
+        ? snapshot.tools.map(String)
+        : current.tools,
+    contextWindow: snapshot.context_window_override ?? current.contextWindow,
+  }));
+  void refreshSessions();
+}
 
 /** Reconnect after the daemon socket drops: reconnect, refresh sessions, then
  * reattach to the active session and resume the event pump. */
@@ -68,13 +111,13 @@ async function recoverConnection(
       const home = await daemon.connectDaemon();
       if (gen !== generation || activeSessionId() !== sessionId) return false;
       await refreshSessions();
+      await loadModels();
       if (gen !== generation || activeSessionId() !== sessionId) return false;
       const attach = await daemon.attachSession(sessionId);
       if (gen !== generation || activeSessionId() !== sessionId) return false;
       const actualId = attach.session_id || sessionId;
       if (actualId !== sessionId) activeSessionId.set(actualId);
-      session.set(stateFromSnapshot(attach.snapshot, attach.cursor));
-      activeEditFile.set(null);
+      applySnapshot(attach.snapshot, attach.cursor);
       sessionError.set("");
       sessionLoading.set(false);
       connection.update((current) => ({ ...current, home, status: "ready", error: "" }));
@@ -129,7 +172,10 @@ async function pumpEvents(sessionId: string, gen: number): Promise<void> {
     const current = session();
     const next = reduceEnvelopes(current, relevant);
     if (next !== current) session.set(next);
-    if (finished) void refreshSessions();
+    if (finished) {
+      void refreshSessions();
+      void loadStats(sessionId);
+    }
   }
 }
 
@@ -147,14 +193,14 @@ export async function openSession(sessionId: string): Promise<boolean> {
   sessionLoading.set(true);
   sessionError.set("");
   session.set({ ...initialState(), sessionId });
-  activeEditFile.set(null);
+  resetSessionUi();
+  clearStats();
   try {
     const attach = await daemon.attachSession(sessionId);
     if (gen !== generation) return false;
     const actualId = attach.session_id || sessionId;
     if (actualId !== sessionId) activeSessionId.set(actualId);
-    session.set(stateFromSnapshot(attach.snapshot, attach.cursor));
-    activeEditFile.set(null);
+    applySnapshot(attach.snapshot, attach.cursor);
     sessionLoading.set(false);
     void pumpEvents(actualId, gen);
     void refreshSessions();
@@ -217,11 +263,141 @@ export async function stop(): Promise<void> {
   }
 }
 
+export async function renameSession(sessionId: string, title: string): Promise<boolean> {
+  const next = title.trim();
+  if (!next) return false;
+  try {
+    const snapshot = await daemon.renameSession(sessionId, next);
+    if (sessionId === activeSessionId()) adoptMetadata(snapshot);
+    await refreshSessions();
+    return true;
+  } catch (error) {
+    sessionError.set(messageOf(error));
+    return false;
+  }
+}
+
+export async function renameActive(title: string): Promise<boolean> {
+  const sessionId = activeSessionId();
+  if (!sessionId) return false;
+  return await renameSession(sessionId, title);
+}
+
+export async function archiveSession(sessionId: string, archived: boolean): Promise<void> {
+  try {
+    const snapshot = await daemon.archiveSession(sessionId, archived);
+    if (sessionId === activeSessionId()) adoptMetadata(snapshot);
+    await refreshSessions();
+  } catch (error) {
+    sessionError.set(messageOf(error));
+  }
+}
+
+export async function removeSession(sessionId: string): Promise<void> {
+  try {
+    await daemon.removeSession(sessionId);
+    const wasActive = activeSessionId() === sessionId;
+    if (wasActive) {
+      generation += 1;
+      activeSessionId.set(null);
+      session.set(initialState());
+      resetSessionUi();
+      clearStats();
+    }
+    await refreshSessions();
+    if (wasActive) {
+      const next = sessions().find((item) => !item.archived && item.id !== sessionId);
+      if (next) await openSession(next.id);
+      else await newSession();
+    }
+  } catch (error) {
+    sessionError.set(messageOf(error));
+  }
+}
+
+export async function setActiveModel(model: string | null): Promise<void> {
+  const sessionId = activeSessionId();
+  if (!sessionId) return;
+  try {
+    const snapshot = await daemon.setModel(sessionId, model);
+    adoptMetadata(snapshot);
+    void loadStats(sessionId);
+  } catch (error) {
+    sessionError.set(messageOf(error));
+  }
+}
+
+export async function setActiveEffort(effort: string | null): Promise<void> {
+  const sessionId = activeSessionId();
+  if (!sessionId) return;
+  try {
+    const snapshot = await daemon.setEffort(sessionId, effort);
+    adoptMetadata(snapshot);
+  } catch (error) {
+    sessionError.set(messageOf(error));
+  }
+}
+
+export async function setActiveTool(tool: string): Promise<void> {
+  const sessionId = activeSessionId();
+  if (!sessionId) return;
+  try {
+    const snapshot = await daemon.setTool(sessionId, tool);
+    adoptMetadata(snapshot);
+  } catch (error) {
+    sessionError.set(messageOf(error));
+  }
+}
+
+export async function clearActiveContext(): Promise<void> {
+  const sessionId = activeSessionId();
+  if (!sessionId) return;
+  try {
+    const snapshot = await daemon.clearContext(sessionId);
+    adoptMetadata(snapshot);
+    session.update((current) => ({
+      ...addNotice(current, "Context cleared"),
+      contextTokens: 0,
+    }));
+    void loadStats(sessionId);
+  } catch (error) {
+    sessionError.set(messageOf(error));
+  }
+}
+
+export async function restoreActiveContext(): Promise<void> {
+  const sessionId = activeSessionId();
+  if (!sessionId) return;
+  try {
+    const snapshot = await daemon.restoreContext(sessionId);
+    adoptMetadata(snapshot);
+    session.update((current) => addNotice(current, "Context restored"));
+    void loadStats(sessionId);
+  } catch (error) {
+    sessionError.set(messageOf(error));
+  }
+}
+
+export async function cancelJob(jobId: number): Promise<void> {
+  const sessionId = activeSessionId();
+  if (!sessionId) return;
+  try {
+    await daemon.cancelJob(sessionId, jobId);
+  } catch (error) {
+    sessionError.set(messageOf(error));
+  }
+}
+
+export function refreshStats(): void {
+  void loadStats(activeSessionId());
+}
+
 async function runBootstrap(): Promise<void> {
   connection.update((current) => ({ ...current, status: "connecting", error: "" }));
   try {
     const home = await daemon.connectDaemon();
     connection.update((current) => ({ ...current, home }));
+    await loadModels();
     await refreshSessions();
     const list = sessions();
     const pick = list.find((item) => !item.archived) ?? list[0];

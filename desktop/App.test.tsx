@@ -78,3 +78,37 @@ test("the new session action opens an empty conversation", async () => {
   await app.press("id:new-session");
   await app.waitUntil(() => app.texts().includes("What are we building?"), { timeout: 10000 });
 });
+
+test("the command palette opens from the keyboard and runs commands", async () => {
+  const app = await open("./App.tsx", { width: 1440, height: 900, platform: "linux" });
+  await app.waitUntil(() => app.texts().includes("Connected"), { timeout: 20000 });
+  await app.keyboard.press("mod+k");
+  await app.waitFor("id:command-palette", { timeout: 3000 });
+  expect(app.texts()).toContain("Refresh threads");
+  expect(app.texts()).toContain("Toggle light / dark");
+  expect(app.texts()).toContain("Archive current thread");
+  await app.press("id:command-palette-close");
+  await app.waitUntil(() => !app.shows("id:command-palette"), { timeout: 3000 });
+});
+
+test("the inspector switches between changes and context", async () => {
+  const app = await open("./App.tsx", { width: 1440, height: 900, platform: "linux" });
+  await app.waitUntil(() => app.texts().includes("Connected"), { timeout: 20000 });
+  await app.press("id:workbench-tabs-tab-context");
+  await app.waitUntil(() => app.texts().includes("Used / window"), { timeout: 3000 });
+  expect(app.texts()).toContain("Clear context");
+  expect(app.texts()).toContain("Input tokens");
+  await app.press("id:workbench-tabs-tab-changes");
+  await app.waitUntil(() => app.texts().includes("No changes yet"), { timeout: 3000 });
+});
+
+test("sidebar search filters the thread list", async () => {
+  const app = await open("./App.tsx", { width: 1440, height: 900, platform: "linux" });
+  await app.waitUntil(() => app.texts().includes("Connected"), { timeout: 20000 });
+  await app.press("id:new-session");
+  await app.waitUntil(() => app.texts().includes("What are we building?"), { timeout: 10000 });
+  await app.type("id:session-search", "zzz-no-such-thread");
+  await app.waitUntil(() => app.texts().includes("No matching threads"), { timeout: 3000 });
+  await app.clear("id:session-search");
+  await app.waitUntil(() => !app.texts().includes("No matching threads"), { timeout: 3000 });
+});

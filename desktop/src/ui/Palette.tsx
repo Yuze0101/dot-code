@@ -1,0 +1,152 @@
+import { colorScheme, keymap, setColorScheme } from "nsh";
+import { ToneCommandDialog, type ToneCommandItem } from "nsh-tone";
+import { effortLevels, modelLabel } from "../model/models";
+import { models } from "../store/catalog";
+import {
+  activeSessionId,
+  archiveSession,
+  clearActiveContext,
+  newSession,
+  refreshSessions,
+  removeSession,
+  sessionEffort,
+  sessionModel,
+  sessions,
+  setActiveEffort,
+  setActiveModel,
+} from "../store/session";
+import {
+  paletteOpen,
+  panelOpen,
+  setPaletteOpen,
+  showArchived,
+  togglePanel,
+} from "../store/ui";
+
+function buildItems(): ToneCommandItem[] {
+  const items: ToneCommandItem[] = [
+    {
+      id: "new-thread",
+      label: "New thread",
+      group: "Thread",
+      icon: "plus",
+      shortcut: keymap.label("mod+n"),
+      keywords: ["session", "create"],
+      onSelect: () => void newSession(),
+    },
+    {
+      id: "toggle-changes",
+      label: panelOpen() ? "Hide changes panel" : "Show changes panel",
+      group: "View",
+      icon: "layers",
+      shortcut: keymap.label("mod+b"),
+      onSelect: togglePanel,
+    },
+    {
+      id: "toggle-theme",
+      label: "Toggle light / dark",
+      group: "View",
+      icon: "sun-moon",
+      shortcut: keymap.label("mod+shift+l"),
+      onSelect: () => setColorScheme(colorScheme() === "dark" ? "light" : "dark"),
+    },
+    {
+      id: "toggle-archived",
+      label: "Show archived threads",
+      group: "View",
+      icon: "archive",
+      checked: showArchived(),
+      onSelect: () => showArchived.set(!showArchived()),
+    },
+    {
+      id: "refresh",
+      label: "Refresh threads",
+      group: "Thread",
+      icon: "refresh-cw",
+      onSelect: () => void refreshSessions(),
+    },
+  ];
+
+  const id = activeSessionId();
+  if (id) {
+    const archived = sessions().find((item) => item.id === id)?.archived ?? false;
+    items.push({
+      id: "archive-thread",
+      label: archived ? "Unarchive current thread" : "Archive current thread",
+      group: "Thread",
+      icon: "archive",
+      onSelect: () => void archiveSession(id, !archived),
+    });
+    items.push({
+      id: "clear-context",
+      label: "Clear context",
+      group: "Thread",
+      icon: "sliders-horizontal",
+      onSelect: () => void clearActiveContext(),
+    });
+    items.push({
+      id: "delete-thread",
+      label: "Delete current thread",
+      group: "Thread",
+      icon: "trash",
+      keywords: ["remove"],
+      onSelect: () => void removeSession(id),
+    });
+  }
+
+  items.push({
+    id: "model-default",
+    label: "Default model",
+    group: "Model",
+    icon: "cpu",
+    checked: !sessionModel(),
+    onSelect: () => void setActiveModel(null),
+  });
+  for (const model of models()) {
+    items.push({
+      id: "model-" + model.id,
+      label: modelLabel(model),
+      hint: model.context_window ? "ctx " + model.context_window : undefined,
+      group: "Model",
+      icon: "cpu",
+      keywords: [model.id],
+      checked: sessionModel() === model.id,
+      onSelect: () => void setActiveModel(model.id),
+    });
+  }
+
+  items.push({
+    id: "effort-default",
+    label: "Default effort",
+    group: "Effort",
+    icon: "zap",
+    checked: !sessionEffort(),
+    onSelect: () => void setActiveEffort(null),
+  });
+  for (const level of effortLevels(models(), sessionModel())) {
+    items.push({
+      id: "effort-" + level,
+      label: level,
+      group: "Effort",
+      icon: "zap",
+      checked: sessionEffort() === level,
+      onSelect: () => void setActiveEffort(level),
+    });
+  }
+  return items;
+}
+
+/** Search-first command palette (Cmd/Ctrl+K). */
+export function Palette() {
+  return (
+    <ToneCommandDialog
+      testID="command-palette"
+      open={paletteOpen()}
+      onOpenChange={({ open }) => setPaletteOpen(open)}
+      items={buildItems()}
+      placeholder="Search commands, models, efforts…"
+      accessibilityLabel="Commands"
+      width={560}
+    />
+  );
+}

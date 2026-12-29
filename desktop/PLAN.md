@@ -1,4 +1,4 @@
-# Desktop rewrite plan
+# Desktop plan
 
 Goal: a clean macOS-aesthetic desktop client for dot-code built on NSH and
 `nsh-tone`, sharing live sessions with the TUI through the local daemon.
@@ -8,26 +8,31 @@ Goal: a clean macOS-aesthetic desktop client for dot-code built on NSH and
 - Codex-style clean and modern: minimal window chrome, quiet flat surfaces,
   subtle hairlines, one accent, generous whitespace, no glass layers or
   decorative cards.
-- Left: quiet sidebar with a "New thread" action and a flat thread list (no
-  project hierarchy).
+- Left: quiet sidebar with search, a "New thread" action and a flat thread list
+  (no project hierarchy).
 - Center: one 760pt conversation column with inline tool cards and a standard
   composer.
-- Right: resizable Changes pane via `ToneSplitPane`, animated open/close via
-  `LayoutAnimation`.
+- Right: resizable inspector via `ToneSplitPane`, animated open/close via
+  `LayoutAnimation`, with Changes and Context tabs.
 - Use `nsh-tone` components and theme tokens throughout; no hand-drawn
   decorations.
 
 ## Status
 
-1. **Rewrite done**: transport kept (`ext/dot-code-native`); model, store and
-   UI rebuilt from scratch in a clean Codex-like style on `nsh-tone`.
-2. **Core usable**: connect / auto-spawn daemon, flat session list and
-   switching, live event stream (text, reasoning, folding tool cards), input,
-   queue and stop, reconnect with backoff, new session.
-3. **Changes pane**: `ToneSplitPane` (draggable width, collapse/restore,
-   keyboard stepping) and `LayoutAnimation` open/close; changed-file list and
-   diff view.
-4. **Next**: Activity inbox (running / failed / unread), unread/draft status
-   ordering, command palette, model/effort controls and context meter, inline
-   rename, Files/Git/terminal/preview tabs, per-step undo/revert, attachments,
-   light/dark screenshot pass.
+1. **Full refactor done**: transport kept (`ext/dot-code-native`); model,
+   store and UI rebuilt as independent layers (pure model, typed store,
+   `nsh-tone` UI) with docs and tests updated.
+2. **Core usable**: connect / auto-spawn daemon, flat session list with search
+   and archived toggle, switching, live event stream (text, reasoning, folding
+   tool cards, queued messages, peer alerts, jobs), input, queue and stop,
+   reconnect with backoff, new session, inline rename, archive / delete.
+3. **Model & context**: daemon model catalog and reasoning-effort pickers,
+   context usage meter, cost, clear / restore context, usage statistics.
+4. **Inspector**: `ToneSplitPane` (draggable width, collapse/restore,
+   keyboard stepping) and `LayoutAnimation` open/close; Changes list + diff
+   view; Context usage + actions.
+5. **Command palette**: `Cmd/Ctrl+K` palette for thread, view, model and
+   effort commands.
+6. **Next**: unread/draft status ordering, Files/Git/terminal/preview tabs,
+   per-step undo/revert, attachments, context window override UI, light/dark
+   screenshot pass.
