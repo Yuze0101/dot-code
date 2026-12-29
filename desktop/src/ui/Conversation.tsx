@@ -225,8 +225,10 @@ function JobsStrip() {
 
 /** Conversation column: compact header, jobs strip, thread and composer. */
 export function Conversation() {
-  const scrollY = signal(0);
-  const scrollSession = signal<string | null>(null);
+  const scrollState = signal<{ session: string | null; scrolled: boolean }>({
+    session: null,
+    scrolled: false,
+  });
   const empty = () =>
     !sessionHasRows() &&
     !sessionLoading() &&
@@ -234,8 +236,10 @@ export function Conversation() {
     connection().status === "ready";
   const hasBanner = () =>
     sessionJobs().length > 0 || !!sessionError();
-  const scrolled = () =>
-    scrollSession() === activeSessionId() && scrollY() > 4;
+  const scrolled = () => {
+    const state = scrollState();
+    return state.session === activeSessionId() && state.scrolled;
+  };
   return (
     <View
       style={{
@@ -278,8 +282,12 @@ export function Conversation() {
           fill={!empty()}
           topInset={hasBanner() ? 0 : HEADER_HEIGHT}
           onScroll={(offsetY) => {
-            scrollY.set(offsetY);
-            scrollSession.set(activeSessionId());
+            const sid = activeSessionId();
+            const next = offsetY > 4;
+            const current = scrollState();
+            if (current.session !== sid || current.scrolled !== next) {
+              scrollState.set({ session: sid, scrolled: next });
+            }
           }}
         />
         <Composer />

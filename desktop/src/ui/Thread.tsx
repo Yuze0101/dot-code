@@ -1,4 +1,4 @@
-import { cleanup, computed, effect, signal, Text, View } from "nsh";
+import { cleanup, computed, effect, linkedSignal, signal, Text, View } from "nsh";
 import {
   ToneAlert,
   ToneButton,
@@ -25,6 +25,7 @@ import {
   sessionLoading,
   sessionRows,
   sessionRunning,
+  sessionStreaming,
   sessionTurnMeta,
 } from "../store/session";
 import { markdownDensity } from "../store/settings";
@@ -213,15 +214,17 @@ function ActivityEdits(props: { activity: WorkedActivity }) {
             totals().removed
           }
         >
-          {open() ? (
-            <ToneDiffViewer
-              locale="en"
-              testID={"worked-diff-" + props.activity.id}
-              files={diffFiles(props.activity)}
-              collapseThreshold={4}
-              style={{ width: "100%" }}
-            />
-          ) : null}
+          <If when={open()}>
+            {() => (
+              <ToneDiffViewer
+                locale="en"
+                testID={"worked-diff-" + props.activity.id}
+                files={diffFiles(props.activity)}
+                collapseThreshold={4}
+                style={{ width: "100%" }}
+              />
+            )}
+          </If>
         </ToneCollapsible>
       )}
     </If>
@@ -238,9 +241,9 @@ function ActivityView(props: { activity: WorkedActivity }) {
         title={activityTitle(props.activity)}
         defaultOpen
       />
-      {props.activity.activityKind === "edits" ? (
-        <ActivityEdits activity={props.activity} />
-      ) : null}
+      <If when={props.activity.activityKind === "edits"}>
+        {() => <ActivityEdits activity={props.activity} />}
+      </If>
     </View>
   );
 }
@@ -258,7 +261,7 @@ function reasoningView(item: Extract<WorkedItem, { kind: "reasoning" }>) {
           locale="en"
           density={markdownDensity()}
           content={item.text}
-          mode="static"
+          mode={item.streaming ? "streaming" : "static"}
           size="sm"
           controls={false}
         />
@@ -296,10 +299,25 @@ function workItemView(item: WorkedItem) {
 
 function WorkedTurnBlock(props: { turn: WorkedTurn }) {
   const turn = () => props.turn;
-  const open = signal(!turn().running && !turn().collapsed);
+  // Open by default while running; completed turns follow their collapse state.
+  // Derived from a primitive state key so streaming updates don't reset a
+  // manual toggle.
+  const turnState = computed(() => {
+    const current = turn();
+    return (
+      current.id +
+      "|" +
+      (current.running ? "1" : "0") +
+      "|" +
+      (current.collapsed ? "1" : "0")
+    );
+  });
+  const open = linkedSignal(() => {
+    const parts = turnState().split("|");
+    return parts[1] === "0" && parts[2] === "0";
+  });
   const now = signal(Date.now());
   let timer: ReturnType<typeof setInterval> | undefined;
-  let wasRunning = turn().running;
   let lastTurnId = turn().id;
   const itemCache = new Map<string, { item: WorkedItem; view: ReturnType<typeof workItemView> }>();
   const cachedItemView = (item: WorkedItem): ReturnType<typeof workItemView> => {
@@ -323,8 +341,6 @@ function WorkedTurnBlock(props: { turn: WorkedTurn }) {
     if (current.id !== lastTurnId) {
       lastTurnId = current.id;
       itemCache.clear();
-      wasRunning = current.running;
-      open.set(!current.running && !current.collapsed);
     }
     const running = current.running;
     if (running && timer === undefined) {
@@ -333,10 +349,6 @@ function WorkedTurnBlock(props: { turn: WorkedTurn }) {
       clearInterval(timer);
       timer = undefined;
     }
-    if (wasRunning && !running) {
-      open.set(!current.collapsed);
-    }
-    wasRunning = running;
   });
   cleanup(() => {
     if (timer !== undefined) clearInterval(timer);
@@ -353,93 +365,110 @@ function WorkedTurnBlock(props: { turn: WorkedTurn }) {
     return "";
   };
 
-  const header = () => {
-    if (turn().running) {
-      const detail = latestDescription();
-      return (
-        <View
-          style={{
-            flexDirection: "row",
-            alignItems: "center",
-            gap: 6,
-            flexWrap: "wrap",
-            minWidth: 0,
-          }}
-        >
-          <ToneThinkingShimmer
-            testID={"worked-running-" + turn().id}
-            text={"Working for " + formatDuration(elapsed())}
-          />
-          {detail ? (
-            <Text style={{ fontSize: 13, color: inkMuted() }}>· {detail}</Text>
-          ) : null}
-          {turn().files > 0 ? (
-            <Text style={{ fontSize: 12, color: inkMuted() }}>
-              · editing {turn().files} file{turn().files === 1 ? "" : "s"}
+  const header = () => (
+    <>
+      <If when={turn().running}>
+        {() => (
+          <View
+            style={{
+              flexDirection: "row",
+              alignItems: "center",
+              gap: 6,
+              flexWrap: "wrap",
+              minWidth: 0,
+            }}
+          >
+            <ToneThinkingShimmer
+              testID={"worked-running-" + turn().id}
+              text={"Working for " + formatDuration(elapsed())}
+            />
+            <If when={latestDescription()}>
+              {(detail) => (
+                <Text style={{ fontSize: 13, color: inkMuted() }}>· {detail()}</Text>
+              )}
+            </If>
+            <If when={turn().files > 0}>
+              {() => (
+                <Text style={{ fontSize: 12, color: inkMuted() }}>
+                  · editing {turn().files} file{turn().files === 1 ? "" : "s"}
+                </Text>
+              )}
+            </If>
+            <If when={turn().added > 0 || turn().removed > 0}>
+              {() => (
+                <>
+                  <Text style={{ fontSize: 12, color: successInk() }}>
+                    +{turn().added}
+                  </Text>
+                  <Text style={{ fontSize: 12, color: dangerInk() }}>
+                    -{turn().removed}
+                  </Text>
+                </>
+              )}
+            </If>
+          </View>
+        )}
+      </If>
+      <If when={!turn().running}>
+        {() => (
+          <View
+            style={{
+              flexDirection: "row",
+              alignItems: "center",
+              flexWrap: "wrap",
+              gap: 2,
+            }}
+          >
+            <Text style={{ fontSize: 13, fontWeight: 600, color: inkMuted() }}>
+              Worked
             </Text>
-          ) : null}
-          {turn().added > 0 || turn().removed > 0 ? (
-            <Text style={{ fontSize: 12, color: successInk() }}>
-              +{turn().added}
+            <If when={elapsed() > 0}>
+              {() => (
+                <Text style={{ fontSize: 13, color: inkMuted() }}>
+                  {" for " + formatDuration(elapsed())}
+                </Text>
+              )}
+            </If>
+            <Text style={{ fontSize: 13, color: inkMuted() }}>
+              {" · " + turn().calls + " call" + (turn().calls === 1 ? "" : "s")}
             </Text>
-          ) : null}
-          {turn().added > 0 || turn().removed > 0 ? (
-            <Text style={{ fontSize: 12, color: dangerInk() }}>
-              -{turn().removed}
-            </Text>
-          ) : null}
-        </View>
-      );
-    }
-    return (
-      <View
-        style={{
-          flexDirection: "row",
-          alignItems: "center",
-          flexWrap: "wrap",
-          gap: 2,
-        }}
-      >
-        <Text style={{ fontSize: 13, fontWeight: 600, color: inkMuted() }}>
-          Worked
-        </Text>
-        {elapsed() > 0 ? (
-          <Text style={{ fontSize: 13, color: inkMuted() }}>
-            {" for " + formatDuration(elapsed())}
-          </Text>
-        ) : null}
-        <Text style={{ fontSize: 13, color: inkMuted() }}>
-          {" · " + turn().calls + " call" + (turn().calls === 1 ? "" : "s")}
-        </Text>
-        {turn().files > 0 ? (
-          <Text style={{ fontSize: 13, color: inkMuted() }}>
-            {" · " +
-              turn().files +
-              " file" +
-              (turn().files === 1 ? "" : "s") +
-              " changed"}
-          </Text>
-        ) : null}
-        {turn().files > 0 && (turn().added > 0 || turn().removed > 0) ? (
-          <>
-            <Text style={{ fontSize: 13, color: successInk() }}>
-              {" "}
-              +{turn().added}
-            </Text>
-            <Text style={{ fontSize: 13, color: dangerInk() }}>
-              {" "}
-              -{turn().removed}
-            </Text>
-          </>
-        ) : null}
-        {turn().failures > 0 ? (
-          <Text style={{ fontSize: 13, fontWeight: 600, color: dangerInk() }}>
-            {" · " + turn().failures + " failed"}
-          </Text>
-        ) : null}
-      </View>
-    );
-  };
+            <If when={turn().files > 0}>
+              {() => (
+                <Text style={{ fontSize: 13, color: inkMuted() }}>
+                  {" · " +
+                    turn().files +
+                    " file" +
+                    (turn().files === 1 ? "" : "s") +
+                    " changed"}
+                </Text>
+              )}
+            </If>
+            <If when={turn().files > 0 && (turn().added > 0 || turn().removed > 0)}>
+              {() => (
+                <>
+                  <Text style={{ fontSize: 13, color: successInk() }}>
+                    {" "}
+                    +{turn().added}
+                  </Text>
+                  <Text style={{ fontSize: 13, color: dangerInk() }}>
+                    {" "}
+                    -{turn().removed}
+                  </Text>
+                </>
+              )}
+            </If>
+            <If when={turn().failures > 0}>
+              {() => (
+                <Text style={{ fontSize: 13, fontWeight: 600, color: dangerInk() }}>
+                  {" · " + turn().failures + " failed"}
+                </Text>
+              )}
+            </If>
+          </View>
+        )}
+      </If>
+    </>
+  );
 
   const body = () => (
     <View style={{ width: "100%", gap: 4 }}>
@@ -480,7 +509,7 @@ function WorkedTurnBlock(props: { turn: WorkedTurn }) {
               trigger={header()}
               style={{ width: "100%" }}
             >
-              {open() ? body() : null}
+              <If when={open()}>{() => body()}</If>
             </ToneCollapsible>
             {final()}
           </View>
@@ -750,14 +779,17 @@ export function Thread(props: {
         overflow: "hidden",
       }}
     >
-      {messages().length === 0 ? (
-        <EmptyView fill={fill()} />
-      ) : (
-        <ToneChatThread
+      <If when={messages().length === 0}>
+        {() => <EmptyView fill={fill()} />}
+      </If>
+      <If when={messages().length > 0}>
+        {() => (
+          <ToneChatThread
             locale="en"
             testID="thread-list"
             messages={messages()}
             density={markdownDensity()}
+            streaming={sessionStreaming()}
             stickThreshold={64}
             onScroll={(offsetY) => props.onScroll?.(offsetY)}
             resetKey={activeSessionId() ?? "draft"}
@@ -787,7 +819,8 @@ export function Thread(props: {
               backgroundColor: "transparent",
             }}
           />
-      )}
+        )}
+      </If>
     </View>
   );
 }
