@@ -170,9 +170,12 @@ test("sidebar row shortcuts pin and archive threads without opening them", async
   // Row actions only appear while the thread row is hovered.
   expect(app.shows("id:session-pin-" + saved.id)).toBe(false);
   expect(app.shows("id:session-archive-" + saved.id)).toBe(false);
-  await app.hover("id:session-group-pinned-item-" + saved.id);
+  const pinnedRow = "session-group-pinned-item-" + saved.id;
+  const rowHeight = app.layout("id:" + pinnedRow)!.height;
+  await app.hover("id:" + pinnedRow);
   await app.waitFor("id:session-pin-" + saved.id, { timeout: 3000 });
   expect(app.shows("id:session-archive-" + saved.id)).toBe(true);
+  expect(app.layout("id:" + pinnedRow)!.height).toBe(rowHeight);
   // Unpin: the Pinned group disappears and the id leaves storage.
   await app.press("id:session-pin-" + saved.id);
   await app.waitUntil(() => !app.texts().includes("Pinned"), { timeout: 3000 });

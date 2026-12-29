@@ -49,6 +49,7 @@ function ThreadRowMeta(props: {
           icon="pin"
           variant={props.pinned ? "secondary" : "ghost"}
           size="icon-xs"
+          style={{ height: 22, width: 22, minWidth: 22 }}
           accessibilityLabel={props.pinned ? "Unpin thread" : "Pin thread"}
           onPress={() => togglePinned(props.id)}
         />
@@ -57,6 +58,7 @@ function ThreadRowMeta(props: {
           icon="archive"
           variant="ghost"
           size="icon-xs"
+          style={{ height: 22, width: 22, minWidth: 22 }}
           accessibilityLabel={props.archived ? "Unarchive thread" : "Archive thread"}
           onPress={() => void archiveSession(props.id, !props.archived)}
         />
