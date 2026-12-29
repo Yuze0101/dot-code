@@ -1,6 +1,7 @@
-import { colorScheme, platform, setColorScheme, View } from "nsh";
+import { platform, View } from "nsh";
 import { currentWindow } from "nsh/desktop";
 import { ToneButton, ToneDesktopTitlebar } from "nsh-tone";
+import { toggleTheme } from "../store/settings";
 import {
   panelOpen,
   setSidebarHovered,
@@ -52,7 +53,7 @@ export function Chrome() {
             variant="ghost"
             size="icon-sm"
             accessibilityLabel="Toggle light or dark"
-            onPress={() => setColorScheme(colorScheme() === "dark" ? "light" : "dark")}
+            onPress={toggleTheme}
           />
           <ToneButton
             testID="toggle-workbench"

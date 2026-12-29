@@ -19,7 +19,12 @@ import { messageOf } from "../model/protocol";
 import * as daemon from "./daemon";
 import { clearStats, loadModels, loadStats, models } from "./catalog";
 import { input, resetSessionUi } from "./ui";
-import { draftPicks, loadDraftPicks, rememberDraftPick } from "./settings";
+import {
+  DEFAULT_TOOL_MODES,
+  draftPicks,
+  loadDraftPicks,
+  rememberDraftPick,
+} from "./settings";
 import { effortLevels } from "../model/models";
 import { sameSessionList } from "../model/sessions";
 
@@ -350,12 +355,21 @@ export async function openSession(sessionId: string): Promise<boolean> {
  * real message is submitted, so an unsent "New thread" leaves nothing behind. */
 /** Remembered draft picks, dropped when the catalog no longer offers them so
  * a stale setting never pins a new thread to a model that is gone. */
-function rememberedPicks(): { model: string | null; effort: string | null } {
+function rememberedPicks(): {
+  model: string | null;
+  effort: string | null;
+  tool: string | null;
+  contextWindow: number | null;
+} {
   const picks = draftPicks();
   const model = picks.model && models().some((item) => item.id === picks.model) ? picks.model : null;
   const effort =
     picks.effort && effortLevels(models(), model).includes(picks.effort) ? picks.effort : null;
-  return { model, effort };
+  const tool =
+    picks.tool && (DEFAULT_TOOL_MODES as readonly string[]).includes(picks.tool) ? picks.tool : null;
+  const parsedWindow = picks.contextWindow ? Number(picks.contextWindow) : NaN;
+  const contextWindow = Number.isFinite(parsedWindow) && parsedWindow > 0 ? parsedWindow : null;
+  return { model, effort, tool, contextWindow };
 }
 
 export async function newSession(): Promise<boolean> {
@@ -367,7 +381,14 @@ export async function newSession(): Promise<boolean> {
   draftActive.set(true);
   sessionLoading.set(false);
   sessionError.set("");
-  session.set({ ...initialState(), cwd, model: picks.model, effort: picks.effort });
+  session.set({
+    ...initialState(),
+    cwd,
+    model: picks.model,
+    effort: picks.effort,
+    tool: picks.tool ?? "auto",
+    contextWindow: picks.contextWindow,
+  });
   resetSessionUi();
   clearStats();
   try {
@@ -393,9 +414,13 @@ export async function submit(): Promise<void> {
   // roll back to the draft without losing them.
   let draftModel: string | null = null;
   let draftEffort: string | null = null;
+  let draftTool: string | null = null;
+  let draftWindow: number | null = null;
   if (!sessionId) {
     draftModel = session().model;
     draftEffort = session().effort;
+    draftTool = session().tool;
+    draftWindow = session().contextWindow;
     try {
       const cwd = session().cwd || daemon.workingDir();
       const snapshot = await daemon.openOrCreate(cwd, null);
@@ -412,6 +437,12 @@ export async function submit(): Promise<void> {
         }
         if (draftEffort !== null) {
           adoptMetadata(await daemon.setEffort(sessionId, draftEffort));
+        }
+        if (draftTool !== null && draftTool !== "auto") {
+          adoptMetadata(await daemon.setTool(sessionId, draftTool));
+        }
+        if (draftWindow !== null) {
+          adoptMetadata(await daemon.setContextWindow(sessionId, draftWindow));
         }
       } catch (error) {
         if (isTransportError(error)) reportTransportFailure(error);
@@ -446,7 +477,14 @@ export async function submit(): Promise<void> {
       generation += 1;
       activeSessionId.set(null);
       draftActive.set(true);
-      session.set({ ...initialState(), cwd, model: draftModel, effort: draftEffort });
+      session.set({
+        ...initialState(),
+        cwd,
+        model: draftModel,
+        effort: draftEffort,
+        tool: draftTool ?? "auto",
+        contextWindow: draftWindow,
+      });
       resetSessionUi();
       clearStats();
       void refreshSessions();
@@ -553,7 +591,11 @@ export async function setActiveEffort(effort: string | null): Promise<void> {
 
 export async function setActiveTool(tool: string): Promise<void> {
   const sessionId = activeSessionId();
-  if (!sessionId) return;
+  if (!sessionId) {
+    session.update((current) => ({ ...current, tool }));
+    rememberDraftPick({ tool });
+    return;
+  }
   try {
     const snapshot = await daemon.setTool(sessionId, tool);
     adoptMetadata(snapshot);

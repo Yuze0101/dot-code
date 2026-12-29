@@ -1,12 +1,13 @@
 import { colorScheme, effect, keymap, mount, setColorScheme, View } from "nsh";
 import { Window } from "nsh/desktop";
 import "nsh-tone/fonts/system";
-import { ToneApp } from "nsh-tone";
+import { ToneApp, ToneThemeScope } from "nsh-tone";
 import { Chrome } from "./src/ui/Chrome";
 import { Sidebar } from "./src/ui/Sidebar";
 import { Workspace } from "./src/ui/Workspace";
 import { Palette } from "./src/ui/Palette";
 import { Settings } from "./src/ui/Settings";
+import { DeleteConfirmDialog } from "./src/ui/DeleteConfirm";
 import { bootstrap, newSession } from "./src/store/session";
 import {
   loadPinnedSessions,
@@ -15,6 +16,13 @@ import {
   togglePalette,
   togglePanel,
 } from "./src/store/ui";
+import {
+  loadDraftPicks,
+  themePreference,
+  toggleTheme,
+  uiDensity,
+  uiFontSize,
+} from "./src/store/settings";
 import {
   PANEL_GAP,
   TITLEBAR_HEIGHT,
@@ -28,9 +36,11 @@ function App() {
 
   effect(() => {
     void loadPinnedSessions();
+    void loadDraftPicks().then(() => setColorScheme(themePreference()));
   });
 
   effect(() => {
+    themePreference();
     colorScheme();
   });
 
@@ -38,11 +48,12 @@ function App() {
     "mod+n": () => void newSession(),
     "mod+b": togglePanel,
     "mod+k": togglePalette,
-    "mod+shift+l": () => setColorScheme(colorScheme() === "dark" ? "light" : "dark"),
+    "mod+shift+l": toggleTheme,
   });
 
   return (
     <ToneApp testID="app">
+      <ToneThemeScope density={uiDensity()} fontSize={uiFontSize()}>
       <View style={{ flex: 1, flexDirection: "column" }}>
         <Chrome />
         <View
@@ -67,7 +78,9 @@ function App() {
           )}
         </View>
         <Palette />
+        <DeleteConfirmDialog />
       </View>
+      </ToneThemeScope>
     </ToneApp>
   );
 }

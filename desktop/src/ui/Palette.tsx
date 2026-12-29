@@ -1,4 +1,4 @@
-import { colorScheme, keymap, setColorScheme } from "nsh";
+import { keymap } from "nsh";
 import { ToneCommandDialog, type ToneCommandItem } from "nsh-tone";
 import { effortLevels, modelLabel } from "../model/models";
 import { models } from "../store/catalog";
@@ -9,13 +9,14 @@ import {
   newSession,
   openSession,
   refreshSessions,
-  removeSession,
   sessionEffort,
   sessionModel,
   sessions,
   setActiveEffort,
   setActiveModel,
 } from "../store/session";
+import { requestDeleteSession } from "./DeleteConfirm";
+import { toggleTheme } from "../store/settings";
 import {
   paletteOpen,
   panelOpen,
@@ -50,7 +51,7 @@ function buildItems(): ToneCommandItem[] {
       group: "View",
       icon: "sun-moon",
       shortcut: keymap.label("mod+shift+l"),
-      onSelect: () => setColorScheme(colorScheme() === "dark" ? "light" : "dark"),
+      onSelect: toggleTheme,
     },
     {
       id: "toggle-archived",
@@ -100,7 +101,7 @@ function buildItems(): ToneCommandItem[] {
       group: "Thread",
       icon: "trash",
       keywords: ["remove"],
-      onSelect: () => void removeSession(id),
+      onSelect: () => requestDeleteSession(id),
     });
   }
 

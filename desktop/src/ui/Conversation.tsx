@@ -13,7 +13,6 @@ import {
   archiveSession,
   cancelJob,
   clearActiveContext,
-  removeSession,
   renameActive,
   restoreActiveContext,
   sessionBusy,
@@ -24,6 +23,7 @@ import {
   sessionTitle,
   sessions,
 } from "../store/session";
+import { requestDeleteSession } from "./DeleteConfirm";
 import { Thread } from "./Thread";
 import { Composer } from "./Composer";
 import { borderSubtle, ink, inkMuted } from "./theme";
@@ -70,7 +70,7 @@ function ThreadMenu() {
         destructive: true,
         disabled: !id,
         onSelect: () => {
-          if (id) void removeSession(id);
+          if (id) requestDeleteSession(id);
         },
       },
     ];

@@ -296,6 +296,8 @@ test("thread row context menu pins, renames, archives and deletes", async () => 
   await app.rightClick("id:archived-nav-item-" + saved.id);
   await app.waitFor("id:" + menu + "-delete", { timeout: 3000 });
   await app.press("id:" + menu + "-delete");
+  await app.waitFor("id:delete-confirm-confirm", { timeout: 3000 });
+  await app.press("id:delete-confirm-confirm");
   let remaining = -1;
   for (let i = 0; i < 30; i += 1) {
     await app.wait(100);

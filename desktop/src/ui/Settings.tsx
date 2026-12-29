@@ -1,8 +1,11 @@
-import { colorScheme, setColorScheme, signal, View, type JSX } from "nsh";
+import { keymap, signal, View, type JSX } from "nsh";
 import {
   ToneButton,
+  ToneDensityToggle,
   ToneEmptyState,
+  ToneFontSizeControl,
   ToneInput,
+  ToneKbd,
   ToneLabel,
   TonePageHeader,
   ToneScrollArea,
@@ -15,7 +18,20 @@ import {
 } from "nsh-tone";
 import { effortLevels, modelLabel } from "../model/models";
 import { models } from "../store/catalog";
-import { draftPicks, rememberDraftPick } from "../store/settings";
+import {
+  CONTEXT_WINDOW_OPTIONS,
+  DEFAULT_TOOL_MODES,
+  confirmDelete,
+  draftPicks,
+  rememberDraftPick,
+  setConfirmDelete,
+  setThemePreference,
+  setUiDensity,
+  setUiFontSize,
+  themePreference,
+  uiDensity,
+  uiFontSize,
+} from "../store/settings";
 import {
   setSettingsOpen,
   setSettingsSection,
@@ -30,7 +46,18 @@ import { borderSubtle, raisedSurface } from "./theme";
 const THEME_OPTIONS = [
   { value: "light", label: "Light" },
   { value: "dark", label: "Dark" },
+  { value: "system", label: "System" },
 ] as const;
+
+const FONT_STEPS = [13, 14, 15, 16] as const;
+
+const TOOL_OPTIONS = [
+  { value: "", label: "Daemon default" },
+  ...DEFAULT_TOOL_MODES.map((tool) => ({
+    value: tool,
+    label: tool === "auto" ? "Auto" : tool,
+  })),
+];
 
 interface SectionMeta {
   id: string;
@@ -59,8 +86,15 @@ const SECTIONS: SectionMeta[] = [
     id: "models",
     label: "Models",
     icon: "cpu",
-    subtitle: "Defaults for new threads and reasoning effort",
+    subtitle: "Defaults for new threads, tools and reasoning effort",
     group: "Coding",
+  },
+  {
+    id: "keyboard",
+    label: "Keyboard",
+    icon: "settings",
+    subtitle: "Keyboard shortcuts available in the app",
+    group: "Application",
   },
 ];
 
@@ -160,29 +194,72 @@ function GeneralSection() {
           accessibilityLabel="Show archived threads"
         />
       </SettingRow>
+      <ToneSeparator tone="subtle" />
+      <SettingRow
+        testID="settings-confirm-delete-row"
+        title="Confirm before delete"
+        description="Ask for confirmation before deleting a thread and its local transcript."
+      >
+        <ToneSwitch
+          testID="settings-confirm-delete"
+          checked={confirmDelete()}
+          onCheckedChange={(checked) => setConfirmDelete(checked)}
+          accessibilityLabel="Confirm before delete"
+        />
+      </SettingRow>
     </SettingGroup>
   );
 }
 
 function AppearanceSection() {
   return (
-    <SettingGroup title="Theme">
-      <SettingRow
-        testID="settings-theme-row"
-        title="Color theme"
-        description="Choose the theme used by the desktop window."
-      >
-        <ToneSegmentedControl
-          testID="settings-theme"
-          options={THEME_OPTIONS}
-          value={colorScheme()}
-          onChange={(value) => setColorScheme(value)}
-          size="sm"
-          variant="track"
-          accessibilityLabel="Theme"
-        />
-      </SettingRow>
-    </SettingGroup>
+    <View style={{ gap: 32 }}>
+      <SettingGroup title="Theme">
+        <SettingRow
+          testID="settings-theme-row"
+          title="Color theme"
+          description="Choose Light, Dark or follow the system appearance."
+        >
+          <ToneSegmentedControl
+            testID="settings-theme"
+            options={THEME_OPTIONS}
+            value={themePreference()}
+            onChange={(value) => setThemePreference(value)}
+            size="sm"
+            variant="track"
+            accessibilityLabel="Theme"
+          />
+        </SettingRow>
+        <ToneSeparator tone="subtle" />
+        <SettingRow
+          testID="settings-font-size-row"
+          title="Font size"
+          description="Base size for text and controls."
+        >
+          <ToneFontSizeControl
+            testID="settings-font-size"
+            size={Number(uiFontSize())}
+            steps={FONT_STEPS}
+            onChange={(value) => setUiFontSize(String(value) as "13" | "14" | "15" | "16")}
+            accessibilityLabel="Font size"
+          />
+        </SettingRow>
+        <ToneSeparator tone="subtle" />
+        <SettingRow
+          testID="settings-density-row"
+          title="Density"
+          description="Spacing used by controls and rows."
+        >
+          <ToneDensityToggle
+            testID="settings-density"
+            density={uiDensity()}
+            onChange={(value) => setUiDensity(value)}
+            size="sm"
+            accessibilityLabel="Density"
+          />
+        </SettingRow>
+      </SettingGroup>
+    </View>
   );
 }
 
@@ -234,15 +311,93 @@ function ModelsSection() {
           />
         </View>
       </SettingRow>
+      <ToneSeparator tone="subtle" />
+      <SettingRow
+        testID="settings-default-tool-row"
+        title="Default code mode"
+        description="Code mode used when a new thread starts."
+      >
+        <View style={{ width: 220 }}>
+          <ToneSelect
+            testID="settings-default-tool"
+            options={TOOL_OPTIONS}
+            value={draftPicks().tool ?? ""}
+            onChange={(event) => rememberDraftPick({ tool: event.value || null })}
+            size="sm"
+            accessibilityLabel="Default code mode"
+          />
+        </View>
+      </SettingRow>
+      <ToneSeparator tone="subtle" />
+      <SettingRow
+        testID="settings-default-window-row"
+        title="Default context window"
+        description="Context window override applied to new threads."
+      >
+        <View style={{ width: 220 }}>
+          <ToneSelect
+            testID="settings-default-window"
+            options={CONTEXT_WINDOW_OPTIONS}
+            value={draftPicks().contextWindow ?? ""}
+            onChange={(event) => rememberDraftPick({ contextWindow: event.value || null })}
+            size="sm"
+            accessibilityLabel="Default context window"
+          />
+        </View>
+      </SettingRow>
     </SettingGroup>
   );
 }
 
-function SectionContent(props: { id: string }) {
-  if (props.id === "appearance") return <AppearanceSection />;
-  if (props.id === "models") return <ModelsSection />;
-  return <GeneralSection />;
+function ShortcutRow(props: { testID: string; label: string; keys: string }) {
+  return (
+    <View
+      testID={props.testID}
+      style={{
+        flexDirection: "row",
+        alignItems: "center",
+        justifyContent: "space-between",
+        gap: 16,
+        paddingVertical: 12,
+      }}
+    >
+      <ToneLabel label={props.label} size="md" />
+      <ToneKbd keys={props.keys.split("+")} size="sm" />
+    </View>
+  );
 }
+
+function KeyboardSection() {
+  return (
+    <SettingGroup title="Global shortcuts">
+      <ShortcutRow
+        testID="settings-shortcut-new-thread"
+        label="New thread"
+        keys={keymap.label("mod+n")}
+      />
+      <ToneSeparator tone="subtle" />
+      <ShortcutRow
+        testID="settings-shortcut-toggle-inspector"
+        label="Toggle inspector"
+        keys={keymap.label("mod+b")}
+      />
+      <ToneSeparator tone="subtle" />
+      <ShortcutRow
+        testID="settings-shortcut-palette"
+        label="Command palette"
+        keys={keymap.label("mod+k")}
+      />
+      <ToneSeparator tone="subtle" />
+      <ShortcutRow
+        testID="settings-shortcut-theme"
+        label="Toggle light / dark"
+        keys={keymap.label("mod+shift+l")}
+      />
+    </SettingGroup>
+  );
+}
+
+
 
 /** Full-page settings view, opened from the sidebar or command palette. */
 export function Settings() {
@@ -370,7 +525,15 @@ export function Settings() {
                 bordered={false}
               />
             </View>
-            <SectionContent id={active().id} />
+            {settingsSection() === "appearance" ? (
+              <AppearanceSection />
+            ) : settingsSection() === "models" ? (
+              <ModelsSection />
+            ) : settingsSection() === "keyboard" ? (
+              <KeyboardSection />
+            ) : (
+              <GeneralSection />
+            )}
           </View>
         </ToneScrollArea>
       </View>

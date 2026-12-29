@@ -26,7 +26,6 @@ import {
   newSession,
   openSession,
   refreshSessions,
-  removeSession,
   renameSession,
   sessionBusy,
   sessions,
@@ -44,6 +43,7 @@ import {
   togglePalette,
   togglePinned,
 } from "../store/ui";
+import { requestDeleteSession } from "./DeleteConfirm";
 import { borderSubtle, ink, inkFaint, raisedSurface } from "./theme";
 import { CARD_RADIUS, SIDEBAR_WIDTH } from "./layout";
 
@@ -180,7 +180,7 @@ export function Sidebar() {
         label: "Delete thread",
         icon: "trash",
         destructive: true,
-        onSelect: () => void removeSession(meta.id),
+        onSelect: () => requestDeleteSession(meta.id),
       },
     ];
   };
