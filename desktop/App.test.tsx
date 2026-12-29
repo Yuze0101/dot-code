@@ -18,7 +18,8 @@ test("desktop shell connects to the daemon and renders the workspace", async () 
   expect(frameOf(app.layoutTree(), "workspace-split") !== null).toBe(true);
   await app.waitUntil(() => app.texts().includes("Connected"), { timeout: 20000 });
   expect(app.texts()).toContain("Changes");
-  expect(app.texts()).toContain("New thread");
+  expect(app.shows("id:new-session")).toBe(true);
+  expect(app.texts()).toContain("Today");
   // Start from a fresh empty session so the test does not depend on the
   // daemon home's prior contents.
   await app.press("id:new-session");
@@ -107,6 +108,9 @@ test("sidebar search filters the thread list", async () => {
   await app.waitUntil(() => app.texts().includes("Connected"), { timeout: 20000 });
   await app.press("id:new-session");
   await app.waitUntil(() => app.texts().includes("What are we building?"), { timeout: 10000 });
+  expect(app.texts()).toContain("Today");
+  await app.press("id:toggle-search");
+  await app.waitFor("id:session-search", { timeout: 3000 });
   await app.type("id:session-search", "zzz-no-such-thread");
   await app.waitUntil(() => app.texts().includes("No matching threads"), { timeout: 3000 });
   await app.clear("id:session-search");

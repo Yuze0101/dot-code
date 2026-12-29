@@ -22,6 +22,7 @@ export function Chrome() {
       onMinimize={() => win.minimize()}
       onMaximize={toggleMaximize}
       onClose={() => win.close()}
+      style={{ borderBottomWidth: 0, boxShadow: [] }}
       right={
         <View style={{ flexDirection: "row", alignItems: "center", gap: 2 }}>
           <ToneButton

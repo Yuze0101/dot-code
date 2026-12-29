@@ -8,7 +8,11 @@ import { Workspace } from "./src/ui/Workspace";
 import { Palette } from "./src/ui/Palette";
 import { bootstrap, newSession } from "./src/store/session";
 import { togglePalette, togglePanel } from "./src/store/ui";
-import { TITLEBAR_HEIGHT } from "./src/ui/layout";
+import {
+  PANEL_GAP,
+  TITLEBAR_HEIGHT,
+  WINDOW_GUTTER,
+} from "./src/ui/layout";
 
 function App() {
   effect(() => {
@@ -30,7 +34,17 @@ function App() {
     <ToneApp testID="app">
       <View style={{ flex: 1, flexDirection: "column" }}>
         <Chrome />
-        <View style={{ flex: 1, minHeight: 0, flexDirection: "row" }}>
+        <View
+          style={{
+            flex: 1,
+            minHeight: 0,
+            flexDirection: "row",
+            gap: PANEL_GAP,
+            paddingHorizontal: WINDOW_GUTTER,
+            paddingTop: 4,
+            paddingBottom: WINDOW_GUTTER,
+          }}
+        >
           <Sidebar />
           <Workspace />
         </View>

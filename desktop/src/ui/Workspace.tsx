@@ -4,12 +4,15 @@ import { Conversation } from "./Conversation";
 import { WorkbenchContent } from "./Workbench";
 import { panelOpen, panelWidth, setPanelOpen } from "../store/ui";
 import {
+  CARD_RADIUS,
+  PANEL_GAP,
   SIDEBAR_WIDTH,
+  WINDOW_GUTTER,
   WORKBENCH_DEFAULT_WIDTH,
   WORKBENCH_MAX_WIDTH,
   WORKBENCH_MIN_WIDTH,
 } from "./layout";
-import { panelSurface } from "./theme";
+import { borderSubtle, raisedSurface } from "./theme";
 
 function clampWidth(value: number): number {
   return Math.max(WORKBENCH_MIN_WIDTH, Math.min(WORKBENCH_MAX_WIDTH, Math.round(value)));
@@ -22,7 +25,13 @@ function clampWidth(value: number): number {
  */
 export function Workspace() {
   const containerWidth = computed(() =>
-    Math.max(1, windowSize().width - SIDEBAR_WIDTH),
+    Math.max(
+      1,
+      windowSize().width -
+        SIDEBAR_WIDTH -
+        WINDOW_GUTTER * 2 -
+        PANEL_GAP,
+    ),
   );
   const ratio = computed(() => 1 - panelWidth() / containerWidth());
   const defaultRatio = computed(
@@ -30,7 +39,18 @@ export function Workspace() {
   );
 
   return (
-    <View style={{ flex: 1, minWidth: 0, minHeight: 0 }}>
+    <View
+      style={{
+        flex: 1,
+        minWidth: 0,
+        minHeight: 0,
+        backgroundColor: raisedSurface(),
+        borderWidth: 1,
+        borderColor: borderSubtle(),
+        borderRadius: CARD_RADIUS,
+        overflow: "hidden",
+      }}
+    >
       <ToneSplitPane
         testID="workspace-split"
         ratio={ratio()}
@@ -54,7 +74,7 @@ export function Workspace() {
           borderRadius: 0,
         }}
         firstStyle={{ backgroundColor: "transparent" }}
-        secondStyle={{ backgroundColor: panelSurface() }}
+        secondStyle={{ backgroundColor: "transparent" }}
         first={<Conversation />}
         second={<WorkbenchContent />}
       />

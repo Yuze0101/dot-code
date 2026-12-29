@@ -75,3 +75,52 @@ export function sessionSubtitle(item: SessionMeta): string {
   if (item.archived) parts.push("archived");
   return parts.join(" · ");
 }
+
+const DAY_MS = 24 * 60 * 60 * 1000;
+export const SESSION_DATE_GROUPS = [
+  "Today",
+  "Yesterday",
+  "Previous 7 days",
+  "Previous 30 days",
+  "Older",
+] as const;
+
+export function sessionDateGroup(
+  updatedAtMs: number | undefined,
+  nowMs: number,
+): string {
+  if (!updatedAtMs || !Number.isFinite(updatedAtMs)) return "Older";
+  const now = new Date(nowMs);
+  const todayStart = new Date(now.getFullYear(), now.getMonth(), now.getDate()).getTime();
+  if (updatedAtMs >= todayStart) return "Today";
+  if (updatedAtMs >= todayStart - DAY_MS) return "Yesterday";
+  if (updatedAtMs >= todayStart - 7 * DAY_MS) return "Previous 7 days";
+  if (updatedAtMs >= todayStart - 30 * DAY_MS) return "Previous 30 days";
+  return "Older";
+}
+
+export interface SessionGroup {
+  label: string;
+  items: SessionMeta[];
+}
+
+/** Non-archived threads ordered and bucketed like ChatGPT's chat list. */
+export function groupSessionsByDate(
+  list: readonly SessionMeta[],
+  activeId: string | null,
+  activeBusy: boolean,
+  nowMs: number,
+  options: SessionListFilter = {},
+): SessionGroup[] {
+  const ordered = sortSessions(list, activeId, activeBusy).filter((item) =>
+    sessionMatches(item, options.query ?? ""),
+  );
+  const groups: SessionGroup[] = [];
+  for (const label of SESSION_DATE_GROUPS) {
+    const items = ordered.filter(
+      (item) => sessionDateGroup(item.updated_at_ms, nowMs) === label,
+    );
+    if (items.length > 0) groups.push({ label, items });
+  }
+  return groups;
+}

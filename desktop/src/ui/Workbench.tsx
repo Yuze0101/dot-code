@@ -27,6 +27,7 @@ import {
 import { activeEditFile, rightTab, setPanelOpen } from "../store/ui";
 import type { EditFile } from "../model/types";
 import { borderSubtle, ink, inkMuted } from "./theme";
+import { HEADER_HEIGHT } from "./layout";
 
 function fileName(path: string): string {
   const parts = path.split("/").filter(Boolean);
@@ -282,8 +283,9 @@ export function WorkbenchContent() {
           flexDirection: "row",
           alignItems: "center",
           gap: 8,
+          minHeight: HEADER_HEIGHT,
           paddingHorizontal: 12,
-          paddingVertical: 8,
+          paddingVertical: 0,
           borderBottomWidth: 1,
           borderBottomColor: borderSubtle(),
         }}

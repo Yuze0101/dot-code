@@ -8,7 +8,11 @@ import {
   ToneScrollArea,
   type ToneHoverHighlightItem,
 } from "nsh-tone";
-import { archivedCount, baseName, filterSessions } from "../model/sessions";
+import {
+  archivedCount,
+  filterSessions,
+  groupSessionsByDate,
+} from "../model/sessions";
 import type { SessionMeta } from "../model/types";
 import {
   activeSessionId,
@@ -19,75 +23,22 @@ import {
   sessionBusy,
   sessions,
 } from "../store/session";
-import { showArchived, sidebarQuery } from "../store/ui";
 import {
-  accent,
-  borderSubtle,
-  ink,
-  inkFaint,
-  inkMuted,
-  inkSecondary,
-  panelSurface,
-} from "./theme";
+  searchOpen,
+  showArchived,
+  sidebarQuery,
+  toggleSearch,
+} from "../store/ui";
+import { accent, borderSubtle, ink, inkFaint } from "./theme";
 import { SIDEBAR_WIDTH } from "./layout";
 
-interface ThreadView {
-  id: string;
-  title: string;
-  subtitle: string;
-  archived: boolean;
-  active: boolean;
-  running: boolean;
-}
-
-function threadView(item: SessionMeta, activeId: string | null, busy: boolean): ThreadView {
-  const workspace = baseName(item.cwd || "Workspace");
-  const turns = item.turns ?? 0;
-  const subtitle =
-    turns > 0
-      ? workspace + " · " + turns + (turns === 1 ? " turn" : " turns")
-      : workspace;
-  const active = item.id === activeId;
+function threadItem(item: SessionMeta, activeId: string | null, busy: boolean): ToneHoverHighlightItem {
+  const running = item.id === activeId && busy;
   return {
     id: item.id,
-    title: item.title || "Untitled session",
-    subtitle,
-    archived: !!item.archived,
-    active,
-    running: active && busy,
-  };
-}
-
-function toItem(view: ThreadView): ToneHoverHighlightItem {
-  return {
-    id: view.id,
-    icon: view.archived ? "archive" : "message-square",
-    label: (
-      <View style={{ flexDirection: "column", gap: 1, minWidth: 0, flexShrink: 1 }}>
-        <Text
-          style={{
-            fontSize: 13.5,
-            fontWeight: view.active ? 600 : 500,
-            lineHeight: 18,
-            color: view.active ? ink() : inkSecondary(),
-            numberOfLines: 1,
-          }}
-        >
-          {view.title}
-        </Text>
-        <Text
-          style={{
-            fontSize: 11.5,
-            lineHeight: 15,
-            color: inkMuted(),
-            numberOfLines: 1,
-          }}
-        >
-          {view.subtitle}
-        </Text>
-      </View>
-    ),
-    meta: view.running ? (
+    icon: item.archived ? "archive" : "message-square",
+    label: item.title || "Untitled session",
+    meta: running ? (
       <View
         accessible={false}
         style={{
@@ -101,64 +52,44 @@ function toItem(view: ThreadView): ToneHoverHighlightItem {
   };
 }
 
-function SectionHeader(props: { label: string; count: number }) {
+function SectionHeader(props: { label: string }) {
   return (
-    <View
-      style={{
-        flexDirection: "row",
-        alignItems: "center",
-        justifyContent: "space-between",
-        paddingHorizontal: 10,
-        paddingBottom: 4,
-      }}
-    >
+    <View style={{ paddingHorizontal: 10, paddingBottom: 4, paddingTop: 2 }}>
       <Text
         style={{
-          fontSize: 11.5,
-          fontWeight: 600,
+          fontSize: 12,
+          fontWeight: 500,
           lineHeight: 16,
-          letterSpacing: 0.2,
-          color: inkMuted(),
+          color: inkFaint(),
         }}
       >
         {props.label}
-      </Text>
-      <Text
-        style={{
-          fontSize: 11.5,
-          lineHeight: 16,
-          color: inkFaint(),
-          fontVariant: ["tabular-nums"],
-        }}
-      >
-        {String(props.count)}
       </Text>
     </View>
   );
 }
 
-/** Quiet Codex-style sidebar: search, New thread and a flat session list. */
+/** ChatGPT-style sidebar: title actions, search, date-grouped single-line chats. */
 export function Sidebar() {
-  const activeViews = computed(() =>
-    filterSessions(sessions(), activeSessionId(), sessionBusy(), {
+  const activeGroups = computed(() =>
+    groupSessionsByDate(sessions(), activeSessionId(), sessionBusy(), Date.now(), {
       query: sidebarQuery(),
       includeArchived: false,
-    }).map((item) => threadView(item, activeSessionId(), sessionBusy())),
+    }),
   );
-  const archivedViews = computed(() =>
+  const archivedItems = computed<ToneHoverHighlightItem[]>(() =>
     filterSessions(sessions(), activeSessionId(), false, {
       query: sidebarQuery(),
       includeArchived: true,
     })
       .filter((item) => item.archived)
-      .map((item) => threadView(item, activeSessionId(), false)),
-  );
-  const activeItems = computed(() => activeViews().map(toItem));
-  const archivedItems = computed(() => archivedViews().map(toItem));
-  const visibleCount = computed(
-    () => activeViews().length + (showArchived() ? archivedViews().length : 0),
+      .map((item) => threadItem(item, activeSessionId(), false)),
   );
   const archived = computed(() => archivedCount(sessions()));
+
+  const groupCount = () =>
+    activeGroups().reduce((sum, group) => sum + group.items.length, 0) +
+    (showArchived() ? archivedItems().length : 0);
 
   return (
     <View
@@ -167,37 +98,61 @@ export function Sidebar() {
         width: SIDEBAR_WIDTH,
         flexShrink: 0,
         flexDirection: "column",
-        backgroundColor: panelSurface(),
-        borderRightWidth: 1,
-        borderRightColor: borderSubtle(),
       }}
     >
-      <View style={{ paddingHorizontal: 12, paddingTop: 12, paddingBottom: 8, gap: 8 }}>
-        <ToneButton
-          testID="new-session"
-          icon="plus"
-          label="New thread"
-          variant="secondary"
-          size="sm"
-          fullWidth
-          onPress={() => void newSession()}
-        />
-        <ToneInput
-          testID="session-search"
-          value={sidebarQuery()}
-          onChange={({ value }) => sidebarQuery.set(value)}
-          placeholder="Search threads"
-          size="sm"
-          surface="ghost"
-          leadingIcon="search"
-          clearable
-          onClear={() => sidebarQuery.set("")}
-          accessibilityLabel="Search threads"
-        />
+      <View
+        style={{
+          flexDirection: "row",
+          alignItems: "center",
+          justifyContent: "space-between",
+          paddingHorizontal: 12,
+          paddingTop: 10,
+          paddingBottom: 6,
+        }}
+      >
+        <Text style={{ fontSize: 14, fontWeight: 600, color: ink() }}>
+          dot-code
+        </Text>
+        <View style={{ flexDirection: "row", alignItems: "center", gap: 2 }}>
+          <ToneButton
+            testID="toggle-search"
+            icon="search"
+            variant={searchOpen() ? "secondary" : "ghost"}
+            size="icon-sm"
+            accessibilityLabel="Search threads"
+            onPress={toggleSearch}
+          />
+          <ToneButton
+            testID="new-session"
+            icon="plus"
+            variant="ghost"
+            size="icon-sm"
+            accessibilityLabel="New thread"
+            onPress={() => void newSession()}
+          />
+        </View>
       </View>
 
+      {searchOpen() ? (
+        <View style={{ paddingHorizontal: 8, paddingBottom: 8 }}>
+          <ToneInput
+            testID="session-search"
+            value={sidebarQuery()}
+            onChange={({ value }) => sidebarQuery.set(value)}
+            placeholder="Search threads"
+            size="sm"
+            surface="ghost"
+            leadingIcon="search"
+            clearable
+            autoFocus
+            onClear={() => sidebarQuery.set("")}
+            accessibilityLabel="Search threads"
+          />
+        </View>
+      ) : null}
+
       <ToneScrollArea padding={8} style={{ flex: 1, minHeight: 0 }}>
-        {visibleCount() === 0 ? (
+        {groupCount() === 0 ? (
           <View style={{ paddingTop: 8 }}>
             <ToneEmptyState
               compact
@@ -211,24 +166,25 @@ export function Sidebar() {
             />
           </View>
         ) : (
-          <View style={{ paddingBottom: 8, gap: 14 }}>
-            {activeViews().length > 0 ? (
-              <View style={{ gap: 4 }}>
-                <SectionHeader label="Threads" count={activeViews().length} />
+          <View style={{ paddingBottom: 8, gap: 12 }}>
+            {activeGroups().map((group) => (
+              <View style={{ gap: 2 }}>
+                <SectionHeader label={group.label} />
                 <ToneHoverHighlight
-                  testID="session-nav"
+                  testID={"session-group-" + group.label.toLowerCase().replace(/[^a-z0-9]+/g, "-")}
                   role="listbox"
-                  ariaLabel="Threads"
+                  ariaLabel={group.label}
                   activeId={activeSessionId() ?? undefined}
-                  items={activeItems()}
+                  items={group.items.map((item) =>
+                    threadItem(item, activeSessionId(), sessionBusy()),
+                  )}
                   onSelect={(id) => void openSession(id)}
-                  style={{ gap: 4 }}
                 />
               </View>
-            ) : null}
-            {showArchived() && archivedViews().length > 0 ? (
-              <View style={{ gap: 4 }}>
-                <SectionHeader label="Archived" count={archivedViews().length} />
+            ))}
+            {showArchived() && archivedItems().length > 0 ? (
+              <View style={{ gap: 2 }}>
+                <SectionHeader label="Archived" />
                 <ToneHoverHighlight
                   testID="archived-nav"
                   role="listbox"
@@ -236,7 +192,6 @@ export function Sidebar() {
                   activeId={activeSessionId() ?? undefined}
                   items={archivedItems()}
                   onSelect={(id) => void openSession(id)}
-                  style={{ gap: 4 }}
                 />
               </View>
             ) : null}

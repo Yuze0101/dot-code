@@ -41,6 +41,7 @@ import {
 import { Thread } from "./Thread";
 import { Composer } from "./Composer";
 import { borderSubtle, ink, inkMuted } from "./theme";
+import { HEADER_HEIGHT } from "./layout";
 
 const workspaceLine = (): string => {
   const cwd = sessionCwd();
@@ -203,8 +204,9 @@ function Header() {
         alignItems: "center",
         flexWrap: "wrap",
         gap: 8,
+        minHeight: HEADER_HEIGHT,
         paddingHorizontal: 24,
-        paddingVertical: 10,
+        paddingVertical: 6,
         borderBottomWidth: 1,
         borderBottomColor: borderSubtle(),
       }}
@@ -213,6 +215,7 @@ function Header() {
         <ToneInlineEdit
           testID="session-title"
           value={sessionTitle()}
+          size="lg"
           onSave={(value) => {
             void renameActive(value);
           }}
