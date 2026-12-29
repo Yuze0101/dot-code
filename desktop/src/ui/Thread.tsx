@@ -1,4 +1,13 @@
-import { cleanup, computed, effect, linkedSignal, signal, Text, View } from "nsh";
+import {
+  cleanup,
+  computed,
+  effect,
+  linkedSignal,
+  signal,
+  Text,
+  View,
+  type JSX,
+} from "nsh";
 import {
   ToneAlert,
   ToneButton,
@@ -34,6 +43,7 @@ import { parseUnifiedDiff } from "../model/diff";
 import { formatDuration } from "../model/models";
 import {
   groupThreadBlocks,
+  type ThreadBlock,
   type WorkedActivity,
   type WorkedItem,
   type WorkedTurn,
@@ -80,65 +90,6 @@ function editTotals(edits: EditFile[]): { added: number; removed: number } {
     removed += edit.removed;
   }
   return { added, removed };
-}
-
-function sameWorkItem(a: WorkedItem, b: WorkedItem): boolean {
-  if (a === b) return true;
-  if (a.kind !== b.kind || a.id !== b.id) return false;
-  if (a.kind === "activity" && b.kind === "activity") {
-    if (a.activityKind !== b.activityKind || a.rows.length !== b.rows.length) {
-      return false;
-    }
-    for (let i = 0; i < a.rows.length; i += 1) {
-      if (a.rows[i] !== b.rows[i]) return false;
-    }
-    return true;
-  }
-  if (a.kind === "narration" && b.kind === "narration") {
-    return a.text === b.text;
-  }
-  if (a.kind === "reasoning" && b.kind === "reasoning") {
-    return a.text === b.text && !!a.streaming === !!b.streaming;
-  }
-  return false;
-}
-
-/** Structural comparison of grouped turns so unchanged turns keep their JSX. */
-function sameWorkedTurn(a: WorkedTurn, b: WorkedTurn): boolean {
-  if (a === b) return true;
-  if (
-    a.id !== b.id ||
-    a.anchorId !== b.anchorId ||
-    a.running !== b.running ||
-    a.startedAtMs !== b.startedAtMs ||
-    (!a.running && a.durationMs !== b.durationMs) ||
-    a.status !== b.status ||
-    a.failed !== b.failed ||
-    a.collapsed !== b.collapsed ||
-    a.showWorkedHeader !== b.showWorkedHeader ||
-    a.calls !== b.calls ||
-    a.failures !== b.failures ||
-    a.files !== b.files ||
-    a.added !== b.added ||
-    a.removed !== b.removed ||
-    a.work.length !== b.work.length
-  ) {
-    return false;
-  }
-  if (!!a.final !== !!b.final) return false;
-  if (a.final && b.final) {
-    if (
-      a.final.id !== b.final.id ||
-      a.final.text !== b.final.text ||
-      !!a.final.streaming !== !!b.final.streaming
-    ) {
-      return false;
-    }
-  }
-  for (let i = 0; i < a.work.length; i += 1) {
-    if (!sameWorkItem(a.work[i], b.work[i])) return false;
-  }
-  return true;
 }
 
 function activityTitle(activity: WorkedActivity): string {
@@ -248,53 +199,57 @@ function ActivityView(props: { activity: WorkedActivity }) {
   );
 }
 
-function reasoningView(item: Extract<WorkedItem, { kind: "reasoning" }>) {
-  return (
-    <ToneReasoningPanel
-      locale="en"
-      testID={"worked-reasoning-" + item.id}
-      status={item.streaming ? "thinking" : "done"}
-      title={item.streaming ? "Reasoning" : "Thought"}
-      defaultOpen={!!item.streaming}
-      content={
-        <ToneStreamMarkdown
-          locale="en"
-          density={markdownDensity()}
-          content={item.text}
-          mode={item.streaming ? "streaming" : "static"}
-          size="sm"
-          controls={false}
-        />
-      }
-    />
-  );
-}
-
-function narrationView(item: Extract<WorkedItem, { kind: "narration" }>) {
-  return (
-    <View
-      style={{
-        paddingLeft: 12,
-        borderLeftWidth: 2,
-        borderColor: borderSubtle(),
-      }}
-    >
+/** Renders one work item with a stable tree; the kind for an id never changes,
+ * so props are read reactively inside the returned bindings. */
+function WorkedItemView(props: { item: WorkedItem }) {
+  const kind = props.item.kind;
+  const item = () => props.item;
+  if (kind === "reasoning") {
+    const reasoning = () => item() as Extract<WorkedItem, { kind: "reasoning" }>;
+    const content = (
       <ToneStreamMarkdown
         locale="en"
         density={markdownDensity()}
-        content={item.text}
-        mode="static"
+        content={reasoning().text}
+        mode={reasoning().streaming ? "streaming" : "static"}
         size="sm"
         controls={false}
       />
-    </View>
-  );
-}
-
-function workItemView(item: WorkedItem) {
-  if (item.kind === "reasoning") return reasoningView(item);
-  if (item.kind === "narration") return narrationView(item);
-  return <ActivityView activity={item} />;
+    );
+    return (
+      <ToneReasoningPanel
+        locale="en"
+        testID={"worked-reasoning-" + props.item.id}
+        status={reasoning().streaming ? "thinking" : "done"}
+        title={reasoning().streaming ? "Reasoning" : "Thought"}
+        defaultOpen={!!reasoning().streaming}
+        content={content}
+      />
+    );
+  }
+  if (kind === "narration") {
+    const narration = () => item() as Extract<WorkedItem, { kind: "narration" }>;
+    return (
+      <View
+        style={{
+          paddingLeft: 12,
+          borderLeftWidth: 2,
+          borderColor: borderSubtle(),
+        }}
+      >
+        <ToneStreamMarkdown
+          locale="en"
+          density={markdownDensity()}
+          content={narration().text}
+          mode="static"
+          size="sm"
+          controls={false}
+        />
+      </View>
+    );
+  }
+  const activity = () => item() as Extract<WorkedItem, { kind: "activity" }>;
+  return <ActivityView activity={activity()} />;
 }
 
 function WorkedTurnBlock(props: { turn: WorkedTurn }) {
@@ -318,15 +273,6 @@ function WorkedTurnBlock(props: { turn: WorkedTurn }) {
   });
   const now = signal(Date.now());
   let timer: ReturnType<typeof setInterval> | undefined;
-  let lastTurnId = turn().id;
-  const itemCache = new Map<string, { item: WorkedItem; view: ReturnType<typeof workItemView> }>();
-  const cachedItemView = (item: WorkedItem): ReturnType<typeof workItemView> => {
-    const cached = itemCache.get(item.id);
-    if (cached && sameWorkItem(cached.item, item)) return cached.view;
-    const view = workItemView(item);
-    itemCache.set(item.id, { item, view });
-    return view;
-  };
 
   const elapsed = () => {
     if (!turn().running) return turn().durationMs;
@@ -337,12 +283,7 @@ function WorkedTurnBlock(props: { turn: WorkedTurn }) {
   };
 
   effect(() => {
-    const current = turn();
-    if (current.id !== lastTurnId) {
-      lastTurnId = current.id;
-      itemCache.clear();
-    }
-    const running = current.running;
+    const running = turn().running;
     if (running && timer === undefined) {
       timer = setInterval(() => now.set(Date.now()), 1000);
     } else if (!running && timer !== undefined) {
@@ -470,139 +411,239 @@ function WorkedTurnBlock(props: { turn: WorkedTurn }) {
     </>
   );
 
-  const body = () => (
+  const makeBody = () => (
     <View style={{ width: "100%", gap: 4 }}>
       <Each of={turn().work} key={(item) => item.id}>
-        {(item) => (
-          <View style={{ width: "100%" }}>{cachedItemView(item())}</View>
-        )}
+        {(item) => <WorkedItemView item={item()} />}
       </Each>
     </View>
   );
 
-  const final = () => {
-    const answer = turn().final;
-    if (!answer || !answer.text.trim()) return null;
-    return (
-      <View testID={"worked-final-" + turn().id} style={{ width: "100%" }}>
-        <ToneStreamMarkdown
-          locale="en"
-          density={markdownDensity()}
-          content={answer.text}
-          mode={answer.streaming ? "streaming" : "static"}
-          isAnimating={!!answer.streaming}
-          size="base"
-        />
-      </View>
-    );
-  };
+  const finalView = () => (
+    <If when={!!turn().final && !!turn().final!.text.trim()}>
+      {() => (
+        <View testID={"worked-final-" + turn().id} style={{ width: "100%" }}>
+          <ToneStreamMarkdown
+            locale="en"
+            density={markdownDensity()}
+            content={turn().final?.text ?? ""}
+            mode={turn().final?.streaming ? "streaming" : "static"}
+            isAnimating={!!turn().final?.streaming}
+            size="base"
+          />
+        </View>
+      )}
+    </If>
+  );
+
+  const trigger = header();
 
   return (
     <>
       <If when={turn().showWorkedHeader || turn().running}>
-        {() => (
-          <View testID={"worked-" + turn().id} style={{ width: "100%", gap: 6 }}>
-            <ToneCollapsible
-              testID={"worked-toggle-" + turn().id}
-              open={open()}
-              onOpenChange={(next) => open.set(next)}
-              trigger={header()}
-              style={{ width: "100%" }}
-            >
-              <If when={open()}>{() => body()}</If>
-            </ToneCollapsible>
-            {final()}
-          </View>
-        )}
+        {() => {
+          const body = makeBody();
+          return (
+            <View testID={"worked-" + turn().id} style={{ width: "100%", gap: 6 }}>
+              <ToneCollapsible
+                testID={"worked-toggle-" + turn().id}
+                open={open()}
+                onOpenChange={(next) => open.set(next)}
+                trigger={trigger}
+                style={{ width: "100%" }}
+              >
+                <If when={open()}>{() => body}</If>
+              </ToneCollapsible>
+              {finalView()}
+            </View>
+          );
+        }}
       </If>
       <If when={!turn().showWorkedHeader && !turn().running}>
-        {() => (
-          <View style={{ width: "100%", gap: 6 }}>
-            {body()}
-            {final()}
-          </View>
-        )}
+        {() => {
+          const body = makeBody();
+          return (
+            <View style={{ width: "100%", gap: 6 }}>
+              {body}
+              {finalView()}
+            </View>
+          );
+        }}
       </If>
     </>
   );
 }
 
-function rowToMessage(row: Row): ToneChatThreadMessage | null {
-  switch (row.kind) {
-    case "user":
-      return { id: row.id, role: "user", content: row.text };
-    case "peer":
+/** Lazily creates a row's content element during render (never inside the
+ * messages computed, whose recomputation would clean up owned computations)
+ * and reuses it so streaming updates patch props instead of remounting. */
+function elementFor(
+  elements: Map<string, JSX.Element>,
+  id: string,
+  make: () => JSX.Element,
+): JSX.Element {
+  const cached = elements.get(id);
+  if (cached) return cached;
+  const created = make();
+  elements.set(id, created);
+  return created;
+}
+
+/** Builds one message whose content element is created once and reads its row
+ * through a reactive binding, so streaming updates patch props instead of
+ * remounting the row's components (which would drop expand/scroll state). */
+function createRowMessage(
+  id: string,
+  initial: Row,
+  get: () => Row,
+  elements: Map<string, JSX.Element>,
+): ToneChatThreadMessage | null {
+  switch (initial.kind) {
+    case "user": {
+      const row = () => get() as Extract<Row, { kind: "user" }>;
       return {
-        id: row.id,
+        id,
         role: "user",
-        author: "⇄ peer · " + row.from,
-        content: row.text,
+        get content() {
+          return row().text;
+        },
       };
-    case "assistant":
+    }
+    case "peer": {
+      const row = () => get() as Extract<Row, { kind: "peer" }>;
       return {
-        id: row.id,
-        role: "assistant",
-        content: (
-          <ToneStreamMarkdown
-            locale="en"
-            density={markdownDensity()}
-            content={row.text}
-            mode={row.streaming ? "streaming" : "static"}
-            isAnimating={!!row.streaming}
-            size="base"
-          />
-        ),
-        streaming: row.streaming,
-        copyText: row.text,
+        id,
+        role: "user",
+        get author() {
+          return "⇄ peer · " + row().from;
+        },
+        get content() {
+          return row().text;
+        },
       };
-    case "reasoning":
+    }
+    case "assistant": {
+      const row = () => get() as Extract<Row, { kind: "assistant" }>;
+      const make = () => (
+        <ToneStreamMarkdown
+          locale="en"
+          density={markdownDensity()}
+          content={row().text}
+          mode={row().streaming ? "streaming" : "static"}
+          isAnimating={!!row().streaming}
+          size="base"
+        />
+      );
       return {
-        id: row.id,
+        id,
         role: "assistant",
-        content: reasoningView({
-          kind: "reasoning",
-          id: row.id,
-          text: row.text,
-          streaming: row.streaming,
-        }),
+        get content() {
+          return elementFor(elements, id, make);
+        },
+        get streaming() {
+          return row().streaming;
+        },
+        get copyText() {
+          return row().text;
+        },
       };
-    case "tool":
-      return {
-        id: row.id,
-        role: "assistant",
-        content: (
-          <View testID={"row-" + row.id} style={{ width: "100%" }}>
-            <ToneToolTrace
+    }
+    case "reasoning": {
+      const row = () => get() as Extract<Row, { kind: "reasoning" }>;
+      const make = () => (
+        <ToneReasoningPanel
+          locale="en"
+          testID={"worked-reasoning-" + id}
+          status={row().streaming ? "thinking" : "done"}
+          title={row().streaming ? "Reasoning" : "Thought"}
+          defaultOpen={!!initial.streaming}
+          content={
+            <ToneStreamMarkdown
               locale="en"
-              testID={"tool-" + row.callId}
-              steps={traceSteps([row])}
-              title={row.description || row.action || row.tool}
-              defaultOpen
+              density={markdownDensity()}
+              content={row().text}
+              mode={row().streaming ? "streaming" : "static"}
+              size="sm"
+              controls={false}
             />
-          </View>
-        ),
-      };
-    case "error":
+          }
+        />
+      );
       return {
-        id: row.id,
+        id,
         role: "assistant",
-        content: <ToneAlert tone="destructive">{row.message}</ToneAlert>,
+        get content() {
+          return elementFor(elements, id, make);
+        },
       };
-    case "notice":
-      return { id: row.id, role: "system", content: row.message };
+    }
+    case "tool": {
+      const row = () => get() as ToolRow;
+      const make = () => (
+        <View testID={"row-" + id} style={{ width: "100%" }}>
+          <ToneToolTrace
+            locale="en"
+            testID={"tool-" + initial.callId}
+            steps={traceSteps([row()])}
+            title={row().description || row().action || row().tool}
+            defaultOpen
+          />
+        </View>
+      );
+      return {
+        id,
+        role: "assistant",
+        get content() {
+          return elementFor(elements, id, make);
+        },
+      };
+    }
+    case "error": {
+      const row = () => get() as Extract<Row, { kind: "error" }>;
+      const make = () => <ToneAlert tone="destructive">{row().message}</ToneAlert>;
+      return {
+        id,
+        role: "assistant",
+        get content() {
+          return elementFor(elements, id, make);
+        },
+      };
+    }
+    case "notice": {
+      const row = () => get() as Extract<Row, { kind: "notice" }>;
+      return {
+        id,
+        role: "system",
+        get content() {
+          return row().message;
+        },
+      };
+    }
     case "queued":
       return null;
   }
 }
 
-function workedToMessage(block: WorkedTurn): ToneChatThreadMessage {
-  const finalText = block.final?.text;
+function createWorkedMessage(
+  id: string,
+  get: () => WorkedTurn,
+  elements: Map<string, JSX.Element>,
+): ToneChatThreadMessage {
+  const turn = () => get();
+  const make = () => <WorkedTurnBlock turn={turn()} />;
   return {
-    id: block.id,
+    id,
     role: "assistant",
-    content: <WorkedTurnBlock turn={block} />,
-    streaming: !!block.final?.streaming,
-    copyText: finalText && finalText.trim() ? finalText : undefined,
+    get content() {
+      return elementFor(elements, id, make);
+    },
+    get streaming() {
+      return !!turn().final?.streaming;
+    },
+    get copyText() {
+      const text = turn().final?.text;
+      return text && text.trim() ? text : undefined;
+    },
   };
 }
 
@@ -721,42 +762,92 @@ export function Thread(props: {
       state.session === sid ? state.count : INITIAL_MESSAGE_LIMIT;
     limitState.set({ session: sid, count: current + INITIAL_MESSAGE_LIMIT });
   };
-  // Unchanged rows and turns keep their message objects (and JSX) across
-  // streaming frames so only the active turn updates.
-  const rowMessages = new WeakMap<Row, ToneChatThreadMessage>();
-  const workedMessages = new Map<
+  // Messages are cached by id; their content elements bind reactively to the
+  // latest row/turn, so streaming frames update props without remounting
+  // components or replacing unchanged message objects.
+  const blocksById = computed(() => {
+    const map = new Map<string, ThreadBlock>();
+    for (const block of visibleBlocks()) {
+      map.set(block.kind === "row" ? block.row.id : block.id, block);
+    }
+    return map;
+  });
+  const getRow = (id: string, fallback: Row): Row => {
+    const block = blocksById().get(id);
+    return block && block.kind === "row" ? block.row : fallback;
+  };
+  const getWorked = (id: string, fallback: WorkedTurn): WorkedTurn => {
+    const block = blocksById().get(id);
+    return block && block.kind === "worked" ? block : fallback;
+  };
+  const rowMessages = new Map<
     string,
-    { turn: WorkedTurn; message: ToneChatThreadMessage }
+    { kind: Row["kind"]; message: ToneChatThreadMessage }
   >();
+  const workedMessages = new Map<string, ToneChatThreadMessage>();
+  const rowElements = new Map<string, JSX.Element>();
+  const workedElements = new Map<string, JSX.Element>();
   let cacheSession: string | null | undefined = undefined;
   let previousMessages: ToneChatThreadMessage[] | null = null;
   const messages = computed(() => {
     const sid = activeSessionId();
     if (sid !== cacheSession) {
       cacheSession = sid;
+      rowMessages.clear();
       workedMessages.clear();
+      rowElements.clear();
+      workedElements.clear();
       previousMessages = null;
     }
     const list: ToneChatThreadMessage[] = [];
+    const keptRows = new Set<string>();
+    const keptWorked = new Set<string>();
     for (const block of visibleBlocks()) {
       if (block.kind === "row") {
-        let message = rowMessages.get(block.row);
-        if (!message) {
-          const next = rowToMessage(block.row);
-          if (!next) continue;
-          message = next;
-          rowMessages.set(block.row, message);
+        const row = block.row;
+        if (row.kind === "queued") continue;
+        keptRows.add(row.id);
+        const cached = rowMessages.get(row.id);
+        if (cached && cached.kind === row.kind) {
+          list.push(cached.message);
+          continue;
         }
+        rowElements.delete(row.id);
+        const message = createRowMessage(
+          row.id,
+          row,
+          () => getRow(row.id, row),
+          rowElements,
+        );
+        if (!message) continue;
+        rowMessages.set(row.id, { kind: row.kind, message });
         list.push(message);
       } else {
+        keptWorked.add(block.id);
         const cached = workedMessages.get(block.id);
-        if (cached && sameWorkedTurn(cached.turn, block)) {
-          list.push(cached.message);
-        } else {
-          const message = workedToMessage(block);
-          workedMessages.set(block.id, { turn: block, message });
-          list.push(message);
+        if (cached) {
+          list.push(cached);
+          continue;
         }
+        const message = createWorkedMessage(
+          block.id,
+          () => getWorked(block.id, block),
+          workedElements,
+        );
+        workedMessages.set(block.id, message);
+        list.push(message);
+      }
+    }
+    for (const id of Array.from(rowMessages.keys())) {
+      if (!keptRows.has(id)) {
+        rowMessages.delete(id);
+        rowElements.delete(id);
+      }
+    }
+    for (const id of Array.from(workedMessages.keys())) {
+      if (!keptWorked.has(id)) {
+        workedMessages.delete(id);
+        workedElements.delete(id);
       }
     }
     if (
