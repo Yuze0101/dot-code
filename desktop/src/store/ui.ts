@@ -7,15 +7,7 @@ export const panelWidth = signal(340);
 export const activeEditFile = signal<string | null>(null);
 export const rightTab = signal<"changes" | "context">("changes");
 export const paletteOpen = signal(false);
-export const sidebarQuery = signal("");
-export const searchOpen = signal(false);
 export const showArchived = signal(false);
-
-export function toggleSearch(): void {
-  const next = !searchOpen();
-  searchOpen.set(next);
-  if (!next) sidebarQuery.set("");
-}
 
 const PANEL_MOTION = {
   duration: 240,

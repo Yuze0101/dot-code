@@ -1,8 +1,7 @@
 import { colorScheme, platform, setColorScheme, View } from "nsh";
 import { currentWindow } from "nsh/desktop";
 import { ToneButton, ToneDesktopTitlebar } from "nsh-tone";
-import { keymap } from "nsh";
-import { panelOpen, togglePalette, togglePanel } from "../store/ui";
+import { panelOpen, togglePanel } from "../store/ui";
 
 /** Minimal window chrome wired to real window controls. */
 export function Chrome() {
@@ -25,14 +24,6 @@ export function Chrome() {
       style={{ borderBottomWidth: 0, boxShadow: [] }}
       right={
         <View style={{ flexDirection: "row", alignItems: "center", gap: 2 }}>
-          <ToneButton
-            testID="open-palette"
-            icon="search"
-            variant="ghost"
-            size="icon-sm"
-            accessibilityLabel={"Command palette (" + keymap.label("mod+k") + ")"}
-            onPress={togglePalette}
-          />
           <ToneButton
             testID="toggle-theme"
             icon="sun-moon"

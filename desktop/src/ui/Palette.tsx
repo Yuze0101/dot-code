@@ -7,6 +7,7 @@ import {
   archiveSession,
   clearActiveContext,
   newSession,
+  openSession,
   refreshSessions,
   removeSession,
   sessionEffort,
@@ -133,10 +134,22 @@ function buildItems(): ToneCommandItem[] {
       onSelect: () => void setActiveEffort(level),
     });
   }
+  for (const thread of sessions()) {
+    items.push({
+      id: "thread-" + thread.id,
+      label: thread.title || "Untitled thread",
+      group: "Threads",
+      icon: thread.archived ? "archive" : "message-square",
+      hint: thread.archived ? "Archived" : undefined,
+      keywords: [thread.cwd, thread.id, thread.name ?? ""],
+      checked: thread.id === activeSessionId(),
+      onSelect: () => void openSession(thread.id),
+    });
+  }
   return items;
 }
 
-/** Search-first command palette (Cmd/Ctrl+K). */
+/** Global search palette for threads, commands, models and efforts (Cmd/Ctrl+K). */
 export function Palette() {
   return (
     <ToneCommandDialog
@@ -144,8 +157,9 @@ export function Palette() {
       open={paletteOpen()}
       onOpenChange={({ open }) => setPaletteOpen(open)}
       items={buildItems()}
-      placeholder="Search commands, models, efforts…"
-      accessibilityLabel="Commands"
+      placeholder="Search threads, commands, models…"
+      accessibilityLabel="Global search"
+      emptyLabel="No matching results"
       width={560}
     />
   );

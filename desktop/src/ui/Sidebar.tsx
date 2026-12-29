@@ -1,10 +1,9 @@
-import { computed, Text, View } from "nsh";
+import { computed, keymap, Text, View } from "nsh";
 import {
   ToneBadge,
   ToneButton,
   ToneEmptyState,
   ToneHoverHighlight,
-  ToneInput,
   ToneScrollArea,
   type ToneHoverHighlightItem,
 } from "nsh-tone";
@@ -24,10 +23,8 @@ import {
   sessions,
 } from "../store/session";
 import {
-  searchOpen,
   showArchived,
-  sidebarQuery,
-  toggleSearch,
+  togglePalette,
 } from "../store/ui";
 import { accent, borderSubtle, ink, inkFaint } from "./theme";
 import { SIDEBAR_WIDTH } from "./layout";
@@ -73,13 +70,11 @@ function SectionHeader(props: { label: string }) {
 export function Sidebar() {
   const activeGroups = computed(() =>
     groupSessionsByDate(sessions(), activeSessionId(), sessionBusy(), Date.now(), {
-      query: sidebarQuery(),
       includeArchived: false,
     }),
   );
   const archivedItems = computed<ToneHoverHighlightItem[]>(() =>
     filterSessions(sessions(), activeSessionId(), false, {
-      query: sidebarQuery(),
       includeArchived: true,
     })
       .filter((item) => item.archived)
@@ -115,12 +110,12 @@ export function Sidebar() {
         </Text>
         <View style={{ flexDirection: "row", alignItems: "center", gap: 2 }}>
           <ToneButton
-            testID="toggle-search"
+            testID="global-search"
             icon="search"
-            variant={searchOpen() ? "secondary" : "ghost"}
+            variant="ghost"
             size="icon-sm"
-            accessibilityLabel="Search threads"
-            onPress={toggleSearch}
+            accessibilityLabel={"Search (" + keymap.label("mod+k") + ")"}
+            onPress={togglePalette}
           />
           <ToneButton
             testID="new-session"
@@ -133,36 +128,14 @@ export function Sidebar() {
         </View>
       </View>
 
-      {searchOpen() ? (
-        <View style={{ paddingHorizontal: 8, paddingBottom: 8 }}>
-          <ToneInput
-            testID="session-search"
-            value={sidebarQuery()}
-            onChange={({ value }) => sidebarQuery.set(value)}
-            placeholder="Search threads"
-            size="sm"
-            surface="ghost"
-            leadingIcon="search"
-            clearable
-            autoFocus
-            onClear={() => sidebarQuery.set("")}
-            accessibilityLabel="Search threads"
-          />
-        </View>
-      ) : null}
-
       <ToneScrollArea padding={8} style={{ flex: 1, minHeight: 0 }}>
         {groupCount() === 0 ? (
           <View style={{ paddingTop: 8 }}>
             <ToneEmptyState
               compact
-              icon={sidebarQuery().trim() ? "search" : "message-square"}
-              title={sidebarQuery().trim() ? "No matching threads" : "No threads yet"}
-              description={
-                sidebarQuery().trim()
-                  ? "Try a different search."
-                  : "Start a conversation and it will appear here."
-              }
+              icon="message-square"
+              title="No threads yet"
+              description="Start a conversation and it will appear here."
             />
           </View>
         ) : (

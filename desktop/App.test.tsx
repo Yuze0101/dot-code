@@ -106,18 +106,16 @@ test("the inspector switches between changes and context", async () => {
   await app.waitUntil(() => app.texts().includes("No changes yet"), { timeout: 3000 });
 });
 
-test("sidebar search filters the thread list", async () => {
+test("sidebar search opens the global palette without a titlebar search", async () => {
   const app = await open("./App.tsx", { width: 1440, height: 900, platform: "linux" });
   await app.waitUntil(() => app.texts().includes("Connected"), { timeout: 20000 });
-  await app.press("id:new-session");
-  await app.waitUntil(() => app.texts().includes("What are we building?"), { timeout: 10000 });
-  expect(app.texts()).toContain("Today");
-  await app.press("id:toggle-search");
-  await app.waitFor("id:session-search", { timeout: 3000 });
-  await app.type("id:session-search", "zzz-no-such-thread");
-  await app.waitUntil(() => app.texts().includes("No matching threads"), { timeout: 3000 });
-  await app.clear("id:session-search");
-  await app.waitUntil(() => !app.texts().includes("No matching threads"), { timeout: 3000 });
+  expect(app.shows("id:global-search")).toBe(true);
+  expect(app.shows("id:open-palette")).toBe(false);
+  await app.press("id:global-search");
+  await app.waitFor("id:command-palette", { timeout: 3000 });
+  expect(app.texts()).toContain("Refresh threads");
+  await app.press("id:command-palette-close");
+  await app.waitUntil(() => !app.shows("id:command-palette"), { timeout: 3000 });
 });
 
 test("a new thread stays a local draft until the first message is sent", async () => {
