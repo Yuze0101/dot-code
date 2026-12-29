@@ -33,7 +33,6 @@ function threadItem(item: SessionMeta, activeId: string | null, busy: boolean): 
   const running = item.id === activeId && busy;
   return {
     id: item.id,
-    icon: item.archived ? "archive" : "message-square",
     label: item.title || "Untitled session",
     meta: running ? (
       <View
