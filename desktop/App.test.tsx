@@ -217,8 +217,8 @@ test("sidebar row shortcuts pin and archive threads without opening them", async
   await app.waitUntil(() => app.storage()["dot-code.pinned-sessions"] === "[]", {
     timeout: 3000,
   });
-  // Archive: hover the row in Today, then archive it.
-  await app.hover("id:session-group-today-item-" + saved.id);
+  // Archive: hover the row in its project group, then archive it.
+  await app.hover("id:session-group-tmp-item-" + saved.id);
   await app.waitFor("id:session-archive-" + saved.id, { timeout: 3000 });
   await app.press("id:session-archive-" + saved.id);
   await app.waitUntil(() => !app.shows("id:session-archive-" + saved.id), { timeout: 3000 });
@@ -246,7 +246,7 @@ test("thread row context menu pins, renames, archives and deletes", async () => 
   await app.waitUntil(() => app.texts().includes("Context target"), { timeout: 5000 });
 
   const menu = "session-menu-" + saved.id;
-  const todayRow = "session-group-today-item-" + saved.id;
+  const todayRow = "session-group-tmp-item-" + saved.id;
 
   // Right click opens the thread menu with all four actions.
   await app.rightClick("id:" + todayRow);
@@ -329,7 +329,7 @@ test("a thread context menu stays open across the draft list poll", async () => 
   // returns identical records; opening a row menu must survive those ticks.
   await app.press("id:new-session");
   await app.waitUntil(() => app.texts().includes("What are we building?"), { timeout: 10000 });
-  const row = "session-group-today-item-" + saved.id;
+  const row = "session-group-tmp-item-" + saved.id;
   const menu = "session-menu-" + saved.id;
   await app.rightClick("id:" + row);
   await app.waitFor("id:" + menu + "-pin", { timeout: 3000 });

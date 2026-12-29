@@ -2,9 +2,11 @@ import { expect, test } from "nsh/test";
 import {
   filterSessions,
   groupSessionsByDate,
+  groupSessionsByProject,
   sameSessionList,
   sessionIsRunning,
   sessionOrderMs,
+  sessionRelativeTime,
   sortSessions,
 } from "./sessions";
 import type { SessionMeta } from "./types";
@@ -143,6 +145,48 @@ test("pinned threads lead the list in a Pinned group and leave their date group"
   expect(groups.map((group) => group.label)).toEqual(["Pinned", "Today"]);
   expect(groups[0].items.map((item) => item.id)).toEqual(["pinned-a", "old-c"]);
   expect(groups[1].items.map((item) => item.id)).toEqual(["today-b"]);
+});
+
+test("threads group by project folder ordered by newest activity", () => {
+  const list = [
+    { ...meta("api-new", 50), cwd: "/work/api" },
+    { ...meta("web-old", 10), cwd: "/work/web" },
+    { ...meta("api-old", 30), cwd: "/work/api/" },
+    { ...meta("pinned-web", 40), cwd: "/work/web" },
+    { ...meta("draft", 60), cwd: "" },
+    { ...meta("archived", 70, true), cwd: "/work/api" },
+  ];
+  const groups = groupSessionsByProject(list, null, false, {
+    pinnedIds: ["pinned-web"],
+  });
+  expect(groups.map((group) => group.label)).toEqual([
+    "Pinned",
+    "No workspace",
+    "api",
+    "web",
+  ]);
+  expect(groups[0]!.items.map((item) => item.id)).toEqual(["pinned-web"]);
+  expect(groups[1]!.items.map((item) => item.id)).toEqual(["draft"]);
+  expect(groups[2]!.items.map((item) => item.id)).toEqual(["api-new", "api-old"]);
+  expect(groups[3]!.items.map((item) => item.id)).toEqual(["web-old"]);
+  expect(groups[2]!.key).toBe("/work/api");
+});
+
+test("relative timestamps stay compact like the Codex sidebar", () => {
+  const now = new Date(2026, 11, 29, 12, 0, 0).getTime();
+  const minute = 60 * 1000;
+  const hour = 60 * minute;
+  const day = 24 * hour;
+  expect(sessionRelativeTime(now - 10 * 1000, now)).toBe("now");
+  expect(sessionRelativeTime(now - 5 * minute, now)).toBe("5m");
+  expect(sessionRelativeTime(now - 3 * hour, now)).toBe("3h");
+  expect(sessionRelativeTime(now - 18 * hour, now)).toBe("18h");
+  expect(sessionRelativeTime(now - 2 * day, now)).toBe("2d");
+  expect(sessionRelativeTime(now - 9 * day, now)).toBe("1w");
+  expect(sessionRelativeTime(now - 70 * day, now)).toBe("2mo");
+  expect(sessionRelativeTime(now - 400 * day, now)).toBe("1y");
+  expect(sessionRelativeTime(undefined, now)).toBe("");
+  expect(sessionRelativeTime(now + 5000, now)).toBe("now");
 });
 
 test("a refreshed list with identical records is not treated as a change", () => {

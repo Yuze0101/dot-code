@@ -1,11 +1,11 @@
 import { computed, keymap, signal, Text, View, type JSX, type ViewStyle } from "nsh";
 import {
-  ToneBadge,
   ToneButton,
   ToneContextMenu,
   ToneDialog,
   ToneEmptyState,
   ToneHoverHighlight,
+  ToneIcon,
   ToneInput,
   ToneScrollArea,
   ToneSpinner,
@@ -15,8 +15,10 @@ import {
 import {
   archivedCount,
   filterSessions,
-  groupSessionsByDate,
+  groupSessionsByProject,
   sessionIsRunning,
+  sessionOrderMs,
+  sessionRelativeTime,
 } from "../model/sessions";
 import type { SessionMeta } from "../model/types";
 import {
@@ -44,7 +46,7 @@ import {
   togglePinned,
 } from "../store/ui";
 import { requestDeleteSession } from "./DeleteConfirm";
-import { borderSubtle, ink, inkFaint, raisedSurface } from "./theme";
+import { borderSubtle, dangerInk, inkFaint, inkMuted, raisedSurface, successInk } from "./theme";
 import { CARD_RADIUS, SIDEBAR_WIDTH } from "./layout";
 
 function ThreadRowMeta(props: {
@@ -54,48 +56,46 @@ function ThreadRowMeta(props: {
   running: boolean;
   hovered: boolean;
 }) {
-  if (props.hovered) {
-    return (
-      <View style={{ flexDirection: "row", alignItems: "center", gap: 2 }}>
-        <ToneButton
-          testID={"session-pin-" + props.id}
-          icon="pin"
-          variant={props.pinned ? "secondary" : "ghost"}
-          size="icon-xs"
-          style={{ height: 22, width: 22, minWidth: 22 }}
-          accessibilityLabel={props.pinned ? "Unpin thread" : "Pin thread"}
-          onPress={() => togglePinned(props.id)}
-        />
-        <ToneButton
-          testID={"session-archive-" + props.id}
-          icon="archive"
-          variant="ghost"
-          size="icon-xs"
-          style={{ height: 22, width: 22, minWidth: 22 }}
-          accessibilityLabel={props.archived ? "Unarchive thread" : "Archive thread"}
-          onPress={() => void archiveSession(props.id, !props.archived)}
-        />
-      </View>
-    );
-  }
-  if (props.running) {
-    return (
-      <View
-        style={{
-          paddingHorizontal: 4,
-          alignItems: "center",
-          justifyContent: "center",
-        }}
-      >
-        <ToneSpinner
-          testID={"session-spinner-" + props.id}
-          size="sm"
-          accessibilityLabel="Running turn"
-        />
-      </View>
-    );
-  }
-  return null;
+  return (
+    <>
+      {props.hovered ? (
+        <View style={{ flexDirection: "row", alignItems: "center", gap: 2 }}>
+          <ToneButton
+            testID={"session-pin-" + props.id}
+            icon="pin"
+            variant={props.pinned ? "secondary" : "ghost"}
+            size="icon-xs"
+            style={{ height: 22, width: 22, minWidth: 22 }}
+            accessibilityLabel={props.pinned ? "Unpin thread" : "Pin thread"}
+            onPress={() => togglePinned(props.id)}
+          />
+          <ToneButton
+            testID={"session-archive-" + props.id}
+            icon="archive"
+            variant="ghost"
+            size="icon-xs"
+            style={{ height: 22, width: 22, minWidth: 22 }}
+            accessibilityLabel={props.archived ? "Unarchive thread" : "Archive thread"}
+            onPress={() => void archiveSession(props.id, !props.archived)}
+          />
+        </View>
+      ) : props.running ? (
+        <View
+          style={{
+            paddingHorizontal: 4,
+            alignItems: "center",
+            justifyContent: "center",
+          }}
+        >
+          <ToneSpinner
+            testID={"session-spinner-" + props.id}
+            size="sm"
+            accessibilityLabel="Running turn"
+          />
+        </View>
+      ) : null}
+    </>
+  );
 }
 
 function threadItem(item: SessionMeta, activeId: string | null, busy: boolean): ToneHoverHighlightItem {
@@ -104,28 +104,83 @@ function threadItem(item: SessionMeta, activeId: string | null, busy: boolean): 
   return {
     id: item.id,
     label: item.title || "Untitled session",
-    meta: (state) =>
-      state.hovered || running ? (
-        <ThreadRowMeta
-          id={item.id}
-          archived={!!item.archived}
-          pinned={pinned}
-          running={running}
-          hovered={state.hovered === true}
-        />
-      ) : null,
+    meta: (state) => {
+      if (state.hovered || running) {
+        return (
+          <ThreadRowMeta
+            id={item.id}
+            archived={!!item.archived}
+            pinned={pinned}
+            running={running}
+            hovered={state.hovered === true}
+          />
+        );
+      }
+      const time = sessionRelativeTime(sessionOrderMs(item), Date.now());
+      return time ? (
+        <Text style={{ fontSize: 12, lineHeight: 16, color: inkFaint() }}>
+          {time}
+        </Text>
+      ) : null;
+    },
   };
 }
 
-function SectionHeader(props: { label: string }) {
+function SectionHeader(props: { label: string; action?: JSX.Element }) {
   return (
-    <View style={{ paddingHorizontal: 10, paddingBottom: 4, paddingTop: 2 }}>
+    <View
+      style={{
+        flexDirection: "row",
+        alignItems: "center",
+        paddingHorizontal: 10,
+        paddingBottom: 4,
+        paddingTop: 2,
+        minHeight: 24,
+      }}
+    >
       <Text
         style={{
+          flex: 1,
           fontSize: 12,
           fontWeight: 500,
           lineHeight: 16,
           color: inkFaint(),
+        }}
+      >
+        {props.label}
+      </Text>
+      {props.action ?? null}
+    </View>
+  );
+}
+
+function ProjectHeader(props: { label: string; pinned: boolean }) {
+  return (
+    <View
+      style={{
+        flexDirection: "row",
+        alignItems: "center",
+        gap: 6,
+        paddingHorizontal: 10,
+        paddingTop: 2,
+        paddingBottom: 2,
+        minHeight: 22,
+      }}
+    >
+      <ToneIcon
+        name={props.pinned ? "pin" : "folder"}
+        size={15}
+        tint={inkFaint()}
+      />
+      <Text
+        style={{
+          flex: 1,
+          minWidth: 0,
+          fontSize: 12,
+          fontWeight: 500,
+          lineHeight: 16,
+          color: inkFaint(),
+          numberOfLines: 1,
         }}
       >
         {props.label}
@@ -199,7 +254,7 @@ export function Sidebar() {
   };
 
   const activeGroups = computed(() =>
-    groupSessionsByDate(sessions(), activeSessionId(), sessionBusy(), Date.now(), {
+    groupSessionsByProject(sessions(), activeSessionId(), sessionBusy(), {
       includeArchived: false,
       pinnedIds: pinnedSessions(),
     }),
@@ -262,82 +317,84 @@ export function Sidebar() {
       }}
     >
       <View testID="sidebar-panel" style={panelStyle()}>
-      <View
-        style={{
-          flexDirection: "row",
-          alignItems: "center",
-          justifyContent: "flex-end",
-          gap: 2,
-          paddingHorizontal: 12,
-          paddingTop: 10,
-          paddingBottom: 6,
-        }}
-      >
-        <View style={{ flexDirection: "row", alignItems: "center", gap: 2 }}>
-          <ToneButton
-            testID="global-search"
-            icon="search"
-            variant="ghost"
-            size="icon-sm"
-            accessibilityLabel={"Search (" + keymap.label("mod+k") + ")"}
-            onPress={togglePalette}
-          />
+        <View style={{ paddingHorizontal: 8, paddingTop: 8, paddingBottom: 4 }}>
           <ToneButton
             testID="new-session"
-            icon="plus"
+            icon="pencil"
+            label="New thread"
             variant="ghost"
-            size="icon-sm"
+            size="md"
+            style={{ alignSelf: "flex-start" }}
             accessibilityLabel="New thread"
             onPress={() => void newSession()}
           />
         </View>
-      </View>
 
-      <ToneScrollArea padding={8} style={{ flex: 1, minHeight: 0 }}>
-        {groupCount() === 0 ? (
-          <View style={{ paddingTop: 8 }}>
-            <ToneEmptyState
-              compact
-              icon="message-square"
-              title="No threads yet"
-              description="Start a conversation and it will appear here."
-            />
-          </View>
-        ) : (
-          <View style={{ paddingBottom: 8, gap: 12 }}>
-            {activeGroups().map((group) => (
-              <View style={{ gap: 2 }}>
-                <SectionHeader label={group.label} />
-                <ToneHoverHighlight
-                  testID={"session-group-" + group.label.toLowerCase().replace(/[^a-z0-9]+/g, "-")}
-                  role="listbox"
-                  ariaLabel={group.label}
-                  activeId={activeSessionId() ?? undefined}
-                  items={group.items.map((item) =>
-                    threadItem(item, activeSessionId(), sessionBusy()),
-                  )}
-                  wrapRow={wrapRow}
-                  onSelect={(id) => void openSession(id)}
-                />
-              </View>
-            ))}
-            {showArchived() && archivedItems().length > 0 ? (
-              <View style={{ gap: 2 }}>
-                <SectionHeader label="Archived" />
-                <ToneHoverHighlight
-                  testID="archived-nav"
-                  role="listbox"
-                  ariaLabel="Archived threads"
-                  activeId={activeSessionId() ?? undefined}
-                  items={archivedItems()}
-                  wrapRow={wrapRow}
-                  onSelect={(id) => void openSession(id)}
-                />
-              </View>
-            ) : null}
-          </View>
-        )}
-      </ToneScrollArea>
+        <ToneScrollArea padding={8} style={{ flex: 1, minHeight: 0 }}>
+          {groupCount() === 0 ? (
+            <View style={{ paddingTop: 8 }}>
+              <ToneEmptyState
+                compact
+                icon="message-square"
+                title="No threads yet"
+                description="Start a conversation and it will appear here."
+              />
+            </View>
+          ) : (
+            <View style={{ paddingBottom: 8, gap: 12 }}>
+              <SectionHeader
+                label="Threads"
+                action={
+                  <ToneButton
+                    testID="global-search"
+                    icon="search"
+                    variant="ghost"
+                    size="icon-xs"
+                    accessibilityLabel={"Search (" + keymap.label("mod+k") + ")"}
+                    onPress={togglePalette}
+                  />
+                }
+              />
+              {activeGroups().map((group) => (
+                <View style={{ gap: 2 }}>
+                  <ProjectHeader
+                    label={group.label}
+                    pinned={group.key === "pinned"}
+                  />
+                  <View style={{ paddingLeft: 18 }}>
+                    <ToneHoverHighlight
+                      testID={"session-group-" + group.label.toLowerCase().replace(/[^a-z0-9]+/g, "-")}
+                      role="listbox"
+                      ariaLabel={group.label}
+                      activeId={activeSessionId() ?? undefined}
+                      items={group.items.map((item) =>
+                        threadItem(item, activeSessionId(), sessionBusy()),
+                      )}
+                      wrapRow={wrapRow}
+                      onSelect={(id) => void openSession(id)}
+                    />
+                  </View>
+                </View>
+              ))}
+              {showArchived() && archivedItems().length > 0 ? (
+                <View style={{ gap: 2 }}>
+                  <SectionHeader label="Archived" />
+                  <View style={{ paddingLeft: 18 }}>
+                    <ToneHoverHighlight
+                      testID="archived-nav"
+                      role="listbox"
+                      ariaLabel="Archived threads"
+                      activeId={activeSessionId() ?? undefined}
+                      items={archivedItems()}
+                      wrapRow={wrapRow}
+                      onSelect={(id) => void openSession(id)}
+                    />
+                  </View>
+                </View>
+              ) : null}
+            </View>
+          )}
+        </ToneScrollArea>
 
         <SidebarFooter archivedCount={archived()} />
       </View>
@@ -388,11 +445,17 @@ function SidebarFooter(props: { archivedCount: number }) {
     if (status === "connecting") return "Connecting";
     return "Offline";
   };
-  const tone = () => {
+  const dotColor = () => {
     const status = connection().status;
-    if (status === "ready") return "success" as const;
-    if (status === "connecting") return "neutral" as const;
-    return "danger" as const;
+    if (status === "ready") return successInk();
+    if (status === "connecting") return inkFaint();
+    return dangerInk();
+  };
+  const labelColor = () => {
+    const status = connection().status;
+    if (status === "ready") return inkMuted();
+    if (status === "connecting") return inkFaint();
+    return dangerInk();
   };
   return (
     <View
@@ -406,13 +469,22 @@ function SidebarFooter(props: { archivedCount: number }) {
         borderTopColor: borderSubtle(),
       }}
     >
-      <ToneBadge
+      <View
         testID="daemon-status"
-        label={label()}
-        tone={tone()}
-        dot
-        size="sm"
-      />
+        style={{ flexDirection: "row", alignItems: "center", gap: 6 }}
+      >
+        <View
+          style={{
+            width: 6,
+            height: 6,
+            borderRadius: 3,
+            backgroundColor: dotColor(),
+          }}
+        />
+        <Text style={{ fontSize: 12, fontWeight: 500, color: labelColor() }}>
+          {label()}
+        </Text>
+      </View>
       <View style={{ flex: 1 }} />
       {props.archivedCount > 0 || showArchived() ? (
         <ToneButton

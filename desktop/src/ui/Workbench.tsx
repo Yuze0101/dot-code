@@ -29,7 +29,7 @@ import {
 } from "../store/session";
 import { activeEditFile, rightTab, setPanelOpen } from "../store/ui";
 import type { EditFile } from "../model/types";
-import { borderSubtle, inkMuted } from "./theme";
+import { borderSubtle, dangerInk, inkMuted, successInk } from "./theme";
 import { HEADER_HEIGHT } from "./layout";
 
 function fileName(path: string): string {
@@ -44,92 +44,136 @@ function ChangesPanel() {
     if (!path) return null;
     return edits().find((item) => item.path === path) ?? null;
   });
+  const totals = computed(() => {
+    let added = 0;
+    let removed = 0;
+    for (const edit of edits()) {
+      added += edit.added;
+      removed += edit.removed;
+    }
+    return { added, removed };
+  });
   const fileItems = computed<ToneHoverHighlightItem[]>(() =>
     edits().map((edit) => ({
       id: edit.path,
       label: edit.path,
-      meta: "+" + edit.added + " -" + edit.removed,
+      meta: (
+        <View style={{ flexDirection: "row", alignItems: "center", gap: 4 }}>
+          <Text
+            style={{
+              fontSize: 12,
+              color: successInk(),
+              fontVariant: ["tabular-nums"],
+            }}
+          >
+            +{edit.added}
+          </Text>
+          <Text
+            style={{
+              fontSize: 12,
+              color: dangerInk(),
+              fontVariant: ["tabular-nums"],
+            }}
+          >
+            -{edit.removed}
+          </Text>
+        </View>
+      ),
       icon: "file-diff" as const,
     })),
   );
 
-  if (edits().length === 0) {
-    return (
-      <View style={{ flex: 1, minHeight: 0, paddingTop: 12 }}>
-        <ToneEmptyState
-          compact
-          icon="file-diff"
-          title="No changes yet"
-          description="File edits from tool calls will appear here as reviewable diffs."
-        />
-      </View>
-    );
-  }
-
-  if (selected()) {
-    const edit = selected()!;
-    return (
-      <View style={{ flex: 1, minHeight: 0 }}>
-        <View
-          style={{
-            flexDirection: "row",
-            alignItems: "center",
-            gap: 8,
-            paddingHorizontal: 12,
-            paddingVertical: 8,
-          }}
-        >
-          <ToneButton
-            testID="changes-back"
-            icon="arrow-left"
-            variant="ghost"
-            size="sm"
-            label="All files"
-            onPress={() => activeEditFile.set(null)}
-          />
-          <ToneLabel
-            label={fileName(edit.path)}
-            size="sm"
-            style={{ flex: 1 }}
-          />
-          <ToneBadge
-            label={"+" + edit.added + " -" + edit.removed}
-            tone="neutral"
-            variant="outline"
-            size="sm"
-          />
-        </View>
-        <ToneScrollArea padding={12} style={{ flex: 1 }}>
-          <ToneDiffViewer
-            testID="diff-detail"
-            filename={edit.path}
-            hunks={parseUnifiedDiff(edit.diff, edit.path)}
-            collapseThreshold={6}
-            style={{ width: "100%" }}
-          />
-        </ToneScrollArea>
-      </View>
-    );
-  }
-
   return (
-    <ToneScrollArea padding={12} style={{ flex: 1 }}>
-      <View style={{ gap: 8 }}>
-        <ToneLabel
-          label={edits().length + " changed file" + (edits().length === 1 ? "" : "s")}
-          size="sm"
-          tone="muted"
-        />
-        <ToneHoverHighlight
-          testID="changed-files"
-          role="listbox"
-          ariaLabel="Changed files"
-          activeId={activeEditFile() ?? undefined}
-          items={fileItems()}
-          onSelect={(id) => activeEditFile.set(id)}
-        />
-      </View>
-    </ToneScrollArea>
+    <>
+      <If when={edits().length === 0}>
+        {() => (
+          <View style={{ flex: 1, minHeight: 0, paddingTop: 12 }}>
+            <ToneEmptyState
+              compact
+              icon="file-diff"
+              title="No changes yet"
+              description="File edits from tool calls will appear here as reviewable diffs."
+            />
+          </View>
+        )}
+      </If>
+      <If when={edits().length > 0 && selected() !== null}>
+        {() => {
+          const edit = selected()!;
+          return (
+            <View style={{ flex: 1, minHeight: 0 }}>
+              <View
+                style={{
+                  flexDirection: "row",
+                  alignItems: "center",
+                  gap: 8,
+                  paddingHorizontal: 12,
+                  paddingVertical: 8,
+                }}
+              >
+                <ToneButton
+                  testID="changes-back"
+                  icon="arrow-left"
+                  variant="ghost"
+                  size="sm"
+                  label="All files"
+                  onPress={() => activeEditFile.set(null)}
+                />
+                <ToneLabel
+                  label={fileName(edit.path)}
+                  size="sm"
+                  style={{ flex: 1 }}
+                />
+                <ToneBadge
+                  label={"+" + edit.added + " -" + edit.removed}
+                  tone="neutral"
+                  variant="outline"
+                  size="sm"
+                />
+              </View>
+              <ToneScrollArea padding={12} style={{ flex: 1 }}>
+                <ToneDiffViewer
+                  testID="diff-detail"
+                  filename={edit.path}
+                  hunks={parseUnifiedDiff(edit.diff, edit.path)}
+                  collapseThreshold={6}
+                  style={{ width: "100%" }}
+                />
+              </ToneScrollArea>
+            </View>
+          );
+        }}
+      </If>
+      <If when={edits().length > 0 && selected() === null}>
+        {() => (
+          <ToneScrollArea padding={12} style={{ flex: 1 }}>
+            <View style={{ gap: 8 }}>
+              <View style={{ flexDirection: "row", alignItems: "center", gap: 6 }}>
+                <ToneLabel
+                  label={edits().length + " changed file" + (edits().length === 1 ? "" : "s")}
+                  size="sm"
+                  tone="muted"
+                />
+                <Text style={{ fontSize: 12, color: successInk(), fontVariant: ["tabular-nums"] }}>
+                  +{totals().added}
+                </Text>
+                <Text style={{ fontSize: 12, color: dangerInk(), fontVariant: ["tabular-nums"] }}>
+                  -{totals().removed}
+                </Text>
+              </View>
+              <ToneHoverHighlight
+                testID="changed-files"
+                role="listbox"
+                ariaLabel="Changed files"
+                activeId={activeEditFile() ?? undefined}
+                items={fileItems()}
+                onSelect={(id) => activeEditFile.set(id)}
+              />
+            </View>
+          </ToneScrollArea>
+        )}
+      </If>
+    </>
   );
 }
 

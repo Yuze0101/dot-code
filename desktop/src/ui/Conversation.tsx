@@ -1,11 +1,11 @@
-import { computed, View } from "nsh";
+import { Text, View } from "nsh";
 import {
   ToneAlert,
   ToneBadge,
   ToneButton,
   ToneDropdownMenu,
+  ToneIcon,
   ToneInlineEdit,
-  ToneLabel,
   TonePageHeader,
   ToneThinkingShimmer,
   ToneToolCallCard,
@@ -30,12 +30,12 @@ import {
 import { requestDeleteSession } from "./DeleteConfirm";
 import { Thread } from "./Thread";
 import { Composer } from "./Composer";
-import { borderSubtle } from "./theme";
+import { borderSubtle, inkFaint, inkMuted } from "./theme";
 import { HEADER_HEIGHT } from "./layout";
 
-const workspaceLine = (): string => {
+const workspaceName = (): string => {
   const cwd = sessionCwd();
-  return cwd ? baseName(cwd) + " · " + cwd : "No workspace";
+  return cwd ? baseName(cwd) : "No workspace";
 };
 
 function ThreadMenu() {
@@ -125,18 +125,49 @@ function Header() {
           accessibilityLabel="Rename thread"
         />
       }
-      status={status()}
-      meta={<ToneLabel label={workspaceLine()} size="sm" tone="muted" />}
+      status={
+        <>
+          {status()}
+          <View
+            style={{
+              flexDirection: "row",
+              alignItems: "center",
+              gap: 5,
+              minWidth: 0,
+            }}
+          >
+            <ToneIcon name="folder" size={14} tint={inkFaint()} />
+            <Text
+              style={{
+                fontSize: 13,
+                color: inkMuted(),
+                maxWidth: 260,
+                numberOfLines: 1,
+              }}
+            >
+              {workspaceName()}
+            </Text>
+          </View>
+        </>
+      }
       actions={<ThreadMenu />}
-      style={{ minHeight: HEADER_HEIGHT, paddingHorizontal: 24, paddingVertical: 4 }}
+      bordered={false}
+      style={{
+        minHeight: HEADER_HEIGHT,
+        paddingHorizontal: 24,
+        paddingVertical: 8,
+        borderBottomWidth: 1,
+        borderBottomColor: borderSubtle(),
+      }}
     />
   );
 }
 
 function JobsStrip() {
   const jobs = () => sessionJobs();
-  if (jobs().length === 0) return null;
   return (
+    <If when={jobs().length > 0}>
+      {() => (
     <View
       testID="jobs-strip"
       style={{
@@ -173,6 +204,8 @@ function JobsStrip() {
         )}
       </Each>
     </View>
+      )}
+    </If>
   );
 }
 

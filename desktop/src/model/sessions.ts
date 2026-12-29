@@ -159,6 +159,8 @@ export function sessionDateGroup(
 export interface SessionGroup {
   label: string;
   items: SessionMeta[];
+  /** Stable group key (project cwd for project-grouped lists). */
+  key?: string;
 }
 
 /** Non-archived threads ordered and bucketed like ChatGPT's chat list.
@@ -183,6 +185,71 @@ export function groupSessionsByDate(
       (item) => sessionDateGroup(sessionOrderMs(item), nowMs) === label,
     );
     if (items.length > 0) groups.push({ label, items });
+  }
+  return groups;
+}
+
+const MINUTE_MS = 60 * 1000;
+const HOUR_MS = 60 * MINUTE_MS;
+const RELATIVE_DAY_MS = 24 * HOUR_MS;
+
+/** Compact Codex-style relative timestamp ("now", "5m", "2h", "3d", "2w"). */
+export function sessionRelativeTime(
+  updatedAtMs: number | undefined,
+  nowMs: number,
+): string {
+  if (!updatedAtMs || !Number.isFinite(updatedAtMs) || updatedAtMs <= 0) return "";
+  const diff = Math.max(0, nowMs - updatedAtMs);
+  if (diff < MINUTE_MS) return "now";
+  if (diff < HOUR_MS) return Math.floor(diff / MINUTE_MS) + "m";
+  if (diff < RELATIVE_DAY_MS) return Math.floor(diff / HOUR_MS) + "h";
+  if (diff < 7 * RELATIVE_DAY_MS) return Math.floor(diff / RELATIVE_DAY_MS) + "d";
+  if (diff < 30 * RELATIVE_DAY_MS) {
+    return Math.floor(diff / (7 * RELATIVE_DAY_MS)) + "w";
+  }
+  if (diff < 365 * RELATIVE_DAY_MS) {
+    return Math.floor(diff / (30 * RELATIVE_DAY_MS)) + "mo";
+  }
+  return Math.floor(diff / (365 * RELATIVE_DAY_MS)) + "y";
+}
+
+/** Sidebar project label for a thread: the workspace folder name. */
+export function sessionProjectLabel(item: SessionMeta): string {
+  const cwd = (item.cwd || "").trim().replace(/\/+$/, "");
+  return cwd ? baseName(cwd) : "No workspace";
+}
+
+/** Threads grouped by project folder like the Codex app sidebar: pinned
+ * threads lead, then one group per workspace ordered by newest activity. */
+export function groupSessionsByProject(
+  list: readonly SessionMeta[],
+  activeId: string | null,
+  activeBusy: boolean,
+  options: SessionListFilter = {},
+): SessionGroup[] {
+  const ordered = sortSessions(list, activeId, activeBusy).filter((item) =>
+    sessionMatches(item, options.query ?? ""),
+  );
+  const pinnedIds = new Set(options.pinnedIds ?? []);
+  const groups: SessionGroup[] = [];
+  const pinned = ordered.filter((item) => pinnedIds.has(item.id));
+  if (pinned.length > 0) {
+    groups.push({ label: "Pinned", key: "pinned", items: pinned });
+  }
+  const buckets = new Map<string, SessionMeta[]>();
+  for (const item of ordered) {
+    if (pinnedIds.has(item.id)) continue;
+    const key = (item.cwd || "").trim().replace(/\/+$/, "");
+    const bucket = buckets.get(key);
+    if (bucket) bucket.push(item);
+    else buckets.set(key, [item]);
+  }
+  for (const [cwd, items] of buckets) {
+    groups.push({
+      label: sessionProjectLabel(items[0]!),
+      key: cwd || "no-workspace",
+      items,
+    });
   }
   return groups;
 }

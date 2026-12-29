@@ -136,32 +136,35 @@ function ActivityEdits(props: { activity: WorkedActivity }) {
   const open = signal(false);
   const edits = () => mergedEdits(props.activity);
   const totals = () => editTotals(edits());
-  if (edits().length === 0) return null;
   return (
-    <ToneCollapsible
-      testID={"worked-edits-" + props.activity.id}
-      variant="bordered"
-      open={open()}
-      onOpenChange={open.set}
-      trigger={
-        edits().length +
-        " changed file" +
-        (edits().length === 1 ? "" : "s") +
-        "  +" +
-        totals().added +
-        " -" +
-        totals().removed
-      }
-    >
-      {open() ? (
-        <ToneDiffViewer
-          testID={"worked-diff-" + props.activity.id}
-          files={diffFiles(props.activity)}
-          collapseThreshold={4}
-          style={{ width: "100%" }}
-        />
-      ) : null}
-    </ToneCollapsible>
+    <If when={edits().length > 0}>
+      {() => (
+        <ToneCollapsible
+          testID={"worked-edits-" + props.activity.id}
+          variant="bordered"
+          open={open()}
+          onOpenChange={open.set}
+          trigger={
+            edits().length +
+            " changed file" +
+            (edits().length === 1 ? "" : "s") +
+            "  +" +
+            totals().added +
+            " -" +
+            totals().removed
+          }
+        >
+          {open() ? (
+            <ToneDiffViewer
+              testID={"worked-diff-" + props.activity.id}
+              files={diffFiles(props.activity)}
+              collapseThreshold={4}
+              style={{ width: "100%" }}
+            />
+          ) : null}
+        </ToneCollapsible>
+      )}
+    </If>
   );
 }
 
@@ -383,28 +386,33 @@ function WorkedTurnBlock(props: { turn: WorkedTurn }) {
     );
   };
 
-  if (!turn().showWorkedHeader && !turn().running) {
-    return (
-      <View style={{ width: "100%", gap: 6 }}>
-        {body()}
-        {final()}
-      </View>
-    );
-  }
-
   return (
-    <View testID={"worked-" + turn().id} style={{ width: "100%", gap: 6 }}>
-      <ToneCollapsible
-        testID={"worked-toggle-" + turn().id}
-        open={open()}
-        onOpenChange={(next) => open.set(next)}
-        trigger={header()}
-        style={{ width: "100%" }}
-      >
-        {open() ? body() : null}
-      </ToneCollapsible>
-      {final()}
-    </View>
+    <>
+      <If when={turn().showWorkedHeader || turn().running}>
+        {() => (
+          <View testID={"worked-" + turn().id} style={{ width: "100%", gap: 6 }}>
+            <ToneCollapsible
+              testID={"worked-toggle-" + turn().id}
+              open={open()}
+              onOpenChange={(next) => open.set(next)}
+              trigger={header()}
+              style={{ width: "100%" }}
+            >
+              {open() ? body() : null}
+            </ToneCollapsible>
+            {final()}
+          </View>
+        )}
+      </If>
+      <If when={!turn().showWorkedHeader && !turn().running}>
+        {() => (
+          <View style={{ width: "100%", gap: 6 }}>
+            {body()}
+            {final()}
+          </View>
+        )}
+      </If>
+    </>
   );
 }
 
