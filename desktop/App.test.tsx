@@ -192,6 +192,84 @@ test("sidebar row shortcuts pin and archive threads without opening them", async
   expect(archived[0]?.archived).toBe(true);
 });
 
+test("thread row context menu pins, renames, archives and deletes", async () => {
+  const control = new Daemon();
+  await control.connect();
+  for (const item of JSON.parse(await control.listSessions()) as { id: string }[]) {
+    await control.request(
+      JSON.stringify({ method: "remove_session", session_id: item.id }),
+    );
+  }
+  await control.request(JSON.stringify({ method: "open_or_create_session", cwd: "/tmp" }));
+  const [saved] = JSON.parse(await control.listSessions()) as { id: string }[];
+  await control.request(
+    JSON.stringify({ method: "rename", session_id: saved.id, title: "Context target" }),
+  );
+
+  const app = await open("./App.tsx", { width: 1440, height: 900, platform: "linux" });
+  await app.waitUntil(() => app.texts().includes("Connected"), { timeout: 20000 });
+  await app.waitUntil(() => app.texts().includes("Context target"), { timeout: 5000 });
+
+  const menu = "session-menu-" + saved.id;
+  const todayRow = "session-group-today-item-" + saved.id;
+
+  // Right click opens the thread menu with all four actions.
+  await app.rightClick("id:" + todayRow);
+  await app.waitFor("id:" + menu + "-pin", { timeout: 3000 });
+  for (const label of ["Pin thread", "Rename thread", "Archive thread", "Delete thread"]) {
+    expect(app.texts()).toContain(label);
+  }
+  await app.press("id:" + menu + "-pin");
+  await app.waitUntil(() => app.texts().includes("Pinned"), { timeout: 3000 });
+
+  // Rename from the context menu opens the dialog and saves a new title.
+  const pinnedRow = "session-group-pinned-item-" + saved.id;
+  await app.rightClick("id:" + pinnedRow);
+  await app.waitFor("id:" + menu + "-rename", { timeout: 3000 });
+  await app.press("id:" + menu + "-rename");
+  await app.waitFor("id:rename-dialog", { timeout: 3000 });
+  await app.type("id:rename-input", "Renamed thread");
+  await app.press("id:rename-save");
+  await app.waitUntil(() => app.texts().includes("Renamed thread"), { timeout: 5000 });
+  let renamed = "";
+  for (let i = 0; i < 20; i += 1) {
+    await app.wait(50);
+    const list = JSON.parse(await control.listSessions()) as { id: string; title: string }[];
+    renamed = list.find((item) => item.id === saved.id)?.title ?? "";
+    if (renamed === "Renamed thread") break;
+  }
+  expect(renamed).toBe("Renamed thread");
+
+  // Archive from the context menu removes it from the active list.
+  await app.rightClick("id:" + pinnedRow);
+  await app.waitFor("id:" + menu + "-archive", { timeout: 3000 });
+  await app.press("id:" + menu + "-archive");
+  await app.waitUntil(() => !app.shows("id:" + pinnedRow), { timeout: 5000 });
+  let archived = false;
+  for (let i = 0; i < 20; i += 1) {
+    await app.wait(50);
+    const list = JSON.parse(await control.listSessions()) as { id: string; archived?: boolean }[];
+    archived = list.find((item) => item.id === saved.id)?.archived === true;
+    if (archived) break;
+  }
+  expect(archived).toBe(true);
+
+  // Show archived, delete it from its context menu.
+  await app.waitFor("id:toggle-archived", { timeout: 3000 });
+  await app.press("id:toggle-archived");
+  await app.waitFor("id:archived-nav-item-" + saved.id, { timeout: 3000 });
+  await app.rightClick("id:archived-nav-item-" + saved.id);
+  await app.waitFor("id:" + menu + "-delete", { timeout: 3000 });
+  await app.press("id:" + menu + "-delete");
+  let remaining = -1;
+  for (let i = 0; i < 30; i += 1) {
+    await app.wait(100);
+    remaining = (JSON.parse(await control.listSessions()) as { id: string }[]).length;
+    if (remaining === 0) break;
+  }
+  expect(remaining).toBe(0);
+});
+
 test("a new thread stays a local draft until the first message is sent", async () => {
   const control = new Daemon();
   await control.connect();

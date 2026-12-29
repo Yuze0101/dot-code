@@ -1,12 +1,16 @@
-import { computed, keymap, Text, View } from "nsh";
+import { computed, keymap, signal, Text, View, type JSX } from "nsh";
 import {
   ToneBadge,
   ToneButton,
+  ToneContextMenu,
+  ToneDialog,
   ToneEmptyState,
   ToneHoverHighlight,
+  ToneInput,
   ToneScrollArea,
   ToneSpinner,
   type ToneHoverHighlightItem,
+  type ToneMenuItem,
 } from "nsh-tone";
 import {
   archivedCount,
@@ -21,6 +25,8 @@ import {
   newSession,
   openSession,
   refreshSessions,
+  removeSession,
+  renameSession,
   sessionBusy,
   sessions,
 } from "../store/session";
@@ -123,6 +129,67 @@ function SectionHeader(props: { label: string }) {
 
 /** ChatGPT-style sidebar: title actions, search, date-grouped single-line chats. */
 export function Sidebar() {
+  const renameId = signal<string | null>(null);
+  const renameDraft = signal("");
+
+  const commitRename = async (): Promise<void> => {
+    const id = renameId();
+    const title = renameDraft().trim();
+    if (!id || !title) return;
+    const ok = await renameSession(id, title);
+    if (ok) {
+      renameId.set(null);
+      renameDraft.set("");
+    }
+  };
+
+  const threadMenu = (meta: SessionMeta): ToneMenuItem[] => {
+    const pinned = isPinned(meta.id);
+    return [
+      {
+        id: "pin",
+        label: pinned ? "Unpin thread" : "Pin thread",
+        icon: "pin",
+        onSelect: () => togglePinned(meta.id),
+      },
+      {
+        id: "rename",
+        label: "Rename thread",
+        icon: "pencil",
+        onSelect: () => {
+          renameDraft.set(meta.title || "");
+          renameId.set(meta.id);
+        },
+      },
+      {
+        id: "archive",
+        label: meta.archived ? "Unarchive thread" : "Archive thread",
+        icon: "archive",
+        onSelect: () => void archiveSession(meta.id, !meta.archived),
+      },
+      { type: "separator" },
+      {
+        id: "delete",
+        label: "Delete thread",
+        icon: "trash",
+        destructive: true,
+        onSelect: () => void removeSession(meta.id),
+      },
+    ];
+  };
+
+  const wrapRow = (item: ToneHoverHighlightItem, row: JSX.Element): JSX.Element => {
+    const meta = sessions().find((candidate) => candidate.id === item.id);
+    if (!meta) return row;
+    return (
+      <ToneContextMenu
+        testID={"session-menu-" + meta.id}
+        items={threadMenu(meta)}
+        trigger={row}
+      />
+    );
+  };
+
   const activeGroups = computed(() =>
     groupSessionsByDate(sessions(), activeSessionId(), sessionBusy(), Date.now(), {
       includeArchived: false,
@@ -207,6 +274,7 @@ export function Sidebar() {
                   items={group.items.map((item) =>
                     threadItem(item, activeSessionId(), sessionBusy()),
                   )}
+                  wrapRow={wrapRow}
                   onSelect={(id) => void openSession(id)}
                 />
               </View>
@@ -220,6 +288,7 @@ export function Sidebar() {
                   ariaLabel="Archived threads"
                   activeId={activeSessionId() ?? undefined}
                   items={archivedItems()}
+                  wrapRow={wrapRow}
                   onSelect={(id) => void openSession(id)}
                 />
               </View>
@@ -229,6 +298,42 @@ export function Sidebar() {
       </ToneScrollArea>
 
       <SidebarFooter archivedCount={archived()} />
+      <ToneDialog
+        testID="rename-dialog"
+        open={renameId() !== null}
+        title="Rename thread"
+        description="Enter a new title for this conversation."
+        onOpenChange={(event) => {
+          if (!event.open) renameId.set(null);
+        }}
+        footer={
+          <>
+            <ToneButton
+              testID="rename-cancel"
+              variant="ghost"
+              label="Cancel"
+              onPress={() => renameId.set(null)}
+            />
+            <ToneButton
+              testID="rename-save"
+              label="Save"
+              disabled={renameDraft().trim().length === 0}
+              onPress={() => void commitRename()}
+            />
+          </>
+        }
+      >
+        <ToneInput
+          testID="rename-input"
+          value={renameDraft()}
+          onChange={(event) => renameDraft.set(event.value)}
+          onSubmit={() => void commitRename()}
+          placeholder="Thread title"
+          accessibilityLabel="Thread title"
+          autoFocus
+          selectTextOnFocus
+        />
+      </ToneDialog>
     </View>
   );
 }
