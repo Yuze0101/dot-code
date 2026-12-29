@@ -7,12 +7,12 @@ import {
   ToneDiffViewer,
   ToneEmptyState,
   TonePresetTile,
-  ToneProgressiveBlur,
   ToneReasoningPanel,
   ToneStatusView,
   ToneStreamMarkdown,
   ToneThinkingShimmer,
   ToneToolTrace,
+  chatThreadDensityMetrics,
   type ToneChatThreadMessage,
   type ToneDiffFile,
   type ToneToolTraceStep,
@@ -573,9 +573,13 @@ function EmptyView(props: { fill: boolean }) {
   );
 }
 
-export function Thread(props: { fill?: boolean }) {
+export function Thread(props: {
+  fill?: boolean;
+  topInset?: number;
+  onScroll?: (offsetY: number) => void;
+}) {
   const fill = () => props.fill !== false;
-  const scrollY = signal(0);
+  const topInset = () => props.topInset ?? 0;
   // Long sessions render only their newest blocks first; grouping happens over
   // all rows so a window never cuts a Worked turn in half.
   const expandedSession = signal<string | null>(null);
@@ -618,7 +622,7 @@ export function Thread(props: { fill?: boolean }) {
             <View
               style={{
                 alignItems: "center",
-                paddingTop: 8,
+                paddingTop: topInset() + 8,
               }}
             >
               <ToneButton
@@ -640,7 +644,10 @@ export function Thread(props: { fill?: boolean }) {
             messages={messages()}
             density={markdownDensity()}
             stickThreshold={64}
-            onScroll={(offsetY) => scrollY.set(offsetY)}
+            onScroll={(offsetY) => props.onScroll?.(offsetY)}
+            contentStyle={{
+              paddingTop: topInset() + chatThreadDensityMetrics(markdownDensity()).padY,
+            }}
             style={{
               flex: 1,
               minHeight: 0,
@@ -649,15 +656,6 @@ export function Thread(props: { fill?: boolean }) {
               backgroundColor: "transparent",
             }}
           />
-          <If when={scrollY() > 4}>
-            {() => (
-              <ToneProgressiveBlur
-                testID="thread-top-fade"
-                edge="top"
-                height={44}
-              />
-            )}
-          </If>
         </>
       )}
     </View>

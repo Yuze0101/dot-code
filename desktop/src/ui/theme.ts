@@ -1,6 +1,7 @@
 import { token } from "nsh";
 
 /** Typed accessors over the active NSH Tone theme tokens. */
+export const bg = (): string => String(token("tone-bg"));
 export const ink = (): string => String(token("tone-ink"));
 export const inkSecondary = (): string => String(token("tone-ink-secondary"));
 export const inkMuted = (): string => String(token("tone-ink-muted"));

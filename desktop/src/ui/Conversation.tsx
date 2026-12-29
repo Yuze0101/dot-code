@@ -1,10 +1,12 @@
-import { Text, View } from "nsh";
+import { signal, Text, View } from "nsh";
 import {
   ToneAlert,
   ToneBadge,
   ToneButton,
   ToneDropdownMenu,
   ToneInlineEdit,
+  toneAlpha,
+  ToneProgressiveBlur,
   ToneThinkingShimmer,
   ToneToolCallCard,
   type ToneMenuItem,
@@ -31,7 +33,7 @@ import {
 import { requestDeleteSession } from "./DeleteConfirm";
 import { Thread } from "./Thread";
 import { Composer } from "./Composer";
-import { borderSubtle, inkMuted } from "./theme";
+import { bg, borderSubtle, inkMuted } from "./theme";
 import { HEADER_HEIGHT } from "./layout";
 
 const workspaceName = (): string => {
@@ -112,10 +114,15 @@ function Header() {
     <View
       testID="conversation-header"
       style={{
+        position: "absolute",
+        top: 0,
+        left: 0,
+        right: 0,
+        zIndex: 30,
         flexDirection: "row",
         alignItems: "center",
         gap: 12,
-        minHeight: HEADER_HEIGHT,
+        height: HEADER_HEIGHT,
         paddingHorizontal: 24,
         paddingVertical: 6,
       }}
@@ -181,6 +188,7 @@ function JobsStrip() {
         alignItems: "center",
         flexWrap: "wrap",
         gap: 8,
+        marginTop: HEADER_HEIGHT,
         paddingHorizontal: 24,
         paddingVertical: 6,
         borderBottomWidth: 1,
@@ -217,17 +225,36 @@ function JobsStrip() {
 
 /** Conversation column: compact header, jobs strip, thread and composer. */
 export function Conversation() {
+  const scrollY = signal(0);
+  const scrollSession = signal<string | null>(null);
   const empty = () =>
     sessionRows().length === 0 &&
     !sessionLoading() &&
     !sessionError() &&
     connection().status === "ready";
+  const hasBanner = () =>
+    sessionJobs().length > 0 || !!sessionError();
+  const scrolled = () =>
+    scrollSession() === activeSessionId() && scrollY() > 4;
   return (
-    <View style={{ flex: 1, minWidth: 0, minHeight: 0, flexDirection: "column" }}>
-      <Header />
+    <View
+      style={{
+        flex: 1,
+        minWidth: 0,
+        minHeight: 0,
+        flexDirection: "column",
+        position: "relative",
+        overflow: "hidden",
+      }}
+    >
       <JobsStrip />
       {sessionError() ? (
-        <View style={{ paddingHorizontal: 24, paddingTop: 8 }}>
+        <View
+          style={{
+            paddingHorizontal: 24,
+            paddingTop: HEADER_HEIGHT + 8,
+          }}
+        >
           <ToneAlert
             testID="session-error"
             tone="destructive"
@@ -244,11 +271,45 @@ export function Conversation() {
           minHeight: 0,
           flexDirection: "column",
           justifyContent: empty() ? "center" : "flex-start",
+          paddingTop: empty() ? HEADER_HEIGHT : 0,
         }}
       >
-        <Thread fill={!empty()} />
+        <Thread
+          fill={!empty()}
+          topInset={hasBanner() ? 0 : HEADER_HEIGHT}
+          onScroll={(offsetY) => {
+            scrollY.set(offsetY);
+            scrollSession.set(activeSessionId());
+          }}
+        />
         <Composer />
       </View>
+      <If when={!empty() && scrolled()}>
+        {() => (
+          <>
+            <ToneProgressiveBlur
+              testID="thread-top-fade"
+              edge="top"
+              height={HEADER_HEIGHT + 44}
+              style={{ zIndex: 20 }}
+            />
+            <View
+              testID="thread-top-scrim"
+              style={{
+                position: "absolute",
+                top: 0,
+                left: 0,
+                right: 0,
+                height: HEADER_HEIGHT + 20,
+                zIndex: 25,
+                pointerEvents: "none",
+                backgroundImage: `linear-gradient(to bottom, ${bg()} 0%, ${bg()} 72%, ${toneAlpha(bg(), 0)} 100%)`,
+              }}
+            />
+          </>
+        )}
+      </If>
+      <Header />
     </View>
   );
 }
