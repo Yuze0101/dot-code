@@ -1,5 +1,5 @@
 import { expect, test } from "nsh/test";
-import { filterSessions, groupSessionsByDate, sortSessions } from "./sessions";
+import { filterSessions, groupSessionsByDate, sessionOrderMs, sortSessions } from "./sessions";
 import type { SessionMeta } from "./types";
 
 function meta(id: string, updated: number, archived = false): SessionMeta {
@@ -18,6 +18,35 @@ test("sessions are flat, newest first, archived hidden", () => {
 test("a running active session sorts first", () => {
   const list = sortSessions([meta("old", 10), meta("newer", 30)], "old", true);
   expect(list.map((item) => item.id)).toEqual(["old", "newer"]);
+});
+
+test("session order stays stable when activity timestamps change", () => {
+  const created = (id: string, createdMs: number, updatedMs: number): SessionMeta => ({
+    ...meta(id, updatedMs),
+    created_at_ms: createdMs,
+  });
+  const list = [
+    created("older", 100, 900),
+    created("newer", 300, 400),
+    created("middle", 200, 500),
+  ];
+  expect(sortSessions(list, null, false).map((item) => item.id)).toEqual([
+    "newer",
+    "middle",
+    "older",
+  ]);
+  // A background turn bumping updated_at_ms must not reorder the list.
+  const bumped = list.map((item) =>
+    item.id === "older" ? { ...item, updated_at_ms: 10_000 } : item,
+  );
+  expect(sortSessions(bumped, null, false).map((item) => item.id)).toEqual([
+    "newer",
+    "middle",
+    "older",
+  ]);
+  // Legacy sessions without created_at_ms fall back to updated_at_ms.
+  expect(sessionOrderMs(meta("legacy", 42))).toBe(42);
+  expect(sessionOrderMs(created("created", 7, 99))).toBe(7);
 });
 
 test("search matches title and workspace, and archived rows are opt-in", () => {

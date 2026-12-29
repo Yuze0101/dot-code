@@ -5,10 +5,28 @@ export function baseName(path: string): string {
   return parts.length ? parts[parts.length - 1] : path || "Workspace";
 }
 
+/** Stable age key: creation time, falling back to update time for legacy
+ * sessions written before `created_at_ms` was recorded. Using creation time
+ * keeps the list from reshuffling whenever a background session finishes a
+ * turn and bumps `updated_at_ms`. */
+export function sessionOrderMs(item: SessionMeta): number {
+  const created = item.created_at_ms;
+  if (typeof created === "number" && Number.isFinite(created) && created > 0) {
+    return created;
+  }
+  return item.updated_at_ms ?? 0;
+}
+
+function compareStable(a: SessionMeta, b: SessionMeta): number {
+  const byTime = sessionOrderMs(b) - sessionOrderMs(a);
+  if (byTime !== 0) return byTime;
+  return a.id < b.id ? 1 : a.id > b.id ? -1 : 0;
+}
+
 /**
  * Flat session list for the sidebar: archived sessions are hidden and
- * attention comes first (the running active session, then most recently
- * updated). There is no project-level hierarchy.
+ * attention comes first (the running active session, then newest created).
+ * There is no project-level hierarchy.
  */
 export function sortSessions(
   list: readonly SessionMeta[],
@@ -22,7 +40,7 @@ export function sortSessions(
       const aRunning = a.id === activeId && activeBusy ? 1 : 0;
       const bRunning = b.id === activeId && activeBusy ? 1 : 0;
       if (aRunning !== bRunning) return bRunning - aRunning;
-      return (b.updated_at_ms ?? 0) - (a.updated_at_ms ?? 0);
+      return compareStable(a, b);
     });
 }
 
@@ -59,7 +77,7 @@ export function filterSessions(
   const archived = list
     .filter((item) => item.archived && sessionMatches(item, query))
     .slice()
-    .sort((a, b) => (b.updated_at_ms ?? 0) - (a.updated_at_ms ?? 0));
+    .sort(compareStable);
   return [...visible, ...archived];
 }
 
@@ -118,7 +136,7 @@ export function groupSessionsByDate(
   const groups: SessionGroup[] = [];
   for (const label of SESSION_DATE_GROUPS) {
     const items = ordered.filter(
-      (item) => sessionDateGroup(item.updated_at_ms, nowMs) === label,
+      (item) => sessionDateGroup(sessionOrderMs(item), nowMs) === label,
     );
     if (items.length > 0) groups.push({ label, items });
   }
