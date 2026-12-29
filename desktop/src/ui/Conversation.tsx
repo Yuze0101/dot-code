@@ -33,7 +33,7 @@ import {
 import { requestDeleteSession } from "./DeleteConfirm";
 import { Thread } from "./Thread";
 import { Composer } from "./Composer";
-import { bg, borderSubtle, inkMuted } from "./theme";
+import { borderSubtle, inkMuted, raisedSurface } from "./theme";
 import { HEADER_HEIGHT } from "./layout";
 
 const workspaceName = (): string => {
@@ -291,6 +291,7 @@ export function Conversation() {
               testID="thread-top-fade"
               edge="top"
               height={HEADER_HEIGHT + 44}
+              color={raisedSurface()}
               style={{ zIndex: 20 }}
             />
             <View
@@ -303,7 +304,7 @@ export function Conversation() {
                 height: HEADER_HEIGHT + 20,
                 zIndex: 25,
                 pointerEvents: "none",
-                backgroundImage: `linear-gradient(to bottom, ${bg()} 0%, ${bg()} 72%, ${toneAlpha(bg(), 0)} 100%)`,
+                backgroundImage: `linear-gradient(to bottom, ${raisedSurface()} 0%, ${raisedSurface()} 72%, ${toneAlpha(raisedSurface(), 0)} 100%)`,
               }}
             />
           </>
