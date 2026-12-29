@@ -33,7 +33,6 @@ import { parseUnifiedDiff } from "../model/diff";
 import { formatDuration } from "../model/models";
 import {
   groupThreadBlocks,
-  type ThreadBlock,
   type WorkedActivity,
   type WorkedItem,
   type WorkedTurn,
@@ -80,6 +79,65 @@ function editTotals(edits: EditFile[]): { added: number; removed: number } {
     removed += edit.removed;
   }
   return { added, removed };
+}
+
+function sameWorkItem(a: WorkedItem, b: WorkedItem): boolean {
+  if (a === b) return true;
+  if (a.kind !== b.kind || a.id !== b.id) return false;
+  if (a.kind === "activity" && b.kind === "activity") {
+    if (a.activityKind !== b.activityKind || a.rows.length !== b.rows.length) {
+      return false;
+    }
+    for (let i = 0; i < a.rows.length; i += 1) {
+      if (a.rows[i] !== b.rows[i]) return false;
+    }
+    return true;
+  }
+  if (a.kind === "narration" && b.kind === "narration") {
+    return a.text === b.text;
+  }
+  if (a.kind === "reasoning" && b.kind === "reasoning") {
+    return a.text === b.text && !!a.streaming === !!b.streaming;
+  }
+  return false;
+}
+
+/** Structural comparison of grouped turns so unchanged turns keep their JSX. */
+function sameWorkedTurn(a: WorkedTurn, b: WorkedTurn): boolean {
+  if (a === b) return true;
+  if (
+    a.id !== b.id ||
+    a.anchorId !== b.anchorId ||
+    a.running !== b.running ||
+    a.startedAtMs !== b.startedAtMs ||
+    (!a.running && a.durationMs !== b.durationMs) ||
+    a.status !== b.status ||
+    a.failed !== b.failed ||
+    a.collapsed !== b.collapsed ||
+    a.showWorkedHeader !== b.showWorkedHeader ||
+    a.calls !== b.calls ||
+    a.failures !== b.failures ||
+    a.files !== b.files ||
+    a.added !== b.added ||
+    a.removed !== b.removed ||
+    a.work.length !== b.work.length
+  ) {
+    return false;
+  }
+  if (!!a.final !== !!b.final) return false;
+  if (a.final && b.final) {
+    if (
+      a.final.id !== b.final.id ||
+      a.final.text !== b.final.text ||
+      !!a.final.streaming !== !!b.final.streaming
+    ) {
+      return false;
+    }
+  }
+  for (let i = 0; i < a.work.length; i += 1) {
+    if (!sameWorkItem(a.work[i], b.work[i])) return false;
+  }
+  return true;
 }
 
 function activityTitle(activity: WorkedActivity): string {
@@ -242,6 +300,15 @@ function WorkedTurnBlock(props: { turn: WorkedTurn }) {
   const now = signal(Date.now());
   let timer: ReturnType<typeof setInterval> | undefined;
   let wasRunning = turn().running;
+  let lastTurnId = turn().id;
+  const itemCache = new Map<string, { item: WorkedItem; view: ReturnType<typeof workItemView> }>();
+  const cachedItemView = (item: WorkedItem): ReturnType<typeof workItemView> => {
+    const cached = itemCache.get(item.id);
+    if (cached && sameWorkItem(cached.item, item)) return cached.view;
+    const view = workItemView(item);
+    itemCache.set(item.id, { item, view });
+    return view;
+  };
 
   const elapsed = () => {
     if (!turn().running) return turn().durationMs;
@@ -252,7 +319,14 @@ function WorkedTurnBlock(props: { turn: WorkedTurn }) {
   };
 
   effect(() => {
-    const running = turn().running;
+    const current = turn();
+    if (current.id !== lastTurnId) {
+      lastTurnId = current.id;
+      itemCache.clear();
+      wasRunning = current.running;
+      open.set(!current.running && !current.collapsed);
+    }
+    const running = current.running;
     if (running && timer === undefined) {
       timer = setInterval(() => now.set(Date.now()), 1000);
     } else if (!running && timer !== undefined) {
@@ -260,7 +334,7 @@ function WorkedTurnBlock(props: { turn: WorkedTurn }) {
       timer = undefined;
     }
     if (wasRunning && !running) {
-      open.set(!turn().collapsed);
+      open.set(!current.collapsed);
     }
     wasRunning = running;
   });
@@ -371,7 +445,7 @@ function WorkedTurnBlock(props: { turn: WorkedTurn }) {
     <View style={{ width: "100%", gap: 4 }}>
       <Each of={turn().work} key={(item) => item.id}>
         {(item) => (
-          <View style={{ width: "100%" }}>{workItemView(item())}</View>
+          <View style={{ width: "100%" }}>{cachedItemView(item())}</View>
         )}
       </Each>
     </View>
@@ -386,6 +460,7 @@ function WorkedTurnBlock(props: { turn: WorkedTurn }) {
           locale="en"
           density={markdownDensity()}
           content={answer.text}
+          mode={answer.streaming ? "streaming" : "static"}
           isAnimating={!!answer.streaming}
           size="base"
         />
@@ -443,6 +518,7 @@ function rowToMessage(row: Row): ToneChatThreadMessage | null {
             locale="en"
             density={markdownDensity()}
             content={row.text}
+            mode={row.streaming ? "streaming" : "static"}
             isAnimating={!!row.streaming}
             size="base"
           />
@@ -490,8 +566,7 @@ function rowToMessage(row: Row): ToneChatThreadMessage | null {
   }
 }
 
-function blockToMessage(block: ThreadBlock): ToneChatThreadMessage | null {
-  if (block.kind === "row") return rowToMessage(block.row);
+function workedToMessage(block: WorkedTurn): ToneChatThreadMessage {
   const finalText = block.final?.text;
   return {
     id: block.id,
@@ -580,30 +655,91 @@ export function Thread(props: {
 }) {
   const fill = () => props.fill !== false;
   const topInset = () => props.topInset ?? 0;
-  // Long sessions render only their newest blocks first; grouping happens over
-  // all rows so a window never cuts a Worked turn in half.
-  const expandedSession = signal<string | null>(null);
+  // Long sessions render their newest blocks first and reveal earlier ones in
+  // pages; grouping happens over all rows so a window never cuts a Worked turn
+  // in half.
+  const limitState = signal<{ session: string | null; count: number }>({
+    session: null,
+    count: 0,
+  });
+  const visibleLimit = computed(() => {
+    const sid = activeSessionId();
+    const state = limitState();
+    return state.session === sid ? state.count : INITIAL_MESSAGE_LIMIT;
+  });
   const allBlocks = computed(() =>
     groupThreadBlocks(sessionRows(), sessionTurnMeta(), {
       running: sessionRunning(),
       now: Date.now(),
     }),
   );
-  const showAll = () => expandedSession() === activeSessionId();
   const visibleBlocks = computed(() => {
     const blocks = allBlocks();
-    if (showAll() || blocks.length <= INITIAL_MESSAGE_LIMIT) return blocks;
-    return blocks.slice(-INITIAL_MESSAGE_LIMIT);
+    const limit = visibleLimit();
+    if (blocks.length <= limit) return blocks;
+    return blocks.slice(-limit);
   });
-  const hiddenCount = computed(() => {
-    if (showAll()) return 0;
-    return Math.max(0, allBlocks().length - INITIAL_MESSAGE_LIMIT);
-  });
-  const messages = computed(() =>
-    visibleBlocks()
-      .map(blockToMessage)
-      .filter((message): message is ToneChatThreadMessage => message !== null),
+  const hiddenCount = computed(() =>
+    Math.max(0, allBlocks().length - visibleLimit()),
   );
+  const hiddenStep = computed(() =>
+    Math.min(INITIAL_MESSAGE_LIMIT, hiddenCount()),
+  );
+  const showEarlier = () => {
+    const sid = activeSessionId();
+    const state = limitState();
+    const current =
+      state.session === sid ? state.count : INITIAL_MESSAGE_LIMIT;
+    limitState.set({ session: sid, count: current + INITIAL_MESSAGE_LIMIT });
+  };
+  // Unchanged rows and turns keep their message objects (and JSX) across
+  // streaming frames so only the active turn updates.
+  const rowMessages = new WeakMap<Row, ToneChatThreadMessage>();
+  const workedMessages = new Map<
+    string,
+    { turn: WorkedTurn; message: ToneChatThreadMessage }
+  >();
+  let cacheSession: string | null | undefined = undefined;
+  let previousMessages: ToneChatThreadMessage[] | null = null;
+  const messages = computed(() => {
+    const sid = activeSessionId();
+    if (sid !== cacheSession) {
+      cacheSession = sid;
+      workedMessages.clear();
+      previousMessages = null;
+    }
+    const list: ToneChatThreadMessage[] = [];
+    for (const block of visibleBlocks()) {
+      if (block.kind === "row") {
+        let message = rowMessages.get(block.row);
+        if (!message) {
+          const next = rowToMessage(block.row);
+          if (!next) continue;
+          message = next;
+          rowMessages.set(block.row, message);
+        }
+        list.push(message);
+      } else {
+        const cached = workedMessages.get(block.id);
+        if (cached && sameWorkedTurn(cached.turn, block)) {
+          list.push(cached.message);
+        } else {
+          const message = workedToMessage(block);
+          workedMessages.set(block.id, { turn: block, message });
+          list.push(message);
+        }
+      }
+    }
+    if (
+      previousMessages &&
+      previousMessages.length === list.length &&
+      list.every((message, index) => message === previousMessages![index])
+    ) {
+      return previousMessages;
+    }
+    previousMessages = list;
+    return list;
+  });
 
   return (
     <View
@@ -617,34 +753,29 @@ export function Thread(props: {
       {messages().length === 0 ? (
         <EmptyView fill={fill()} />
       ) : (
-        <>
-          {hiddenCount() > 0 ? (
-            <View
-              style={{
-                alignItems: "center",
-                paddingTop: topInset() + 8,
-              }}
-            >
-              <ToneButton
-                testID="thread-show-earlier"
-                variant="ghost"
-                size="sm"
-                icon="chevron-up"
-                label={
-                  "Show " + hiddenCount() + " earlier message" +
-                  (hiddenCount() === 1 ? "" : "s")
-                }
-                onPress={() => expandedSession.set(activeSessionId())}
-              />
-            </View>
-          ) : null}
-          <ToneChatThread
+        <ToneChatThread
             locale="en"
             testID="thread-list"
             messages={messages()}
             density={markdownDensity()}
             stickThreshold={64}
             onScroll={(offsetY) => props.onScroll?.(offsetY)}
+            resetKey={activeSessionId() ?? "draft"}
+            leading={
+              hiddenCount() > 0 ? (
+                <ToneButton
+                  testID="thread-show-earlier"
+                  variant="ghost"
+                  size="sm"
+                  icon="chevron-up"
+                  label={
+                    "Show " + hiddenStep() + " earlier message" +
+                    (hiddenStep() === 1 ? "" : "s")
+                  }
+                  onPress={showEarlier}
+                />
+              ) : undefined
+            }
             contentStyle={{
               paddingTop: topInset() + chatThreadDensityMetrics(markdownDensity()).padY,
             }}
@@ -656,7 +787,6 @@ export function Thread(props: {
               backgroundColor: "transparent",
             }}
           />
-        </>
       )}
     </View>
   );

@@ -24,8 +24,8 @@ import {
   sessionCwd,
   sessionError,
   sessionJobs,
+  sessionHasRows,
   sessionLoading,
-  sessionRows,
   sessionStreaming,
   sessionTitle,
   sessions,
@@ -228,7 +228,7 @@ export function Conversation() {
   const scrollY = signal(0);
   const scrollSession = signal<string | null>(null);
   const empty = () =>
-    sessionRows().length === 0 &&
+    !sessionHasRows() &&
     !sessionLoading() &&
     !sessionError() &&
     connection().status === "ready";

@@ -3,6 +3,7 @@ import type {
   ConnectionState,
   EventEnvelope,
   RestoredUsage,
+  Row,
   SessionMeta,
   SessionSnapshot,
   SessionState,
@@ -41,6 +42,8 @@ export const sessionError = signal("");
 export const sessionTitle = computed(() => session().title);
 export const sessionCwd = computed(() => session().cwd);
 export const sessionRows = computed(() => session().rows);
+/** Whether the active thread has any rows; flips far less often than rows change. */
+export const sessionHasRows = computed(() => session().rows.length > 0);
 export const sessionEdits = computed(() => session().edits);
 export const sessionRunning = computed(() => session().running);
 export const sessionTurnMeta = computed(() => session().turnMeta);
@@ -51,6 +54,27 @@ export const sessionEffort = computed(() => session().effort);
 export const sessionTool = computed(() => session().tool);
 export const sessionTools = computed(() => session().tools);
 export const sessionJobs = computed(() => session().jobs);
+type QueuedRow = Extract<Row, { kind: "queued" }>;
+let queuedCache: QueuedRow[] = [];
+/** Queued follow-ups, kept reference-stable while the queue is unchanged so the
+ * composer does not re-render on every streaming delta. */
+export const sessionQueued = computed(() => {
+  let next: QueuedRow[] | null = null;
+  for (const row of session().rows) {
+    if (row.kind !== "queued") continue;
+    if (!next) next = [];
+    next.push(row);
+  }
+  const result = next ?? [];
+  if (
+    result.length === queuedCache.length &&
+    result.every((row, index) => row === queuedCache[index])
+  ) {
+    return queuedCache;
+  }
+  queuedCache = result;
+  return result;
+});
 export const sessionPeerAlerts = computed(() => session().peerAlerts);
 export const sessionContextTokens = computed(() => session().contextTokens);
 export const sessionContextWindow = computed(() => session().contextWindow);

@@ -17,7 +17,7 @@ import {
   sessionCostUsd,
   sessionEffort,
   sessionModel,
-  sessionRows,
+  sessionQueued,
   setActiveEffort,
   setActiveModel,
   stop,
@@ -105,10 +105,7 @@ export function Composer() {
       }}
     >
       <View style={{ width: "100%", maxWidth: THREAD_COLUMN_WIDTH, gap: 6 }}>
-        <Each
-          of={sessionRows().filter((row) => row.kind === "queued")}
-          key={(row) => row.id}
-        >
+        <Each of={sessionQueued()} key={(row) => row.id}>
           {(row) => (
             <View testID={"queued-" + row().id} style={{ width: "100%" }}>
               <ToneChatMessage role="system" content={"Queued: " + row().text} />
@@ -129,7 +126,7 @@ export function Composer() {
           footerAccessory={<EffortControl />}
           contextPercent={sessionContextPercent()}
           contextMeter={contextMeter()}
-          style={{ width: "100%", borderRadius: 22, padding: 16 }}
+          style={{ width: "100%", borderRadius: metrics().radii.xl, padding: 16 }}
         />
       </View>
     </View>
