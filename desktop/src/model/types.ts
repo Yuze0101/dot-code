@@ -17,6 +17,7 @@ export interface Usage {
 export interface ModelInfo {
   id: string;
   display_name?: string | null;
+  provider?: string | null;
   context_window?: number | null;
   reasoning_efforts?: string[] | null;
 }

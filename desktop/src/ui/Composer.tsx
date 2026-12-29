@@ -1,6 +1,12 @@
 import { computed, View } from "nsh";
-import { TonePromptComposer, type ToneModelOption } from "nsh-tone";
-import { modelLabel } from "../model/models";
+import {
+  ToneButton,
+  ToneDropdownMenu,
+  TonePromptComposer,
+  type ToneMenuItem,
+  type ToneModelOption,
+} from "nsh-tone";
+import { effortLevels, modelLabel } from "../model/models";
 import { models, stats } from "../store/catalog";
 import {
   sessionBusy,
@@ -8,13 +14,56 @@ import {
   sessionContextTokens,
   sessionContextWindow,
   sessionCostUsd,
+  sessionEffort,
   sessionModel,
+  setActiveEffort,
   setActiveModel,
   stop,
   submit,
 } from "../store/session";
 import { input } from "../store/ui";
 import { THREAD_COLUMN_WIDTH } from "./layout";
+
+function EffortControl() {
+  const items = (): ToneMenuItem[] => {
+    const levels = effortLevels(models(), sessionModel());
+    return [
+      {
+        id: "default",
+        type: "radio",
+        label: "Default",
+        checked: !sessionEffort(),
+        onSelect: () => void setActiveEffort(null),
+      },
+      ...levels.map((level) => ({
+        id: level,
+        type: "radio" as const,
+        label: level,
+        checked: sessionEffort() === level,
+        onSelect: () => void setActiveEffort(level),
+      })),
+    ];
+  };
+  return (
+    <ToneDropdownMenu
+      testID="effort-menu"
+      trigger={
+        <ToneButton
+          testID="effort-trigger"
+          variant="ghost"
+          size="sm"
+          icon="zap"
+          label={sessionEffort() ?? "Effort"}
+          trailingIcon="chevron-down"
+          accessibilityLabel="Select reasoning effort"
+        />
+      }
+      items={items()}
+      placement="top"
+      align="start"
+    />
+  );
+}
 
 /** Composer docked under the conversation column. */
 export function Composer() {
@@ -23,6 +72,7 @@ export function Composer() {
     ...models().map((model) => ({
       value: model.id,
       label: modelLabel(model),
+      provider: model.provider ?? undefined,
       group: "Models",
     })),
   ]);
@@ -64,6 +114,7 @@ export function Composer() {
           models={options()}
           model={sessionModel() ?? ""}
           onModelChange={(value) => void setActiveModel(value || null)}
+          footerAccessory={<EffortControl />}
           contextPercent={sessionContextPercent()}
           contextMeter={contextMeter()}
           style={{ width: "100%" }}

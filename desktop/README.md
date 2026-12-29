@@ -16,8 +16,8 @@ and a standard composer, and a collapsible inspector pane supplied by
   archived toggle, live event stream (text, reasoning, inline tool cards,
   queued messages, peer alerts, running jobs).
 - Thread actions: inline rename, archive / unarchive, delete, clear / restore
-  context; model and reasoning-effort pickers backed by the daemon model
-  catalog; context usage meter and cost.
+  context; model and reasoning-effort pickers in the composer footer backed by
+  the daemon model catalog (with provider names); context usage meter and cost.
 - Command palette (`Cmd/Ctrl+K`) for thread, view, model and effort commands.
 - Resizable Changes inspector with reviewable diffs, and a Context inspector
   with usage statistics.
@@ -67,9 +67,9 @@ src/ui/theme.ts               typed token accessors
 src/ui/layout.ts              widths and resize limits
 src/ui/Chrome.tsx             ToneDesktopTitlebar with real window controls
 src/ui/Sidebar.tsx            search, flat sunken thread list + daemon status
-src/ui/Conversation.tsx       header (rename, model/effort, meter), jobs strip, thread, composer
+src/ui/Conversation.tsx       header (rename, status, thread menu), jobs strip, thread, composer
 src/ui/Thread.tsx             conversation rows and empty/error states
-src/ui/Composer.tsx           TonePromptComposer with model/context controls
+src/ui/Composer.tsx           TonePromptComposer with model/effort/context controls
 src/ui/Workbench.tsx          Changes + Context inspector tabs
 src/ui/Workspace.tsx          ToneSplitPane (conversation | inspector)
 src/ui/Palette.tsx            ToneCommandDialog command palette

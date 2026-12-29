@@ -240,6 +240,9 @@ pub fn reasoning_efforts_from_json(item: &Value) -> Option<Vec<String>> {
 pub struct ModelInfo {
     pub id: String,
     pub display_name: Option<String>,
+    /// Provider/supplier name (magpie's `owned_by`, or an explicit `provider`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub provider: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub context_window: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -251,6 +254,12 @@ pub fn model_info_from_json(item: &Value) -> Option<ModelInfo> {
     let display_name = item
         .get("display_name")
         .and_then(Value::as_str)
+        .map(ToString::to_string);
+    let provider = ["provider", "owned_by"]
+        .iter()
+        .find_map(|key| item.get(*key).and_then(Value::as_str))
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
         .map(ToString::to_string);
     let context_window = [
         "context_window",
@@ -265,6 +274,7 @@ pub fn model_info_from_json(item: &Value) -> Option<ModelInfo> {
     Some(ModelInfo {
         id,
         display_name,
+        provider,
         context_window,
         reasoning_efforts,
     })

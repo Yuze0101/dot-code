@@ -341,3 +341,83 @@ test("a new thread stays a local draft until the first message is sent", async (
   }
   expect(after).toBe(1);
 });
+
+test("a draft thread picks model and effort in the composer and applies them on first send", async () => {
+  const control = new Daemon();
+  await control.connect();
+  const catalog = JSON.parse(await control.listModels()) as Array<{
+    id: string;
+    display_name?: string | null;
+    provider?: string | null;
+    reasoning_efforts?: string[] | null;
+  }>;
+  expect(catalog.length).toBeGreaterThan(0);
+  const target = catalog[0]!;
+  const targetLabel = target.display_name || target.id;
+  const fallbackEfforts = ["low", "medium", "high", "xhigh", "max"];
+  const effort =
+    target.reasoning_efforts && target.reasoning_efforts.length > 0
+      ? target.reasoning_efforts[0]!
+      : fallbackEfforts[0]!;
+  for (const item of JSON.parse(await control.listSessions()) as { id: string }[]) {
+    await control.request(
+      JSON.stringify({ method: "remove_session", session_id: item.id }),
+    );
+  }
+
+  const app = await open("./App.tsx", { width: 1440, height: 900, platform: "linux" });
+  await app.waitUntil(() => app.texts().includes("Connected"), { timeout: 20000 });
+  await app.press("id:new-session");
+  await app.waitUntil(() => app.texts().includes("What are we building?"), { timeout: 10000 });
+
+  // Model and effort live in the composer footer, not in the conversation header.
+  expect(app.shows("id:model-switcher")).toBe(false);
+  const effortFrame = app.layout("id:effort-trigger");
+  const footerFrame = app.layout("id:composer-footer");
+  expect(effortFrame !== null).toBe(true);
+  expect(footerFrame !== null).toBe(true);
+  expect(effortFrame!.y).toBeGreaterThanOrEqual(footerFrame!.y);
+
+  await app.press("id:composer-model-trigger");
+  const optionId = `id:composer-model-menu-opt-${target.id}`;
+  await app.waitFor(optionId, { timeout: 3000 });
+  if (target.provider) {
+    expect(app.accessibility(optionId)!.name).toContain(target.provider);
+  }
+  await app.press(optionId);
+  await app.waitUntil(
+    () => app.texts("id:composer-model-trigger").includes(targetLabel),
+    { timeout: 3000 },
+  );
+
+  await app.press("id:effort-trigger");
+  await app.waitFor(`id:effort-menu-${effort}`, { timeout: 3000 });
+  await app.press(`id:effort-menu-${effort}`);
+  await app.waitUntil(
+    () => app.texts("id:effort-trigger").some((text) => text.includes(effort)),
+    { timeout: 3000 },
+  );
+
+  const beforeIds = new Set(
+    (JSON.parse(await control.listSessions()) as { id: string }[]).map((item) => item.id),
+  );
+  await app.type("id:composer-input", "draft picks settings");
+  await app.press("id:composer-send");
+  let meta: { id: string; model?: string | null; reasoning_effort?: string | null } | undefined;
+  for (let i = 0; i < 50; i += 1) {
+    await app.wait(100);
+    const list = JSON.parse(await control.listSessions()) as Array<{
+      id: string;
+      model?: string | null;
+      reasoning_effort?: string | null;
+    }>;
+    const created = list.find((item) => !beforeIds.has(item.id));
+    if (created) {
+      meta = created;
+      break;
+    }
+  }
+  expect(meta).toBeTruthy();
+  expect(meta!.model).toBe(target.id);
+  expect(meta!.reasoning_effort).toBe(effort);
+});

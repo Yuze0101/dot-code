@@ -320,6 +320,8 @@ export async function submit(): Promise<void> {
   let sessionId = activeSessionId();
   let createdId: string | null = null;
   if (!sessionId) {
+    const draftModel = session().model;
+    const draftEffort = session().effort;
     try {
       const cwd = session().cwd || daemon.workingDir();
       const snapshot = await daemon.openOrCreate(cwd, null);
@@ -330,6 +332,17 @@ export async function submit(): Promise<void> {
       if (!ok) return;
       sessionId = activeSessionId();
       if (!sessionId) return;
+      try {
+        if (draftModel !== null) {
+          adoptMetadata(await daemon.setModel(sessionId, draftModel));
+        }
+        if (draftEffort !== null) {
+          adoptMetadata(await daemon.setEffort(sessionId, draftEffort));
+        }
+      } catch (error) {
+        if (isTransportError(error)) reportTransportFailure(error);
+        else sessionError.set(messageOf(error));
+      }
     } catch (error) {
       if (isTransportError(error)) reportTransportFailure(error);
       else sessionError.set(messageOf(error));
@@ -430,7 +443,12 @@ export async function removeSession(sessionId: string): Promise<void> {
 
 export async function setActiveModel(model: string | null): Promise<void> {
   const sessionId = activeSessionId();
-  if (!sessionId) return;
+  if (!sessionId) {
+    // Local draft thread: hold the choice until the first submit creates a
+    // daemon session, then apply it before the turn is sent.
+    session.update((current) => ({ ...current, model }));
+    return;
+  }
   try {
     const snapshot = await daemon.setModel(sessionId, model);
     adoptMetadata(snapshot);
@@ -442,7 +460,10 @@ export async function setActiveModel(model: string | null): Promise<void> {
 
 export async function setActiveEffort(effort: string | null): Promise<void> {
   const sessionId = activeSessionId();
-  if (!sessionId) return;
+  if (!sessionId) {
+    session.update((current) => ({ ...current, effort }));
+    return;
+  }
   try {
     const snapshot = await daemon.setEffort(sessionId, effort);
     adoptMetadata(snapshot);

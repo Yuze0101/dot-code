@@ -184,7 +184,7 @@ mod tests {
             let (mut stream, _) = listener.accept().unwrap();
             let mut buffer = [0u8; 2048];
             let _ = stream.read(&mut buffer);
-            let body = r#"{"data":[{"id":"opencode-go/model-a","display_name":"Model A","context_window":1048576,"reasoning_efforts":["high","low"]}]}"#;
+            let body = r#"{"data":[{"id":"opencode-go/model-a","display_name":"Model A","owned_by":"opencode-go","context_window":1048576,"reasoning_efforts":["high","low"]}]}"#;
             let response = format!(
                 "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
                 body.len(),
@@ -197,6 +197,7 @@ mod tests {
         assert_eq!(gateway.models.len(), 1);
         assert_eq!(gateway.models[0].id, "opencode-go/model-a");
         assert_eq!(gateway.models[0].display_name.as_deref(), Some("Model A"));
+        assert_eq!(gateway.models[0].provider.as_deref(), Some("opencode-go"));
         assert_eq!(gateway.models[0].context_window, Some(1_048_576));
         assert_eq!(
             gateway.models[0].reasoning_efforts,

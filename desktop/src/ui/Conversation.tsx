@@ -5,13 +5,9 @@ import {
   ToneButton,
   ToneDropdownMenu,
   ToneInlineEdit,
-  ToneModelSwitcher,
   type ToneMenuItem,
-  type ToneModelOption,
 } from "nsh-tone";
 import { baseName } from "../model/sessions";
-import { effortLevels, formatCompact, modelLabel } from "../model/models";
-import { models } from "../store/catalog";
 import {
   activeSessionId,
   archiveSession,
@@ -22,16 +18,12 @@ import {
   restoreActiveContext,
   sessionBusy,
   sessionCwd,
-  sessionEffort,
   sessionError,
   sessionJobs,
-  sessionModel,
   sessionPeerAlerts,
   sessionStreaming,
   sessionTitle,
   sessions,
-  setActiveEffort,
-  setActiveModel,
 } from "../store/session";
 import { Thread } from "./Thread";
 import { Composer } from "./Composer";
@@ -42,73 +34,6 @@ const workspaceLine = (): string => {
   const cwd = sessionCwd();
   return cwd ? baseName(cwd) + " · " + cwd : "No workspace";
 };
-
-function ModelControl() {
-  const options = computed<ToneModelOption[]>(() => [
-    { value: "", label: "Default model", group: "Session" },
-    ...models().map((model) => ({
-      value: model.id,
-      label: modelLabel(model),
-      group: "Models",
-      description: model.context_window ? "context " + formatCompact(model.context_window) : undefined,
-      contextWindow: model.context_window ? formatCompact(model.context_window) : undefined,
-    })),
-  ]);
-  return (
-    <ToneModelSwitcher
-      testID="model-switcher"
-      models={options()}
-      value={sessionModel() ?? ""}
-      onValueChange={(value) => void setActiveModel(value || null)}
-      placeholder="Default model"
-      showParams={false}
-      size="sm"
-      searchable={models().length > 5}
-      ariaLabel="Select model"
-    />
-  );
-}
-
-function EffortControl() {
-  const items = (): ToneMenuItem[] => {
-    const levels = effortLevels(models(), sessionModel());
-    return [
-      {
-        id: "default",
-        type: "radio",
-        label: "Default",
-        checked: !sessionEffort(),
-        onSelect: () => void setActiveEffort(null),
-      },
-      ...levels.map((level) => ({
-        id: level,
-        type: "radio" as const,
-        label: level,
-        checked: sessionEffort() === level,
-        onSelect: () => void setActiveEffort(level),
-      })),
-    ];
-  };
-  return (
-    <ToneDropdownMenu
-      testID="effort-menu"
-      trigger={
-        <ToneButton
-          testID="effort-trigger"
-          variant="ghost"
-          size="sm"
-          icon="zap"
-          label={sessionEffort() ?? "Effort"}
-          trailingIcon="chevron-down"
-          accessibilityLabel="Select reasoning effort"
-        />
-      }
-      items={items()}
-      placement="bottom"
-      align="end"
-    />
-  );
-}
 
 function ThreadMenu() {
   const items = (): ToneMenuItem[] => {
@@ -214,8 +139,6 @@ function Header() {
             size="sm"
           />
         ) : null}
-        <ModelControl />
-        <EffortControl />
         <ThreadMenu />
       </View>
     </View>

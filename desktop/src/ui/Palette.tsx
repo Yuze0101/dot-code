@@ -107,7 +107,9 @@ function buildItems(): ToneCommandItem[] {
     items.push({
       id: "model-" + model.id,
       label: modelLabel(model),
-      hint: model.context_window ? "ctx " + model.context_window : undefined,
+      hint: [model.provider, model.context_window ? "ctx " + model.context_window : null]
+        .filter(Boolean)
+        .join(" · ") || undefined,
       group: "Model",
       icon: "cpu",
       keywords: [model.id],
