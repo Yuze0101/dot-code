@@ -72,14 +72,49 @@ pub(super) fn render_peer_message(
     text: &str,
     width: usize,
 ) -> Option<usize> {
-    // Peer messages render exactly like user messages; the sender is kept as
-    // a plain inline prefix so the transcript stays visually uniform.
-    let label = if from.trim().is_empty() {
-        text.to_string()
-    } else {
-        format!("{from}: {text}")
-    };
-    render_user_message(lines, &label, &[], width)
+    // Same slab, text and prefix styles as a normal user message; the peer
+    // sender gets a `⇄ peer · from` header row above the text.
+    let bg = Style::default().bg(SLAB_BG);
+    let text_style = Style::default().bg(SLAB_BG);
+    let prefix_style = accent_style().bg(SLAB_BG);
+    let header_style = accent_style().bg(SLAB_BG);
+    let hpad = 2usize.min(width.saturating_sub(3));
+    let prefix_width = 2usize;
+    let wrap_width = width.saturating_sub(hpad * 2 + prefix_width).max(1);
+    let blank = || Line::from(Span::styled(" ".repeat(width), bg));
+    lines.push(blank());
+    if !from.trim().is_empty() {
+        push_slab_line(
+            lines,
+            width,
+            hpad,
+            bg,
+            vec![
+                Span::styled("⇄ ".to_string(), header_style),
+                Span::styled(format!("peer · {from}"), header_style),
+            ],
+        );
+    }
+    if !text.is_empty() {
+        for (index, line) in wrap_text(text, wrap_width).into_iter().enumerate() {
+            let prefix = if index == 0 { "❯ " } else { "  " };
+            push_slab_line(
+                lines,
+                width,
+                hpad,
+                bg,
+                vec![
+                    Span::styled(
+                        prefix.to_string(),
+                        if index == 0 { prefix_style } else { bg },
+                    ),
+                    Span::styled(line, text_style),
+                ],
+            );
+        }
+    }
+    lines.push(blank());
+    None
 }
 
 pub(super) fn indent_lines(lines: &mut [Line<'static>], spaces: usize) {
