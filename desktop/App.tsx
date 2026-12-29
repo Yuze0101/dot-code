@@ -22,6 +22,9 @@ import {
   toggleTheme,
   uiDensity,
   uiFontSize,
+  uiFontWeight,
+  uiMotion,
+  uiRadius,
 } from "./src/store/settings";
 import {
   PANEL_GAP,
@@ -53,7 +56,13 @@ function App() {
 
   return (
     <ToneApp testID="app">
-      <ToneThemeScope density={uiDensity()} fontSize={uiFontSize()}>
+      <ToneThemeScope
+        density={uiDensity()}
+        fontSize={uiFontSize()}
+        radius={uiRadius()}
+        fontWeight={uiFontWeight()}
+        motion={uiMotion()}
+      >
       <View style={{ flex: 1, flexDirection: "column" }}>
         <Chrome />
         <View

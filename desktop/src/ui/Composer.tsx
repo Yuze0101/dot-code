@@ -4,6 +4,7 @@ import {
   ToneChatMessage,
   ToneDropdownMenu,
   TonePromptComposer,
+  useToneMetrics,
   type ToneMenuItem,
   type ToneModelOption,
 } from "nsh-tone";
@@ -69,6 +70,7 @@ function EffortControl() {
 
 /** Composer docked under the conversation column. */
 export function Composer() {
+  const metrics = useToneMetrics();
   const options = computed<ToneModelOption[]>(() => [
     { value: "", label: "Default model", group: "Session" },
     ...models().map((model) => ({

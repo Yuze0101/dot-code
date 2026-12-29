@@ -64,6 +64,13 @@ events mutate the thread.
 - `ui.ts` — UI-only signals (composer input, inspector open/width/tab, active
   diff file, palette open, sidebar query, archived toggle). `setPanelOpen`
   runs `LayoutAnimation.configureNext` before flipping `panelOpen`.
+- `settings.ts` — persisted preferences: light/dark/system, delete
+  confirmation, remembered draft picks and every `nsh-tone` UI axis (canvas,
+  accent, font size 12–20, font weight, density, corner radius, interface
+  motion) plus Markdown reply density. Canvas/accent and the axes publish
+  through `ToneThemeController`; App also mirrors the scoped axes into
+  `ToneThemeScope`. Custom workspace/sidebar cards and the composer read
+  `useToneMetrics()` so they follow the radius axis.
 - `session.ts` — connection/session orchestration:
   - `bootstrap()` connects, loads models, lists sessions, and opens the first
     unarchived session or creates one.

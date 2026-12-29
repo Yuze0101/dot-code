@@ -24,6 +24,11 @@ and a standard composer, and a collapsible inspector pane supplied by
   offers them). Settings > Models edits the same remembered defaults and
   applies them to the open draft right away; an effort a model does not offer
   is never remembered for it.
+- Settings > Appearance exposes the full `nsh-tone` UI surface: color theme,
+  canvas, accent color, font size (12–20), font weight, interface density,
+  reply density, corner radius and interface motion. Choices persist locally
+  and apply immediately; custom workspace cards and the composer follow the
+  radius axis.
 - Command palette (`Cmd/Ctrl+K`) for thread, view, model and effort commands.
 - Resizable Changes inspector with reviewable diffs, and a Context inspector
   with usage statistics.

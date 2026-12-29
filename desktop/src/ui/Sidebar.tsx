@@ -9,6 +9,7 @@ import {
   ToneInput,
   ToneScrollArea,
   ToneSpinner,
+  useToneMetrics,
   type ToneHoverHighlightItem,
   type ToneMenuItem,
 } from "nsh-tone";
@@ -47,7 +48,7 @@ import {
 } from "../store/ui";
 import { requestDeleteSession } from "./DeleteConfirm";
 import { borderSubtle, dangerInk, inkFaint, inkMuted, raisedSurface, successInk } from "./theme";
-import { CARD_RADIUS, SIDEBAR_WIDTH } from "./layout";
+import { SIDEBAR_WIDTH } from "./layout";
 
 function ThreadRowMeta(props: {
   id: string;
@@ -191,6 +192,7 @@ function ProjectHeader(props: { label: string; pinned: boolean }) {
 
 /** ChatGPT-style sidebar: title actions, search, date-grouped single-line chats. */
 export function Sidebar() {
+  const metrics = useToneMetrics();
   const renameId = signal<string | null>(null);
   const renameDraft = signal("");
 
@@ -292,7 +294,7 @@ export function Sidebar() {
           backgroundColor: raisedSurface(),
           borderWidth: 1,
           borderColor: borderSubtle(),
-          borderRadius: CARD_RADIUS,
+          borderRadius: metrics().radii.lg,
           overflow: "hidden",
           visibility: sidebarHovered() || sidebarPeekVisible() ? "visible" : "hidden",
           pointerEvents: sidebarHovered() ? "auto" : "none",

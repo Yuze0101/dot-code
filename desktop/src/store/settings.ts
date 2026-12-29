@@ -1,5 +1,20 @@
 import { colorScheme, setColorScheme, signal, Storage } from "nsh";
-import type { ToneFontSize } from "nsh-tone";
+import {
+  ToneThemeController,
+  TONE_ACCENT_IDS,
+  TONE_CANVAS_IDS,
+  TONE_DENSITIES,
+  TONE_FONT_SIZES,
+  TONE_FONT_WEIGHTS,
+  TONE_MOTION_MODES,
+  TONE_RADII,
+  type ToneCanvasId,
+  type ToneDensity,
+  type ToneFontSize,
+  type ToneFontWeight,
+  type ToneMotionMode,
+  type ToneRadius,
+} from "nsh-tone";
 import {
   CONTEXT_WINDOW_OPTIONS,
   DEFAULT_TOOL_MODES,
@@ -14,10 +29,10 @@ export { CONTEXT_WINDOW_OPTIONS, DEFAULT_TOOL_MODES };
 export type DraftPicks = StoredDraftPicks;
 
 export type ThemePreference = "light" | "dark" | "system";
-export type UiDensity = "compact" | "default" | "spacious";
+export type UiDensity = ToneDensity;
 
 export const DRAFT_PICKS_KEY = "dot-code.desktop.draftPicks";
-const PREFS_KEY = "dot-code.desktop.preferences";
+export const PREFS_KEY = "dot-code.desktop.preferences";
 
 export const draftPicks = signal<DraftPicks>({
   model: null,
@@ -28,8 +43,13 @@ export const draftPicks = signal<DraftPicks>({
 
 export const themePreference = signal<ThemePreference>("system");
 export const confirmDelete = signal(true);
+export const uiCanvas = signal<ToneCanvasId>("neutral");
+export const uiAccent = signal("obsidian");
 export const uiFontSize = signal<ToneFontSize>("15");
+export const uiFontWeight = signal<ToneFontWeight>("normal");
 export const uiDensity = signal<UiDensity>("default");
+export const uiRadius = signal<ToneRadius>("md");
+export const uiMotion = signal<ToneMotionMode>("full");
 /** Markdown reply density: compact by default for a Codex-like, tight transcript. */
 export const markdownDensity = signal<UiDensity>("compact");
 
@@ -56,9 +76,18 @@ function parsePicks(raw: string | null): DraftPicks | null {
 interface StoredPreferences {
   theme?: ThemePreference;
   confirmDelete?: boolean;
+  canvas?: ToneCanvasId;
+  accent?: string;
   fontSize?: ToneFontSize;
+  fontWeight?: ToneFontWeight;
   density?: UiDensity;
+  radius?: ToneRadius;
+  motion?: ToneMotionMode;
   markdownDensity?: UiDensity;
+}
+
+function isOneOf<T extends string>(values: readonly T[], value: unknown): value is T {
+  return typeof value === "string" && (values as readonly string[]).includes(value);
 }
 
 function parsePreferences(raw: string | null): StoredPreferences | null {
@@ -72,15 +101,14 @@ function parsePreferences(raw: string | null): StoredPreferences | null {
       prefs.theme = record.theme;
     }
     if (typeof record.confirmDelete === "boolean") prefs.confirmDelete = record.confirmDelete;
-    if (typeof record.fontSize === "string") prefs.fontSize = record.fontSize as ToneFontSize;
-    if (record.density === "compact" || record.density === "default" || record.density === "spacious") {
-      prefs.density = record.density;
-    }
-    if (
-      record.markdownDensity === "compact" ||
-      record.markdownDensity === "default" ||
-      record.markdownDensity === "spacious"
-    ) {
+    if (isOneOf(TONE_CANVAS_IDS, record.canvas)) prefs.canvas = record.canvas;
+    if (isOneOf(TONE_ACCENT_IDS, record.accent)) prefs.accent = record.accent;
+    if (isOneOf(TONE_FONT_SIZES, record.fontSize)) prefs.fontSize = record.fontSize;
+    if (isOneOf(TONE_FONT_WEIGHTS, record.fontWeight)) prefs.fontWeight = record.fontWeight;
+    if (isOneOf(TONE_DENSITIES, record.density)) prefs.density = record.density;
+    if (isOneOf(TONE_RADII, record.radius)) prefs.radius = record.radius;
+    if (isOneOf(TONE_MOTION_MODES, record.motion)) prefs.motion = record.motion;
+    if (isOneOf(TONE_DENSITIES, record.markdownDensity)) {
       prefs.markdownDensity = record.markdownDensity;
     }
     return prefs;
@@ -104,9 +132,27 @@ export function loadDraftPicks(): Promise<void> {
         if (prefs) {
           if (prefs.theme) themePreference.set(prefs.theme);
           if (prefs.confirmDelete !== undefined) confirmDelete.set(prefs.confirmDelete);
+          if (prefs.canvas) uiCanvas.set(prefs.canvas);
+          if (prefs.accent) uiAccent.set(prefs.accent);
           if (prefs.fontSize) uiFontSize.set(prefs.fontSize);
+          if (prefs.fontWeight) uiFontWeight.set(prefs.fontWeight);
           if (prefs.density) uiDensity.set(prefs.density);
+          if (prefs.radius) uiRadius.set(prefs.radius);
+          if (prefs.motion) uiMotion.set(prefs.motion);
           if (prefs.markdownDensity) markdownDensity.set(prefs.markdownDensity);
+          // Publish every stored UI axis to the global theme once the choices
+          // are known; App also mirrors the scoped axes through ToneThemeScope.
+          if (
+            prefs.canvas ||
+            prefs.accent ||
+            prefs.fontSize ||
+            prefs.fontWeight ||
+            prefs.density ||
+            prefs.radius ||
+            prefs.motion
+          ) {
+            applyToneThemeConfig();
+          }
         }
       })
       .catch(() => {
@@ -131,8 +177,13 @@ function savePreferences(): void {
   const prefs: StoredPreferences = {
     theme: themePreference(),
     confirmDelete: confirmDelete(),
+    canvas: uiCanvas(),
+    accent: uiAccent(),
     fontSize: uiFontSize(),
+    fontWeight: uiFontWeight(),
     density: uiDensity(),
+    radius: uiRadius(),
+    motion: uiMotion(),
     markdownDensity: markdownDensity(),
   };
   void Storage.setItem(PREFS_KEY, JSON.stringify(prefs)).catch(() => {});
@@ -154,13 +205,58 @@ export function setConfirmDelete(value: boolean): void {
   savePreferences();
 }
 
+/** Applies every UI axis to NSH's active theme so token-driven styles follow too. */
+function applyToneThemeConfig(): void {
+  ToneThemeController.set({
+    canvas: uiCanvas(),
+    accent: uiAccent(),
+    density: uiDensity(),
+    fontSize: uiFontSize(),
+    radius: uiRadius(),
+    fontWeight: uiFontWeight(),
+    motion: uiMotion(),
+  });
+}
+
+export function setUiCanvas(canvas: ToneCanvasId): void {
+  uiCanvas.set(canvas);
+  applyToneThemeConfig();
+  savePreferences();
+}
+
+export function setUiAccent(accent: string): void {
+  uiAccent.set(accent);
+  applyToneThemeConfig();
+  savePreferences();
+}
+
 export function setUiFontSize(size: ToneFontSize): void {
   uiFontSize.set(size);
+  applyToneThemeConfig();
+  savePreferences();
+}
+
+export function setUiFontWeight(fontWeight: ToneFontWeight): void {
+  uiFontWeight.set(fontWeight);
+  applyToneThemeConfig();
   savePreferences();
 }
 
 export function setUiDensity(density: UiDensity): void {
   uiDensity.set(density);
+  applyToneThemeConfig();
+  savePreferences();
+}
+
+export function setUiRadius(radius: ToneRadius): void {
+  uiRadius.set(radius);
+  applyToneThemeConfig();
+  savePreferences();
+}
+
+export function setUiMotion(motion: ToneMotionMode): void {
+  uiMotion.set(motion);
+  applyToneThemeConfig();
   savePreferences();
 }
 

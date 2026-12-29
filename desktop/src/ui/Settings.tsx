@@ -15,6 +15,7 @@ import {
   ToneSelect,
   ToneSidebarNav,
   ToneSwitch,
+  type ToneFontSize,
   type ToneSidebarNavGroup,
 } from "nsh-tone";
 import { effortForModel, effortLevels, modelLabel, resolveDraftPicks } from "../model/models";
@@ -31,11 +32,21 @@ import {
   setConfirmDelete,
   setMarkdownDensity,
   setThemePreference,
+  setUiAccent,
+  setUiCanvas,
   setUiDensity,
   setUiFontSize,
+  setUiFontWeight,
+  setUiMotion,
+  setUiRadius,
   themePreference,
+  uiAccent,
+  uiCanvas,
   uiDensity,
   uiFontSize,
+  uiFontWeight,
+  uiMotion,
+  uiRadius,
 } from "../store/settings";
 import {
   setSettingsOpen,
@@ -53,7 +64,43 @@ const THEME_OPTIONS = [
   { value: "system", label: "System" },
 ] as const;
 
-const FONT_STEPS = [13, 14, 15, 16] as const;
+const CANVAS_OPTIONS = [
+  { value: "neutral", label: "Neutral" },
+  { value: "sand", label: "Sand" },
+  { value: "slate", label: "Slate" },
+  { value: "paper", label: "Paper" },
+] as const;
+
+const ACCENT_OPTIONS = [
+  { value: "obsidian", label: "Graphite" },
+  { value: "terracotta", label: "Tomato" },
+  { value: "cobalt", label: "Blue" },
+  { value: "forest", label: "Jade" },
+  { value: "indigo", label: "Iris" },
+  { value: "crimson", label: "Red" },
+] as const;
+
+const FONT_STEPS = [12, 13, 14, 15, 16, 17, 18, 19, 20] as const;
+
+const FONT_WEIGHT_OPTIONS = [
+  { value: "light", label: "Light" },
+  { value: "normal", label: "Normal" },
+  { value: "bold", label: "Bold" },
+] as const;
+
+const RADIUS_OPTIONS = [
+  { value: "none", label: "None" },
+  { value: "sm", label: "Small" },
+  { value: "md", label: "Medium" },
+  { value: "lg", label: "Large" },
+  { value: "full", label: "Full" },
+] as const;
+
+const MOTION_OPTIONS = [
+  { value: "full", label: "Full" },
+  { value: "reduced", label: "Reduced" },
+  { value: "instant", label: "Instant" },
+] as const;
 
 const TOOL_OPTIONS = [
   { value: "", label: "Daemon default" },
@@ -81,7 +128,7 @@ const SECTIONS: SectionMeta[] = [
     id: "appearance",
     label: "Appearance",
     icon: "sun-moon",
-    subtitle: "Theme used by the desktop window",
+    subtitle: "Theme, type, spacing, corners and motion",
   },
   {
     id: "models",
@@ -197,24 +244,82 @@ function AppearanceSection() {
           }
         />
         <ToneListCell
+          testID="settings-canvas-row"
+          title="Canvas"
+          description="Background palette for the whole window."
+          wrap
+          trailing={
+            <ToneSegmentedControl
+              testID="settings-canvas"
+              options={CANVAS_OPTIONS}
+              value={uiCanvas()}
+              onChange={(value) => setUiCanvas(value)}
+              size="sm"
+              variant="track"
+              accessibilityLabel="Canvas"
+            />
+          }
+        />
+        <ToneListCell
+          testID="settings-accent-row"
+          title="Accent color"
+          description="Color used for selected controls, focus and highlights."
+          wrap
+          trailing={
+            <ToneSegmentedControl
+              testID="settings-accent"
+              options={ACCENT_OPTIONS}
+              value={uiAccent()}
+              onChange={(value) => setUiAccent(value)}
+              size="sm"
+              variant="track"
+              accessibilityLabel="Accent color"
+            />
+          }
+        />
+      </ToneListGroup>
+
+      <ToneListGroup testID="settings-type-group" title="Typography">
+        <ToneListCell
           testID="settings-font-size-row"
           title="Font size"
-          description="Base size for text and controls."
+          description="Base size for text and controls, from 12 to 20."
           wrap
           trailing={
             <ToneFontSizeControl
               testID="settings-font-size"
+              variant="stepper"
               size={Number(uiFontSize())}
               steps={FONT_STEPS}
-              onChange={(value) => setUiFontSize(String(value) as "13" | "14" | "15" | "16")}
+              onChange={(value) => setUiFontSize(String(value) as ToneFontSize)}
               accessibilityLabel="Font size"
             />
           }
         />
         <ToneListCell
+          testID="settings-font-weight-row"
+          title="Font weight"
+          description="Weight scale for interface text."
+          wrap
+          trailing={
+            <ToneSegmentedControl
+              testID="settings-font-weight"
+              options={FONT_WEIGHT_OPTIONS}
+              value={uiFontWeight()}
+              onChange={(value) => setUiFontWeight(value)}
+              size="sm"
+              variant="track"
+              accessibilityLabel="Font weight"
+            />
+          }
+        />
+      </ToneListGroup>
+
+      <ToneListGroup testID="settings-shape-group" title="Spacing and shape">
+        <ToneListCell
           testID="settings-density-row"
           title="Density"
-          description="Spacing used by controls and rows."
+          description="Spacing used by controls, rows, padding and section gaps."
           wrap
           trailing={
             <ToneDensityToggle
@@ -223,6 +328,23 @@ function AppearanceSection() {
               onChange={(value) => setUiDensity(value)}
               size="sm"
               accessibilityLabel="Density"
+            />
+          }
+        />
+        <ToneListCell
+          testID="settings-radius-row"
+          title="Corner radius"
+          description="Roundness of buttons, fields, cards and panels."
+          wrap
+          trailing={
+            <ToneSegmentedControl
+              testID="settings-radius"
+              options={RADIUS_OPTIONS}
+              value={uiRadius()}
+              onChange={(value) => setUiRadius(value)}
+              size="sm"
+              variant="track"
+              accessibilityLabel="Corner radius"
             />
           }
         />
@@ -238,6 +360,26 @@ function AppearanceSection() {
               onChange={(value) => setMarkdownDensity(value)}
               size="sm"
               accessibilityLabel="Reply density"
+            />
+          }
+        />
+      </ToneListGroup>
+
+      <ToneListGroup testID="settings-motion-group" title="Motion">
+        <ToneListCell
+          testID="settings-motion-row"
+          title="Interface motion"
+          description="Use full animations, reduced transitions or switch motion off."
+          wrap
+          trailing={
+            <ToneSegmentedControl
+              testID="settings-motion"
+              options={MOTION_OPTIONS}
+              value={uiMotion()}
+              onChange={(value) => setUiMotion(value)}
+              size="sm"
+              variant="track"
+              accessibilityLabel="Interface motion"
             />
           }
         />

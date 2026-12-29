@@ -1,7 +1,6 @@
 export const TITLEBAR_HEIGHT = 38;
 export const WINDOW_GUTTER = 8;
 export const PANEL_GAP = 8;
-export const CARD_RADIUS = 14;
 export const HEADER_HEIGHT = 52;
 export const SIDEBAR_WIDTH = 272;
 export const THREAD_COLUMN_WIDTH = 740;

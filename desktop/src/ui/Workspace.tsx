@@ -1,10 +1,9 @@
 import { computed, View, windowSize } from "nsh";
-import { ToneSplitPane } from "nsh-tone";
+import { ToneSplitPane, useToneMetrics } from "nsh-tone";
 import { Conversation } from "./Conversation";
 import { WorkbenchContent } from "./Workbench";
 import { panelOpen, panelWidth, setPanelOpen, sidebarPinned } from "../store/ui";
 import {
-  CARD_RADIUS,
   PANEL_GAP,
   SIDEBAR_WIDTH,
   WINDOW_GUTTER,
@@ -25,6 +24,8 @@ function clampWidth(value: number): number {
  * arrows and restore pill are hidden and the grip appears on hover.
  */
 export function Workspace() {
+  const metrics = useToneMetrics();
+  const radius = () => metrics().radii.lg;
   const containerWidth = computed(() =>
     Math.max(
       1,
@@ -40,6 +41,7 @@ export function Workspace() {
 
   return (
     <View
+      testID="workspace-card"
       style={{
         flex: 1,
         minWidth: 0,
@@ -47,7 +49,7 @@ export function Workspace() {
         backgroundColor: raisedSurface(),
         borderWidth: 1,
         borderColor: borderSubtle(),
-        borderRadius: CARD_RADIUS,
+        borderRadius: radius(),
         overflow: "hidden",
       }}
     >
