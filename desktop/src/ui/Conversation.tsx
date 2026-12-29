@@ -1,10 +1,14 @@
-import { computed, Text, View } from "nsh";
+import { computed, View } from "nsh";
 import {
   ToneAlert,
   ToneBadge,
   ToneButton,
   ToneDropdownMenu,
   ToneInlineEdit,
+  ToneLabel,
+  TonePageHeader,
+  ToneThinkingShimmer,
+  ToneToolCallCard,
   type ToneMenuItem,
 } from "nsh-tone";
 import { baseName } from "../model/sessions";
@@ -26,7 +30,7 @@ import {
 import { requestDeleteSession } from "./DeleteConfirm";
 import { Thread } from "./Thread";
 import { Composer } from "./Composer";
-import { borderSubtle, ink, inkMuted } from "./theme";
+import { borderSubtle } from "./theme";
 import { HEADER_HEIGHT } from "./layout";
 
 const workspaceLine = (): string => {
@@ -95,22 +99,18 @@ function ThreadMenu() {
 }
 
 function Header() {
+  const status = () => {
+    if (!sessionBusy()) return undefined;
+    return sessionStreaming() ? (
+      <ToneThinkingShimmer testID="turn-status" text="Working" />
+    ) : (
+      <ToneBadge testID="turn-status" label="Running" tone="accent" dot size="sm" />
+    );
+  };
   return (
-    <View
+    <TonePageHeader
       testID="conversation-header"
-      style={{
-        flexDirection: "row",
-        alignItems: "center",
-        flexWrap: "wrap",
-        gap: 8,
-        minHeight: HEADER_HEIGHT,
-        paddingHorizontal: 24,
-        paddingVertical: 6,
-        borderBottomWidth: 1,
-        borderBottomColor: borderSubtle(),
-      }}
-    >
-      <View style={{ flex: 1, minWidth: 180, gap: 1 }}>
+      title={
         <ToneInlineEdit
           testID="session-title"
           value={sessionTitle()}
@@ -124,23 +124,12 @@ function Header() {
           selectAllOnFocus
           accessibilityLabel="Rename thread"
         />
-        <Text style={{ fontSize: 12, color: inkMuted(), numberOfLines: 1 }}>
-          {workspaceLine()}
-        </Text>
-      </View>
-      <View style={{ flexDirection: "row", alignItems: "center", gap: 6 }}>
-        {sessionBusy() ? (
-          <ToneBadge
-            testID="turn-status"
-            label={sessionStreaming() ? "Working" : "Running"}
-            tone="accent"
-            dot
-            size="sm"
-          />
-        ) : null}
-        <ThreadMenu />
-      </View>
-    </View>
+      }
+      status={status()}
+      meta={<ToneLabel label={workspaceLine()} size="sm" tone="muted" />}
+      actions={<ThreadMenu />}
+      style={{ minHeight: HEADER_HEIGHT, paddingHorizontal: 24, paddingVertical: 4 }}
+    />
   );
 }
 
@@ -156,7 +145,7 @@ function JobsStrip() {
         flexWrap: "wrap",
         gap: 8,
         paddingHorizontal: 24,
-        paddingVertical: 8,
+        paddingVertical: 6,
         borderBottomWidth: 1,
         borderBottomColor: borderSubtle(),
       }}
@@ -170,26 +159,15 @@ function JobsStrip() {
       />
       <Each of={jobs()} key={(job) => String(job.id)}>
         {(job) => (
-          <View
-            style={{
-              flexDirection: "row",
-              alignItems: "center",
-              gap: 4,
-              maxWidth: 280,
-            }}
-          >
-            <Text
-              style={{ fontSize: 12, color: ink(), numberOfLines: 1 }}
-            >
-              {job().command}
-            </Text>
-            <ToneButton
-              testID={"cancel-job-" + job().id}
-              variant="ghost"
-              size="icon-xs"
-              icon="x"
-              accessibilityLabel={"Cancel job " + job().id}
-              onPress={() => void cancelJob(job().id)}
+          <View testID={"job-" + job().id} style={{ width: 360, maxWidth: "100%" }}>
+            <ToneToolCallCard
+              kind="terminal"
+              toolName="job"
+              title={job().command}
+              status="running"
+              command={job().command}
+              durationMs={(job().elapsed_s ?? 0) * 1000}
+              onCancel={() => void cancelJob(job().id)}
             />
           </View>
         )}

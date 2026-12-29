@@ -19,13 +19,8 @@ import { messageOf } from "../model/protocol";
 import * as daemon from "./daemon";
 import { clearStats, loadModels, loadStats, models } from "./catalog";
 import { input, resetSessionUi } from "./ui";
-import {
-  DEFAULT_TOOL_MODES,
-  draftPicks,
-  loadDraftPicks,
-  rememberDraftPick,
-} from "./settings";
-import { effortLevels } from "../model/models";
+import { draftPicks, loadDraftPicks, rememberDraftPick } from "./settings";
+import { effortForModel, resolveDraftPicks } from "../model/models";
 import { sameSessionList } from "../model/sessions";
 
 export const connection = signal<ConnectionState>({
@@ -48,6 +43,7 @@ export const sessionCwd = computed(() => session().cwd);
 export const sessionRows = computed(() => session().rows);
 export const sessionEdits = computed(() => session().edits);
 export const sessionRunning = computed(() => session().running);
+export const sessionTurnMeta = computed(() => session().turnMeta);
 export const sessionStreaming = computed(() => session().streaming);
 export const sessionBusy = computed(() => session().running || session().streaming);
 export const sessionModel = computed(() => session().model);
@@ -355,21 +351,23 @@ export async function openSession(sessionId: string): Promise<boolean> {
  * real message is submitted, so an unsent "New thread" leaves nothing behind. */
 /** Remembered draft picks, dropped when the catalog no longer offers them so
  * a stale setting never pins a new thread to a model that is gone. */
-function rememberedPicks(): {
-  model: string | null;
-  effort: string | null;
-  tool: string | null;
-  contextWindow: number | null;
-} {
-  const picks = draftPicks();
-  const model = picks.model && models().some((item) => item.id === picks.model) ? picks.model : null;
-  const effort =
-    picks.effort && effortLevels(models(), model).includes(picks.effort) ? picks.effort : null;
-  const tool =
-    picks.tool && (DEFAULT_TOOL_MODES as readonly string[]).includes(picks.tool) ? picks.tool : null;
-  const parsedWindow = picks.contextWindow ? Number(picks.contextWindow) : NaN;
-  const contextWindow = Number.isFinite(parsedWindow) && parsedWindow > 0 ? parsedWindow : null;
-  return { model, effort, tool, contextWindow };
+function rememberedPicks() {
+  return resolveDraftPicks(draftPicks(), models());
+}
+
+/** Apply the remembered defaults to the draft the user is on, so changing them
+ * in Settings is visible right away instead of only on the next new thread.
+ * A saved thread is never touched. */
+export function applyDraftPicksToDraft(): void {
+  if (activeSessionId() !== null) return;
+  const picks = rememberedPicks();
+  session.update((current) => ({
+    ...current,
+    model: picks.model,
+    effort: picks.effort,
+    tool: picks.tool ?? "auto",
+    contextWindow: picks.contextWindow,
+  }));
 }
 
 export async function newSession(): Promise<boolean> {
@@ -560,9 +558,11 @@ export async function setActiveModel(model: string | null): Promise<void> {
   if (!sessionId) {
     // Local draft thread: hold the choice until the first submit creates a
     // daemon session, then apply it before the turn is sent. Remember it so
-    // the next draft starts from the same pick.
-    session.update((current) => ({ ...current, model }));
-    rememberDraftPick({ model });
+    // the next draft starts from the same pick. An effort the new model does
+    // not offer is dropped instead of being sent to the daemon on first submit.
+    const effort = effortForModel(models(), model, session().effort);
+    session.update((current) => ({ ...current, model, effort }));
+    rememberDraftPick({ model, effort });
     return;
   }
   try {

@@ -1,20 +1,22 @@
 import { colorScheme, setColorScheme, signal, Storage } from "nsh";
 import type { ToneFontSize } from "nsh-tone";
+import {
+  CONTEXT_WINDOW_OPTIONS,
+  DEFAULT_TOOL_MODES,
+  type StoredDraftPicks,
+} from "../model/models";
+
+export { CONTEXT_WINDOW_OPTIONS, DEFAULT_TOOL_MODES };
 
 /** Picks made on a local draft thread (model, effort, tool and context
  * window). They are remembered across drafts so a new thread starts with the
  * choices the user last made instead of the daemon defaults. */
-export interface DraftPicks {
-  model: string | null;
-  effort: string | null;
-  tool: string | null;
-  contextWindow: string | null;
-}
+export type DraftPicks = StoredDraftPicks;
 
 export type ThemePreference = "light" | "dark" | "system";
 export type UiDensity = "compact" | "default" | "spacious";
 
-const DRAFT_PICKS_KEY = "dot-code.desktop.draftPicks";
+export const DRAFT_PICKS_KEY = "dot-code.desktop.draftPicks";
 const PREFS_KEY = "dot-code.desktop.preferences";
 
 export const draftPicks = signal<DraftPicks>({
@@ -28,6 +30,8 @@ export const themePreference = signal<ThemePreference>("system");
 export const confirmDelete = signal(true);
 export const uiFontSize = signal<ToneFontSize>("15");
 export const uiDensity = signal<UiDensity>("default");
+/** Markdown reply density: compact by default for a Codex-like, tight transcript. */
+export const markdownDensity = signal<UiDensity>("compact");
 
 let loadPromise: Promise<void> | null = null;
 
@@ -54,6 +58,7 @@ interface StoredPreferences {
   confirmDelete?: boolean;
   fontSize?: ToneFontSize;
   density?: UiDensity;
+  markdownDensity?: UiDensity;
 }
 
 function parsePreferences(raw: string | null): StoredPreferences | null {
@@ -70,6 +75,13 @@ function parsePreferences(raw: string | null): StoredPreferences | null {
     if (typeof record.fontSize === "string") prefs.fontSize = record.fontSize as ToneFontSize;
     if (record.density === "compact" || record.density === "default" || record.density === "spacious") {
       prefs.density = record.density;
+    }
+    if (
+      record.markdownDensity === "compact" ||
+      record.markdownDensity === "default" ||
+      record.markdownDensity === "spacious"
+    ) {
+      prefs.markdownDensity = record.markdownDensity;
     }
     return prefs;
   } catch {
@@ -94,6 +106,7 @@ export function loadDraftPicks(): Promise<void> {
           if (prefs.confirmDelete !== undefined) confirmDelete.set(prefs.confirmDelete);
           if (prefs.fontSize) uiFontSize.set(prefs.fontSize);
           if (prefs.density) uiDensity.set(prefs.density);
+          if (prefs.markdownDensity) markdownDensity.set(prefs.markdownDensity);
         }
       })
       .catch(() => {
@@ -120,6 +133,7 @@ function savePreferences(): void {
     confirmDelete: confirmDelete(),
     fontSize: uiFontSize(),
     density: uiDensity(),
+    markdownDensity: markdownDensity(),
   };
   void Storage.setItem(PREFS_KEY, JSON.stringify(prefs)).catch(() => {});
 }
@@ -150,12 +164,7 @@ export function setUiDensity(density: UiDensity): void {
   savePreferences();
 }
 
-export const DEFAULT_TOOL_MODES = ["auto", "bash", "javascript", "sql"] as const;
-
-export const CONTEXT_WINDOW_OPTIONS = [
-  { value: "", label: "Default" },
-  { value: "100000", label: "100k" },
-  { value: "200000", label: "200k" },
-  { value: "400000", label: "400k" },
-  { value: "1000000", label: "1M" },
-];
+export function setMarkdownDensity(density: UiDensity): void {
+  markdownDensity.set(density);
+  savePreferences();
+}

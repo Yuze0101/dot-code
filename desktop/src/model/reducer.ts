@@ -4,8 +4,12 @@ import type {
   Row,
   SessionSnapshot,
   SessionState,
+  ThinkingBlockInfo,
   ToolRow,
   ToolStatus,
+  TurnMeta,
+  TurnMetric,
+  TurnThinkingInfo,
   WireJob,
 } from "./types";
 import {
@@ -46,7 +50,75 @@ export function initialState(): SessionState {
     jobs: [],
     peerAlerts: [],
     shownPeerIds: [],
+    turnMeta: {},
+    currentTurnKey: null,
+    pendingTurnStartMs: null,
   };
+}
+
+function setTurnMeta(
+  state: SessionState,
+  key: string,
+  patch: Partial<TurnMeta>,
+): SessionState {
+  const previous = state.turnMeta[key] ?? {};
+  return {
+    ...state,
+    turnMeta: {
+      ...state.turnMeta,
+      [key]: { ...previous, ...patch },
+    },
+  };
+}
+
+function beginTurnAnchor(
+  state: SessionState,
+  key: string,
+  startedAtMs?: number,
+): SessionState {
+  const start =
+    startedAtMs !== undefined
+      ? startedAtMs
+      : state.pendingTurnStartMs !== null
+        ? state.pendingTurnStartMs
+        : undefined;
+  const next: SessionState = {
+    ...state,
+    currentTurnKey: key,
+    pendingTurnStartMs: null,
+  };
+  if (start === undefined || start === null) return next;
+  return setTurnMeta(next, key, {
+    startedAtMs: start,
+    durationMs: undefined,
+    status: "running",
+  });
+}
+
+function finishTurnMeta(
+  state: SessionState,
+  timestampMs: number,
+  status: string,
+  showWorkedHeader = false,
+): SessionState {
+  const key = state.currentTurnKey ?? "__start";
+  const previous = state.turnMeta[key] ?? {};
+  let duration = previous.durationMs ?? 0;
+  if (
+    timestampMs > 0 &&
+    previous.startedAtMs !== undefined &&
+    timestampMs >= previous.startedAtMs
+  ) {
+    duration = timestampMs - previous.startedAtMs;
+  }
+  const patch: Partial<TurnMeta> = {
+    durationMs: duration,
+    status,
+  };
+  if (showWorkedHeader || previous.showWorkedHeader) {
+    patch.showWorkedHeader = true;
+  }
+  return setTurnMeta(state, key, patch);
 }
 
 function finishStreaming(rows: Row[]): Row[] {
@@ -84,12 +156,14 @@ export function addNotice(state: SessionState, message: string): SessionState {
 }
 
 function appendUser(state: SessionState, text: string, local = false): SessionState {
-  return appendRow(state, local ? "user-local" : "user", (id) => ({
+  const next = appendRow(state, local ? "user-local" : "user", (id) => ({
     kind: "user",
     id,
     text,
     local,
   }));
+  const anchor = next.rows[next.rows.length - 1]?.id;
+  return anchor ? beginTurnAnchor(next, anchor) : next;
 }
 
 export function addOptimisticUser(
@@ -97,14 +171,12 @@ export function addOptimisticUser(
   text: string,
 ): { state: SessionState; id: string } {
   const id = "user-local-" + state.nextRowId;
-  return {
-    id,
-    state: {
-      ...state,
-      nextRowId: state.nextRowId + 1,
-      rows: [...state.rows, { kind: "user", id, text, local: true }],
-    },
+  const appended: SessionState = {
+    ...state,
+    nextRowId: state.nextRowId + 1,
+    rows: [...state.rows, { kind: "user", id, text, local: true }],
   };
+  return { id, state: beginTurnAnchor(appended, id) };
 }
 
 export function removeRow(state: SessionState, id: string): SessionState {
@@ -281,9 +353,71 @@ function peerLabel(message: Record<string, any>): string {
   return from.slice(0, 8);
 }
 
-function historyRows(snapshot: SessionSnapshot): { rows: Row[]; nextRowId: number } {
+interface HistoryProjection {
+  rows: Row[];
+  nextRowId: number;
+  turnMeta: Record<string, TurnMeta>;
+  currentTurnKey: string | null;
+}
+
+function isHistoryBoundary(row: Row): boolean {
+  return row.kind === "user" || row.kind === "peer";
+}
+
+function injectThinking(
+  segment: Row[],
+  blocks: ThinkingBlockInfo[],
+  turnIndex: number,
+): Row[] {
+  if (!blocks.length) return segment;
+  const out: Row[] = [];
+  let cellsSeen = 0;
+  let blockIndex = 0;
+  const pushBlocks = () => {
+    while (
+      blockIndex < blocks.length &&
+      Number(blocks[blockIndex]?.after_calls ?? 0) <= cellsSeen
+    ) {
+      const text = String(blocks[blockIndex]?.text ?? "").trim();
+      if (text) {
+        out.push({
+          kind: "reasoning",
+          id: "history-thinking-" + turnIndex + "-" + blockIndex,
+          text,
+        });
+      }
+      blockIndex += 1;
+    }
+  };
+  for (const row of segment) {
+    pushBlocks();
+    out.push(row);
+    if (row.kind === "tool") cellsSeen += 1;
+  }
+  while (blockIndex < blocks.length) {
+    const text = String(blocks[blockIndex]?.text ?? "").trim();
+    if (text) {
+      out.push({
+        kind: "reasoning",
+        id: "history-thinking-" + turnIndex + "-" + blockIndex,
+        text,
+      });
+    }
+    blockIndex += 1;
+  }
+  return out;
+}
+
+function historyRows(snapshot: SessionSnapshot): HistoryProjection {
   const items = snapshot.history?.transcript_items ?? [];
-  const rows: Row[] = [];
+  const editsMap = snapshot.history?.edits ?? {};
+  const metrics: TurnMetric[] = Array.isArray(snapshot.history?.metrics)
+    ? snapshot.history!.metrics
+    : [];
+  const thinking: TurnThinkingInfo[] = Array.isArray(snapshot.history?.thinking)
+    ? snapshot.history!.thinking
+    : [];
+  const parsed: Row[] = [];
   const tools = new Map<string, number>();
   let historyIndex = 0;
   for (const raw of items) {
@@ -292,29 +426,58 @@ function historyRows(snapshot: SessionSnapshot): { rows: Row[]; nextRowId: numbe
     if (item.type === "function_call") {
       const args = parseArgs(item.arguments);
       const callId = String(item.call_id ?? "call-" + historyIndex);
+      const action = String(args.action ?? "");
+      const editList =
+        action === "inspect" ? [] : normalizeEdits((editsMap as Record<string, unknown>)[callId]);
       const row: ToolRow = {
         kind: "tool",
         id: "history-tool-" + historyIndex++,
         callId,
         tool: String(item.name ?? args.tool ?? "tool"),
-        action: String(args.action ?? ""),
+        action,
         description: String(args.description ?? ""),
         code: clip(String(args.code ?? ""), payloadLimits.toolCode),
         status: "success",
-        edits: [],
+        exitCode: 0,
+        edits: editList,
       };
-      tools.set(callId, rows.length);
-      rows.push(row);
+      tools.set(callId, parsed.length);
+      parsed.push(row);
       continue;
     }
     if (item.type === "function_call_output") {
-      const index = tools.get(String(item.call_id ?? ""));
+      const callId = String(item.call_id ?? "");
+      const index = tools.get(callId);
       if (index !== undefined) {
-        const row = rows[index];
+        const row = parsed[index];
         if (row && row.kind === "tool") {
-          rows[index] = {
+          const output = String(item.output ?? "");
+          const conflict = output.startsWith("[conflict]");
+          const failed =
+            output.startsWith("[exit status") ||
+            conflict ||
+            output.startsWith("[worker error]") ||
+            output.startsWith("[invalid editing paths]");
+          let edits = row.edits;
+          if (row.action !== "inspect" && edits.length === 0) {
+            edits = normalizeEdits((editsMap as Record<string, unknown>)[callId]);
+          }
+          parsed[index] = {
             ...row,
-            outputPreview: clip(String(item.output ?? ""), payloadLimits.toolOutput),
+            status: failed ? "error" : "success",
+            exitCode: failed ? 1 : 0,
+            conflict,
+            outputPreview: clip(
+              conflict
+                ? output
+                    .split("\n")
+                    .slice(1)
+                    .join("\n")
+                    .trim()
+                : output,
+              payloadLimits.toolOutput,
+            ),
+            edits,
           };
         }
       }
@@ -323,13 +486,15 @@ function historyRows(snapshot: SessionSnapshot): { rows: Row[]; nextRowId: numbe
     if (item.type === "reasoning") {
       const summary = Array.isArray(item.summary)
         ? item.summary
-            .map((part: any) => (part && typeof part === "object" ? String(part.text ?? "") : String(part ?? "")))
+            .map((part: any) =>
+              part && typeof part === "object" ? String(part.text ?? "") : String(part ?? ""),
+            )
             .filter(Boolean)
             .join("\n")
         : "";
       const text = (summary || textFromContent(item.content)).trim();
       if (text) {
-        rows.push({ kind: "reasoning", id: "history-" + historyIndex++, text });
+        parsed.push({ kind: "reasoning", id: "history-" + historyIndex++, text });
       }
       continue;
     }
@@ -338,7 +503,7 @@ function historyRows(snapshot: SessionSnapshot): { rows: Row[]; nextRowId: numbe
       if (!text) continue;
       const peer = item.role === "user" ? parsePeerPrompt(text) : null;
       if (peer) {
-        rows.push({
+        parsed.push({
           kind: "peer",
           id: "history-" + historyIndex++,
           from: peer.from,
@@ -346,32 +511,92 @@ function historyRows(snapshot: SessionSnapshot): { rows: Row[]; nextRowId: numbe
         });
         continue;
       }
-      rows.push({
+      if (item.role === "assistant") {
+        const previous = parsed[parsed.length - 1];
+        if (previous && previous.kind === "assistant") {
+          parsed[parsed.length - 1] = { ...previous, text: previous.text + text };
+          continue;
+        }
+      }
+      parsed.push({
         kind: item.role === "user" ? "user" : "assistant",
         id: "history-" + historyIndex++,
         text,
       });
     }
   }
-  if (rows.length > MAX_HISTORY_ROWS) {
-    const hidden = rows.length - MAX_HISTORY_ROWS;
-    return {
-      rows: [
-        {
-          kind: "notice",
-          id: "history-hidden",
-          message: hidden + " earlier rows hidden (latest " + MAX_HISTORY_ROWS + " shown)",
-        },
-        ...rows.slice(-MAX_HISTORY_ROWS),
-      ],
-      nextRowId: 1,
-    };
+
+  const rows: Row[] = [];
+  const turnMeta: Record<string, TurnMeta> = {};
+  let anchor = "__start";
+  let lastBoundary: string | null = null;
+  let metricIndex = 0;
+  let turnIndex = 0;
+  let segment: Row[] = [];
+
+  const flushSegment = () => {
+    if (segment.length === 0) return;
+    const metric = metrics[metricIndex];
+    const startedAt = metric?.started_at_ms;
+    const blocks =
+      startedAt !== undefined
+        ? (thinking.find((entry) => entry.started_at_ms === startedAt)?.blocks ?? [])
+        : [];
+    const withThinking = injectThinking(segment, blocks, turnIndex);
+    rows.push(...withThinking);
+    if (metric) {
+      turnMeta[anchor] = {
+        startedAtMs: startedAt,
+        durationMs: metric.duration_ms,
+        status: metric.status || "completed",
+      };
+    }
+    metricIndex += 1;
+    turnIndex += 1;
+    segment = [];
+  };
+
+  for (const row of parsed) {
+    if (isHistoryBoundary(row)) {
+      flushSegment();
+      rows.push(row);
+      anchor = row.id;
+      lastBoundary = row.id;
+    } else {
+      segment.push(row);
+    }
   }
-  return { rows, nextRowId: 1 };
+  flushSegment();
+
+  let visible = rows;
+  if (rows.length > MAX_HISTORY_ROWS) {
+    let start = rows.length - MAX_HISTORY_ROWS;
+    const nextBoundary = rows.findIndex(
+      (row, index) => index >= start && isHistoryBoundary(row),
+    );
+    if (nextBoundary >= 0 && rows.length - nextBoundary <= MAX_HISTORY_ROWS * 2) {
+      start = nextBoundary;
+    }
+    const hidden = start;
+    visible = [
+      {
+        kind: "notice",
+        id: "history-hidden",
+        message: hidden + " earlier rows hidden (latest " + MAX_HISTORY_ROWS + " shown)",
+      },
+      ...rows.slice(start),
+    ];
+  }
+  return {
+    rows: visible,
+    nextRowId: 1,
+    turnMeta,
+    currentTurnKey: lastBoundary,
+  };
 }
 
 export function stateFromSnapshot(snapshot: SessionSnapshot, cursor: number): SessionState {
-  const { rows, nextRowId } = historyRows(snapshot);
+  const projection = historyRows(snapshot);
   const jobs: WireJob[] = parseJobs(snapshot.jobs_running);
   return {
     sessionId: snapshot.session_id,
@@ -379,10 +604,10 @@ export function stateFromSnapshot(snapshot: SessionSnapshot, cursor: number): Se
     cwd: snapshot.cwd || "",
     running: !!snapshot.running,
     streaming: !!snapshot.running,
-    rows,
+    rows: projection.rows,
     edits: editsFromHistory(snapshot.history?.edits),
     lastSeq: cursor || 0,
-    nextRowId,
+    nextRowId: projection.nextRowId,
     model: snapshot.model ?? null,
     effort: snapshot.effort ?? null,
     tool: snapshot.tool || "auto",
@@ -396,16 +621,51 @@ export function stateFromSnapshot(snapshot: SessionSnapshot, cursor: number): Se
     jobs,
     peerAlerts: Array.isArray(snapshot.peer_alerts) ? snapshot.peer_alerts.map(String) : [],
     shownPeerIds: [],
+    turnMeta: projection.turnMeta,
+    currentTurnKey: projection.currentTurnKey,
+    pendingTurnStartMs: null,
   };
 }
 
-function applyAgent(state: SessionState, event: Record<string, any>): SessionState {
+function appendPeer(
+  state: SessionState,
+  from: string,
+  text: string,
+  startedAtMs?: number,
+): SessionState {
+  const next = appendRow(state, "peer", (id) => ({
+    kind: "peer",
+    id,
+    from,
+    text,
+  }));
+  const anchor = next.rows[next.rows.length - 1]?.id;
+  return anchor ? beginTurnAnchor(next, anchor, startedAtMs) : next;
+}
+
+function applyAgent(
+  state: SessionState,
+  event: Record<string, any>,
+  timestampMs = 0,
+): SessionState {
   if (!event || typeof event !== "object") return state;
   const key = Object.keys(event)[0] ?? "";
   const data = (event as Record<string, any>)[key] ?? {};
   switch (key) {
-    case "TurnStarted":
-      return { ...state, running: true, streaming: true };
+    case "TurnStarted": {
+      const startedAt = Number(data.started_at_ms ?? 0) || timestampMs || Date.now();
+      const base: SessionState = { ...state, running: true, streaming: true };
+      const currentKey = state.currentTurnKey;
+      const current = currentKey ? state.turnMeta[currentKey] : undefined;
+      if (currentKey && (!current || current.status === "running")) {
+        return setTurnMeta(base, currentKey, {
+          startedAtMs: startedAt,
+          durationMs: undefined,
+          status: "running",
+        });
+      }
+      return { ...base, pendingTurnStartMs: startedAt };
+    }
     case "UserMessage": {
       const text = String(data.text ?? "");
       if (!text) return state;
@@ -415,12 +675,7 @@ function applyAgent(state: SessionState, event: Record<string, any>): SessionSta
           (row) => row.kind === "peer" && row.from === peer.from && row.text === peer.text,
         );
         if (duplicate) return state;
-        return appendRow(state, "peer", (id) => ({
-          kind: "peer",
-          id,
-          from: peer.from,
-          text: peer.text,
-        }));
+        return appendPeer(state, peer.from, peer.text);
       }
       const rows = state.rows;
       const localIndex = rows.findIndex(
@@ -430,19 +685,45 @@ function applyAgent(state: SessionState, event: Record<string, any>): SessionSta
         const copy = rows.slice();
         const row = copy[localIndex];
         if (row.kind === "user") copy[localIndex] = { ...row, text, local: false };
-        return { ...state, rows: copy };
+        return {
+          ...state,
+          rows: copy,
+          currentTurnKey: row.id,
+          ...(state.pendingTurnStartMs !== null
+            ? {
+                pendingTurnStartMs: null,
+                turnMeta: {
+                  ...state.turnMeta,
+                  [row.id]: {
+                    ...(state.turnMeta[row.id] ?? {}),
+                    startedAtMs: state.pendingTurnStartMs,
+                    durationMs: undefined,
+                    status: "running",
+                  },
+                },
+              }
+            : {}),
+        };
       }
       return appendUser(state, text);
     }
     case "Steer": {
       const text = String(data.text ?? "");
-      return text ? appendUser(state, text) : state;
+      if (!text) return state;
+      const now = timestampMs || Date.now();
+      const prior = finishTurnMeta(state, now, "completed", true);
+      const appended = appendUser(prior, text);
+      const anchor = appended.currentTurnKey;
+      return anchor ? beginTurnAnchor(appended, anchor, now) : appended;
     }
     case "Queued": {
       const text = String(data.text ?? "");
-      return text
-        ? appendRow(state, "queued", (id) => ({ kind: "queued", id, text }))
-        : state;
+      if (!text) return state;
+      const now = timestampMs || Date.now();
+      const prior = finishTurnMeta(state, now, "completed", true);
+      const appended = appendRow(prior, "queued", (id) => ({ kind: "queued", id, text }));
+      const anchor = appended.rows[appended.rows.length - 1]?.id;
+      return anchor ? beginTurnAnchor(appended, anchor, now) : appended;
     }
     case "TextDelta":
       return appendDelta(state, "assistant", String(data.delta ?? ""));
@@ -493,25 +774,41 @@ function applyAgent(state: SessionState, event: Record<string, any>): SessionSta
       return appendError(state, String(data.message ?? "Peer conflict"));
     case "Error": {
       const withError = appendError(state, String(data.message ?? "error"));
-      return {
+      const stopped: SessionState = {
         ...withError,
         running: false,
         streaming: false,
         rows: finishStreaming(withError.rows),
       };
+      return finishTurnMeta(stopped, timestampMs, "error");
     }
-    case "TurnFinished":
-      return { ...state, running: false, streaming: false, rows: finishStreaming(state.rows) };
+    case "TurnFinished": {
+      const stopped: SessionState = {
+        ...state,
+        running: false,
+        streaming: false,
+        rows: finishStreaming(state.rows),
+      };
+      return finishTurnMeta(
+        stopped,
+        timestampMs,
+        String(data.status ?? "completed"),
+      );
+    }
     default:
       return state;
   }
 }
 
-function applyEvent(state: SessionState, event: Record<string, any>): SessionState {
+function applyEvent(
+  state: SessionState,
+  event: Record<string, any>,
+  timestampMs = 0,
+): SessionState {
   if (!event || typeof event !== "object") return state;
   switch (event.type) {
     case "agent":
-      return applyAgent(state, event.event);
+      return applyAgent(state, event.event, timestampMs);
     case "user_cell":
       return event.cell ? applyUserCell(state, event.cell) : state;
     case "jobs_changed":
@@ -524,10 +821,10 @@ function applyEvent(state: SessionState, event: Record<string, any>): SessionSta
       });
       // Project newly arrived peer messages into the thread like user
       // messages, skipping ids already shown and duplicates of history rows
-      // parsed from the transcript.
+      // parsed from the transcript. An in-flight turn closes above the peer
+      // message (like a mid-turn steer) and a fresh live block opens below it.
       const shown = new Set(state.shownPeerIds);
-      let rows = state.rows;
-      let nextRowId = state.nextRowId;
+      let next = state;
       for (const message of messages) {
         if (!message || typeof message !== "object") continue;
         const id = String(message.id ?? "");
@@ -535,31 +832,37 @@ function applyEvent(state: SessionState, event: Record<string, any>): SessionSta
         shown.add(id);
         const from = peerLabel(message);
         const text = String(message.text ?? "");
-        const already = rows.some(
+        const already = next.rows.some(
           (row) => row.kind === "peer" && row.from === from && row.text === text,
         );
         if (already) continue;
-        rows = [...rows, { kind: "peer", id: "peer-" + nextRowId++, from, text }];
+        if (next.running) {
+          const now = timestampMs || Date.now();
+          const prior = finishTurnMeta(next, now, "completed", true);
+          next = appendPeer(prior, from, text, now);
+        } else {
+          next = appendPeer(next, from, text);
+        }
       }
       return {
-        ...state,
-        rows,
-        nextRowId,
+        ...next,
         peerAlerts: alerts,
         shownPeerIds: [...shown],
       };
     }
     case "turn_finished": {
-      if (event.error) {
-        const withError = appendError(state, String(event.error));
-        return {
-          ...withError,
-          running: false,
-          streaming: false,
-          rows: finishStreaming(withError.rows),
-        };
-      }
-      return { ...state, running: false, streaming: false, rows: finishStreaming(state.rows) };
+      let next = state;
+      if (event.error) next = appendError(next, String(event.error));
+      const stopped: SessionState = {
+        ...next,
+        running: false,
+        streaming: false,
+        rows: finishStreaming(next.rows),
+      };
+      const status = String(
+        event.status ?? (event.error ? "error" : "completed"),
+      );
+      return finishTurnMeta(stopped, timestampMs, status);
     }
     default:
       return state;
@@ -569,7 +872,7 @@ function applyEvent(state: SessionState, event: Record<string, any>): SessionSta
 export function reduceEnvelope(state: SessionState, envelope: EventEnvelope): SessionState {
   const seq = Number(envelope.seq ?? 0);
   if (seq && seq <= state.lastSeq) return state;
-  const next = applyEvent(state, envelope.event);
+  const next = applyEvent(state, envelope.event, Number(envelope.timestamp_ms ?? 0));
   const lastSeq = Math.max(state.lastSeq, seq);
   if (next === state) return lastSeq === state.lastSeq ? state : { ...state, lastSeq };
   return next.lastSeq === lastSeq ? next : { ...next, lastSeq };

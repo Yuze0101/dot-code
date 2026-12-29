@@ -134,9 +134,38 @@ export type Row =
   | { kind: "queued"; id: string; text: string }
   | ToolRow;
 
+export interface TurnMetric {
+  started_at_ms?: number;
+  finished_at_ms?: number;
+  duration_ms?: number;
+  status?: string;
+  turn?: number;
+  tool_calls?: number;
+  steps?: number;
+}
+
+export interface ThinkingBlockInfo {
+  after_calls?: number;
+  text?: string;
+}
+
+export interface TurnThinkingInfo {
+  started_at_ms?: number;
+  blocks?: ThinkingBlockInfo[];
+}
+
+export interface TurnMeta {
+  startedAtMs?: number;
+  durationMs?: number;
+  status?: string;
+  showWorkedHeader?: boolean;
+}
+
 export interface SessionHistory {
   transcript_items?: unknown[];
   edits?: Record<string, unknown[]>;
+  metrics?: TurnMetric[];
+  thinking?: TurnThinkingInfo[];
 }
 
 export interface SessionSnapshot {
@@ -197,4 +226,10 @@ export interface SessionState {
   peerAlerts: string[];
   /** Peer message ids already projected into rows (avoids duplicates). */
   shownPeerIds: string[];
+  /** Per-turn timing/status keyed by the user/peer/queued row that anchors it. */
+  turnMeta: Record<string, TurnMeta>;
+  /** Anchor row for the current (or most recent) turn segment. */
+  currentTurnKey: string | null;
+  /** TurnStarted arrived before its user row was projected. */
+  pendingTurnStartMs: number | null;
 }

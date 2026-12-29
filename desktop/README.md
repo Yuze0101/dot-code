@@ -21,7 +21,9 @@ and a standard composer, and a collapsible inspector pane supplied by
   the daemon model catalog (with provider names); context usage meter and cost.
   Model and effort picked on an unsaved draft thread are remembered as settings,
   so the next new thread starts with them (dropped once the catalog no longer
-  offers them).
+  offers them). Settings > Models edits the same remembered defaults and
+  applies them to the open draft right away; an effort a model does not offer
+  is never remembered for it.
 - Command palette (`Cmd/Ctrl+K`) for thread, view, model and effort commands.
 - Resizable Changes inspector with reviewable diffs, and a Context inspector
   with usage statistics.

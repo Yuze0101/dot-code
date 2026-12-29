@@ -1,6 +1,7 @@
 import { computed, View } from "nsh";
 import {
   ToneButton,
+  ToneChatMessage,
   ToneDropdownMenu,
   TonePromptComposer,
   type ToneMenuItem,
@@ -16,6 +17,7 @@ import {
   sessionCostUsd,
   sessionEffort,
   sessionModel,
+  sessionRows,
   setActiveEffort,
   setActiveModel,
   stop,
@@ -97,12 +99,22 @@ export function Composer() {
     <View
       style={{
         paddingHorizontal: 24,
-        paddingBottom: 20,
-        paddingTop: 8,
+        paddingBottom: 12,
+        paddingTop: 6,
         alignItems: "center",
       }}
     >
-      <View style={{ width: "100%", maxWidth: THREAD_COLUMN_WIDTH }}>
+      <View style={{ width: "100%", maxWidth: THREAD_COLUMN_WIDTH, gap: 6 }}>
+        <Each
+          of={sessionRows().filter((row) => row.kind === "queued")}
+          key={(row) => row.id}
+        >
+          {(row) => (
+            <View testID={"queued-" + row().id} style={{ width: "100%" }}>
+              <ToneChatMessage role="system" content={"Queued: " + row().text} />
+            </View>
+          )}
+        </Each>
         <TonePromptComposer
           testID="composer"
           value={input()}

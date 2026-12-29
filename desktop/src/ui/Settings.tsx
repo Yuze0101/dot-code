@@ -1,30 +1,35 @@
 import { keymap, signal, View, type JSX } from "nsh";
 import {
   ToneButton,
+  ToneCard,
   ToneDensityToggle,
   ToneEmptyState,
   ToneFontSizeControl,
   ToneInput,
   ToneKbd,
-  ToneLabel,
+  ToneListCell,
+  ToneListGroup,
   TonePageHeader,
   ToneScrollArea,
   ToneSegmentedControl,
   ToneSelect,
-  ToneSeparator,
   ToneSidebarNav,
   ToneSwitch,
   type ToneSidebarNavGroup,
 } from "nsh-tone";
-import { effortLevels, modelLabel } from "../model/models";
+import { effortForModel, effortLevels, modelLabel, resolveDraftPicks } from "../model/models";
 import { models } from "../store/catalog";
+import { applyDraftPicksToDraft } from "../store/session";
 import {
   CONTEXT_WINDOW_OPTIONS,
   DEFAULT_TOOL_MODES,
   confirmDelete,
   draftPicks,
+  type DraftPicks,
+  markdownDensity,
   rememberDraftPick,
   setConfirmDelete,
+  setMarkdownDensity,
   setThemePreference,
   setUiDensity,
   setUiFontSize,
@@ -41,7 +46,6 @@ import {
   showArchived,
   sidebarPinned,
 } from "../store/ui";
-import { borderSubtle, raisedSurface } from "./theme";
 
 const THEME_OPTIONS = [
   { value: "light", label: "Light" },
@@ -64,7 +68,6 @@ interface SectionMeta {
   label: string;
   icon: string;
   subtitle: string;
-  group: string;
 }
 
 const SECTIONS: SectionMeta[] = [
@@ -73,77 +76,28 @@ const SECTIONS: SectionMeta[] = [
     label: "General",
     icon: "sliders-horizontal",
     subtitle: "Sidebar and thread list preferences",
-    group: "Application",
   },
   {
     id: "appearance",
     label: "Appearance",
     icon: "sun-moon",
     subtitle: "Theme used by the desktop window",
-    group: "Application",
   },
   {
     id: "models",
     label: "Models",
     icon: "cpu",
     subtitle: "Defaults for new threads, tools and reasoning effort",
-    group: "Coding",
   },
   {
     id: "keyboard",
     label: "Keyboard",
     icon: "settings",
     subtitle: "Keyboard shortcuts available in the app",
-    group: "Application",
   },
 ];
 
 const SECTION_BY_ID = new Map(SECTIONS.map((section) => [section.id, section]));
-
-/** A setting row: title and description on the left, control on the right. */
-function SettingRow(props: {
-  testID?: string;
-  title: string;
-  description?: string;
-  children?: JSX.Element;
-}) {
-  return (
-    <View
-      testID={props.testID}
-      style={{
-        flexDirection: "row",
-        alignItems: "center",
-        justifyContent: "space-between",
-        gap: 24,
-        paddingVertical: 14,
-      }}
-    >
-      <View style={{ flex: 1, minWidth: 0, gap: 3 }}>
-        <ToneLabel label={props.title} size="md" />
-        {props.description ? (
-          <ToneLabel label={props.description} size="sm" tone="muted" />
-        ) : null}
-      </View>
-      {props.children ? (
-        <View style={{ flexShrink: 0, alignItems: "flex-end" }}>
-          {props.children}
-        </View>
-      ) : null}
-    </View>
-  );
-}
-
-function SettingGroup(props: { title: string; children: JSX.Element | JSX.Element[] }) {
-  return (
-    <View style={{ gap: 0 }}>
-      <View style={{ paddingBottom: 6 }}>
-        <ToneLabel label={props.title} size="md" />
-      </View>
-      <ToneSeparator testID="settings-group-rule" tone="subtle" />
-      {props.children}
-    </View>
-  );
-}
 
 function modelOptions() {
   return [
@@ -156,10 +110,16 @@ function modelOptions() {
   ];
 }
 
+/** Remembered picks as they actually apply: a pick the catalog no longer
+ * offers reads as its "Default" entry here, the same as on a new thread. */
+function resolvedPicks() {
+  return resolveDraftPicks(draftPicks(), models());
+}
+
 function effortOptions() {
   return [
     { value: "", label: "Default" },
-    ...effortLevels(models(), draftPicks().model).map((level) => ({
+    ...effortLevels(models(), resolvedPicks().model).map((level) => ({
       value: level,
       label: level,
     })),
@@ -168,236 +128,244 @@ function effortOptions() {
 
 function GeneralSection() {
   return (
-    <SettingGroup title="Sidebar and threads">
-      <SettingRow
+    <ToneListGroup testID="settings-general-group" title="Sidebar and threads">
+      <ToneListCell
         testID="settings-pin-sidebar-row"
         title="Pin sidebar open"
         description="Keep the thread list visible. When off, hover the sidebar button to peek."
-      >
-        <ToneSwitch
-          testID="settings-pin-sidebar"
-          checked={sidebarPinned()}
-          onCheckedChange={(checked) => setSidebarPinned(checked)}
-          accessibilityLabel="Pin sidebar open"
-        />
-      </SettingRow>
-      <ToneSeparator tone="subtle" />
-      <SettingRow
+        wrap
+        trailing={
+          <ToneSwitch
+            testID="settings-pin-sidebar"
+            checked={sidebarPinned()}
+            onCheckedChange={(checked) => setSidebarPinned(checked)}
+            accessibilityLabel="Pin sidebar open"
+          />
+        }
+      />
+      <ToneListCell
         testID="settings-show-archived-row"
         title="Show archived threads"
         description="List archived threads under the archived group in the sidebar."
-      >
-        <ToneSwitch
-          testID="settings-show-archived"
-          checked={showArchived()}
-          onCheckedChange={(checked) => showArchived.set(checked)}
-          accessibilityLabel="Show archived threads"
-        />
-      </SettingRow>
-      <ToneSeparator tone="subtle" />
-      <SettingRow
+        wrap
+        trailing={
+          <ToneSwitch
+            testID="settings-show-archived"
+            checked={showArchived()}
+            onCheckedChange={(checked) => showArchived.set(checked)}
+            accessibilityLabel="Show archived threads"
+          />
+        }
+      />
+      <ToneListCell
         testID="settings-confirm-delete-row"
         title="Confirm before delete"
         description="Ask for confirmation before deleting a thread and its local transcript."
-      >
-        <ToneSwitch
-          testID="settings-confirm-delete"
-          checked={confirmDelete()}
-          onCheckedChange={(checked) => setConfirmDelete(checked)}
-          accessibilityLabel="Confirm before delete"
-        />
-      </SettingRow>
-    </SettingGroup>
+        wrap
+        trailing={
+          <ToneSwitch
+            testID="settings-confirm-delete"
+            checked={confirmDelete()}
+            onCheckedChange={(checked) => setConfirmDelete(checked)}
+            accessibilityLabel="Confirm before delete"
+          />
+        }
+      />
+    </ToneListGroup>
   );
 }
 
 function AppearanceSection() {
   return (
-    <View style={{ gap: 32 }}>
-      <SettingGroup title="Theme">
-        <SettingRow
+    <View style={{ gap: 24 }}>
+      <ToneListGroup testID="settings-theme-group" title="Theme">
+        <ToneListCell
           testID="settings-theme-row"
           title="Color theme"
           description="Choose Light, Dark or follow the system appearance."
-        >
-          <ToneSegmentedControl
-            testID="settings-theme"
-            options={THEME_OPTIONS}
-            value={themePreference()}
-            onChange={(value) => setThemePreference(value)}
-            size="sm"
-            variant="track"
-            accessibilityLabel="Theme"
-          />
-        </SettingRow>
-        <ToneSeparator tone="subtle" />
-        <SettingRow
+          wrap
+          trailing={
+            <ToneSegmentedControl
+              testID="settings-theme"
+              options={THEME_OPTIONS}
+              value={themePreference()}
+              onChange={(value) => setThemePreference(value)}
+              size="sm"
+              variant="track"
+              accessibilityLabel="Theme"
+            />
+          }
+        />
+        <ToneListCell
           testID="settings-font-size-row"
           title="Font size"
           description="Base size for text and controls."
-        >
-          <ToneFontSizeControl
-            testID="settings-font-size"
-            size={Number(uiFontSize())}
-            steps={FONT_STEPS}
-            onChange={(value) => setUiFontSize(String(value) as "13" | "14" | "15" | "16")}
-            accessibilityLabel="Font size"
-          />
-        </SettingRow>
-        <ToneSeparator tone="subtle" />
-        <SettingRow
+          wrap
+          trailing={
+            <ToneFontSizeControl
+              testID="settings-font-size"
+              size={Number(uiFontSize())}
+              steps={FONT_STEPS}
+              onChange={(value) => setUiFontSize(String(value) as "13" | "14" | "15" | "16")}
+              accessibilityLabel="Font size"
+            />
+          }
+        />
+        <ToneListCell
           testID="settings-density-row"
           title="Density"
           description="Spacing used by controls and rows."
-        >
-          <ToneDensityToggle
-            testID="settings-density"
-            density={uiDensity()}
-            onChange={(value) => setUiDensity(value)}
-            size="sm"
-            accessibilityLabel="Density"
-          />
-        </SettingRow>
-      </SettingGroup>
+          wrap
+          trailing={
+            <ToneDensityToggle
+              testID="settings-density"
+              density={uiDensity()}
+              onChange={(value) => setUiDensity(value)}
+              size="sm"
+              accessibilityLabel="Density"
+            />
+          }
+        />
+        <ToneListCell
+          testID="settings-markdown-density-row"
+          title="Reply density"
+          description="Line height, block spacing and reading width of Markdown replies."
+          wrap
+          trailing={
+            <ToneDensityToggle
+              testID="settings-markdown-density"
+              density={markdownDensity()}
+              onChange={(value) => setMarkdownDensity(value)}
+              size="sm"
+              accessibilityLabel="Reply density"
+            />
+          }
+        />
+      </ToneListGroup>
     </View>
   );
 }
 
 function ModelsSection() {
+  const update = (patch: Partial<DraftPicks>): void => {
+    rememberDraftPick(patch);
+    applyDraftPicksToDraft();
+  };
+  const picks = resolvedPicks;
+
   const setModel = (value: string | null): void => {
     const model = value || null;
-    const levels = effortLevels(models(), model);
-    const current = draftPicks().effort;
-    const effort = current && levels.includes(current) ? current : null;
-    rememberDraftPick({ model, effort });
+    update({ model, effort: effortForModel(models(), model, draftPicks().effort) });
   };
 
   const setEffort = (value: string | null): void => {
-    rememberDraftPick({ effort: value || null });
+    update({ effort: value || null });
   };
 
   return (
-    <SettingGroup title="New thread defaults">
-      <SettingRow
+    <ToneListGroup testID="settings-models-group" title="New thread defaults">
+      <ToneListCell
         testID="settings-default-model-row"
         title="Default model"
         description="Model used when a new thread starts."
-      >
-        <View style={{ width: 220 }}>
-          <ToneSelect
-            testID="settings-default-model"
-            options={modelOptions()}
-            value={draftPicks().model ?? ""}
-            onChange={(event) => setModel(event.value)}
-            size="sm"
-            accessibilityLabel="Default model"
-          />
-        </View>
-      </SettingRow>
-      <ToneSeparator tone="subtle" />
-      <SettingRow
+        wrap
+        trailing={
+          <View style={{ width: 220 }}>
+            <ToneSelect
+              testID="settings-default-model"
+              options={modelOptions()}
+              value={picks().model ?? ""}
+              onChange={(event) => setModel(event.value)}
+              size="sm"
+              accessibilityLabel="Default model"
+            />
+          </View>
+        }
+      />
+      <ToneListCell
         testID="settings-default-effort-row"
         title="Default reasoning effort"
         description="Reasoning effort used when a new thread starts."
-      >
-        <View style={{ width: 220 }}>
-          <ToneSelect
-            testID="settings-default-effort"
-            options={effortOptions()}
-            value={draftPicks().effort ?? ""}
-            onChange={(event) => setEffort(event.value)}
-            size="sm"
-            accessibilityLabel="Default reasoning effort"
-          />
-        </View>
-      </SettingRow>
-      <ToneSeparator tone="subtle" />
-      <SettingRow
+        wrap
+        trailing={
+          <View style={{ width: 220 }}>
+            <ToneSelect
+              testID="settings-default-effort"
+              options={effortOptions()}
+              value={picks().effort ?? ""}
+              onChange={(event) => setEffort(event.value)}
+              size="sm"
+              accessibilityLabel="Default reasoning effort"
+            />
+          </View>
+        }
+      />
+      <ToneListCell
         testID="settings-default-tool-row"
         title="Default code mode"
         description="Code mode used when a new thread starts."
-      >
-        <View style={{ width: 220 }}>
-          <ToneSelect
-            testID="settings-default-tool"
-            options={TOOL_OPTIONS}
-            value={draftPicks().tool ?? ""}
-            onChange={(event) => rememberDraftPick({ tool: event.value || null })}
-            size="sm"
-            accessibilityLabel="Default code mode"
-          />
-        </View>
-      </SettingRow>
-      <ToneSeparator tone="subtle" />
-      <SettingRow
+        wrap
+        trailing={
+          <View style={{ width: 220 }}>
+            <ToneSelect
+              testID="settings-default-tool"
+              options={TOOL_OPTIONS}
+              value={picks().tool ?? ""}
+              onChange={(event) => update({ tool: event.value || null })}
+              size="sm"
+              accessibilityLabel="Default code mode"
+            />
+          </View>
+        }
+      />
+      <ToneListCell
         testID="settings-default-window-row"
         title="Default context window"
         description="Context window override applied to new threads."
-      >
-        <View style={{ width: 220 }}>
-          <ToneSelect
-            testID="settings-default-window"
-            options={CONTEXT_WINDOW_OPTIONS}
-            value={draftPicks().contextWindow ?? ""}
-            onChange={(event) => rememberDraftPick({ contextWindow: event.value || null })}
-            size="sm"
-            accessibilityLabel="Default context window"
-          />
-        </View>
-      </SettingRow>
-    </SettingGroup>
-  );
-}
-
-function ShortcutRow(props: { testID: string; label: string; keys: string }) {
-  return (
-    <View
-      testID={props.testID}
-      style={{
-        flexDirection: "row",
-        alignItems: "center",
-        justifyContent: "space-between",
-        gap: 16,
-        paddingVertical: 12,
-      }}
-    >
-      <ToneLabel label={props.label} size="md" />
-      <ToneKbd keys={props.keys.split("+")} size="sm" />
-    </View>
+        wrap
+        trailing={
+          <View style={{ width: 220 }}>
+            <ToneSelect
+              testID="settings-default-window"
+              options={CONTEXT_WINDOW_OPTIONS}
+              value={picks().contextWindow === null ? "" : String(picks().contextWindow)}
+              onChange={(event) => update({ contextWindow: event.value || null })}
+              size="sm"
+              accessibilityLabel="Default context window"
+            />
+          </View>
+        }
+      />
+    </ToneListGroup>
   );
 }
 
 function KeyboardSection() {
   return (
-    <SettingGroup title="Global shortcuts">
-      <ShortcutRow
+    <ToneListGroup testID="settings-keyboard-group" title="Global shortcuts">
+      <ToneListCell
         testID="settings-shortcut-new-thread"
-        label="New thread"
-        keys={keymap.label("mod+n")}
+        title="New thread"
+        trailing={<ToneKbd keys={keymap.label("mod+n").split("+")} size="sm" />}
       />
-      <ToneSeparator tone="subtle" />
-      <ShortcutRow
+      <ToneListCell
         testID="settings-shortcut-toggle-inspector"
-        label="Toggle inspector"
-        keys={keymap.label("mod+b")}
+        title="Toggle inspector"
+        trailing={<ToneKbd keys={keymap.label("mod+b").split("+")} size="sm" />}
       />
-      <ToneSeparator tone="subtle" />
-      <ShortcutRow
+      <ToneListCell
         testID="settings-shortcut-palette"
-        label="Command palette"
-        keys={keymap.label("mod+k")}
+        title="Command palette"
+        trailing={<ToneKbd keys={keymap.label("mod+k").split("+")} size="sm" />}
       />
-      <ToneSeparator tone="subtle" />
-      <ShortcutRow
+      <ToneListCell
         testID="settings-shortcut-theme"
-        label="Toggle light / dark"
-        keys={keymap.label("mod+shift+l")}
+        title="Toggle light / dark"
+        trailing={<ToneKbd keys={keymap.label("mod+shift+l").split("+")} size="sm" />}
       />
-    </SettingGroup>
+    </ToneListGroup>
   );
 }
-
-
 
 /** Full-page settings view, opened from the sidebar or command palette. */
 export function Settings() {
@@ -406,17 +374,14 @@ export function Settings() {
 
   const filteredGroups = (): ToneSidebarNavGroup[] => {
     const needle = query().trim().toLowerCase();
-    const itemsByGroup = new Map<string, ToneSidebarNavGroup["items"] extends ReadonlyArray<infer T> ? T[] : never>();
-    for (const section of SECTIONS) {
-      if (needle && !section.label.toLowerCase().includes(needle)) continue;
-      const item = { id: section.id, label: section.label, icon: section.icon as never };
-      const list = itemsByGroup.get(section.group) ?? [];
-      list.push(item);
-      itemsByGroup.set(section.group, list);
-    }
-    const groups: ToneSidebarNavGroup[] = [];
-    for (const [label, items] of itemsByGroup) groups.push({ label, items });
-    return groups;
+    const items = SECTIONS.filter(
+      (section) => !needle || section.label.toLowerCase().includes(needle),
+    ).map((section) => ({
+      id: section.id,
+      label: section.label,
+      icon: section.icon as never,
+    }));
+    return items.length > 0 ? [{ items }] : [];
   };
 
   const active = () => SECTION_BY_ID.get(settingsSection()) ?? SECTIONS[0];
@@ -429,17 +394,13 @@ export function Settings() {
         minWidth: 0,
         minHeight: 0,
         flexDirection: "row",
-        backgroundColor: raisedSurface(),
-        borderWidth: 1,
-        borderColor: borderSubtle(),
-        borderRadius: 12,
-        overflow: "hidden",
+        backgroundColor: "transparent",
       }}
     >
       <View
         testID="settings-sidebar"
         style={{
-          width: 240,
+          width: 232,
           flexShrink: 0,
           flexDirection: "column",
           paddingHorizontal: 10,
@@ -490,19 +451,15 @@ export function Settings() {
         </ToneScrollArea>
       </View>
 
-      <View
+      <ToneCard
         testID="settings-main"
+        variant="raised"
+        padding={0}
         style={{
           flex: 1,
           minWidth: 0,
           minHeight: 0,
-          marginTop: 2,
-          marginBottom: 2,
-          marginRight: 2,
-          borderRadius: 10,
-          borderWidth: 1,
-          borderColor: borderSubtle(),
-          backgroundColor: raisedSurface(),
+          marginLeft: 8,
           overflow: "hidden",
         }}
       >
@@ -510,14 +467,14 @@ export function Settings() {
           <View
             testID="settings-content"
             style={{
-              paddingHorizontal: 48,
-              paddingTop: 32,
-              paddingBottom: 48,
-              maxWidth: 860,
+              paddingHorizontal: 32,
+              paddingTop: 28,
+              paddingBottom: 40,
+              maxWidth: 760,
               width: "100%",
             }}
           >
-            <View style={{ paddingBottom: 28 }}>
+            <View style={{ paddingBottom: 24 }}>
               <TonePageHeader
                 testID="settings-header"
                 title={active().label}
@@ -536,7 +493,7 @@ export function Settings() {
             )}
           </View>
         </ToneScrollArea>
-      </View>
+      </ToneCard>
     </View>
   );
 }

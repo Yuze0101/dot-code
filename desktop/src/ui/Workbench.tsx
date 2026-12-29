@@ -2,15 +2,18 @@ import { computed, Text, View } from "nsh";
 import {
   ToneBadge,
   ToneButton,
-  ToneCodeBlock,
+  ToneDescriptions,
+  ToneDiffViewer,
   ToneEmptyState,
   ToneHoverHighlight,
   ToneLabel,
   ToneScrollArea,
   ToneTabs,
+  type ToneDescriptionItem,
   type ToneHoverHighlightItem,
   type ToneTabItem,
 } from "nsh-tone";
+import { parseUnifiedDiff } from "../model/diff";
 import { contextPercent, formatCompact, formatCost, formatDuration } from "../model/models";
 import { stats } from "../store/catalog";
 import {
@@ -26,7 +29,7 @@ import {
 } from "../store/session";
 import { activeEditFile, rightTab, setPanelOpen } from "../store/ui";
 import type { EditFile } from "../model/types";
-import { borderSubtle, ink, inkMuted } from "./theme";
+import { borderSubtle, inkMuted } from "./theme";
 import { HEADER_HEIGHT } from "./layout";
 
 function fileName(path: string): string {
@@ -96,17 +99,12 @@ function ChangesPanel() {
             size="sm"
           />
         </View>
-        <ToneScrollArea padding={0} style={{ flex: 1 }}>
-          <ToneCodeBlock
+        <ToneScrollArea padding={12} style={{ flex: 1 }}>
+          <ToneDiffViewer
             testID="diff-detail"
-            title={edit.path}
-            language="diff"
-            code={edit.diff}
-            collapsible
-            maxVisibleLines={40}
-            showLineNumbers={false}
-            showWrapToggle
-            copyable
+            filename={edit.path}
+            hunks={parseUnifiedDiff(edit.diff, edit.path)}
+            collapseThreshold={6}
             style={{ width: "100%" }}
           />
         </ToneScrollArea>
@@ -135,31 +133,21 @@ function ChangesPanel() {
   );
 }
 
-function InfoRow(props: { label: string; value: string; testID?: string }) {
+function DetailGroup(props: {
+  title?: string;
+  items: ToneDescriptionItem[];
+  testID?: string;
+}) {
   return (
-    <View
+    <ToneDescriptions
       testID={props.testID}
-      style={{
-        flexDirection: "row",
-        alignItems: "center",
-        justifyContent: "space-between",
-        gap: 12,
-        paddingVertical: 3,
-      }}
-    >
-      <Text style={{ fontSize: 12, color: inkMuted() }}>{props.label}</Text>
-      <Text
-        style={{
-          fontSize: 12,
-          color: ink(),
-          flexShrink: 1,
-          numberOfLines: 1,
-          textAlign: "right",
-        }}
-      >
-        {props.value}
-      </Text>
-    </View>
+      title={props.title}
+      items={props.items}
+      layout="horizontal"
+      density="compact"
+      bordered={false}
+      columns={1}
+    />
   );
 }
 
@@ -179,88 +167,91 @@ function ContextPanel() {
     outputTokens() > 0 ||
     (summary()?.turns ?? 0) > 0;
 
+  const contextItems = (): ToneDescriptionItem[] => [
+    {
+      id: "window",
+      label: "Used / window",
+      value:
+        formatCompact(used()) +
+        " / " +
+        (window() > 0 ? formatCompact(window()) : "—") +
+        (window() > 0 ? " (" + pct() + "%)" : ""),
+    },
+    { id: "input", label: "Input tokens", value: formatCompact(inputTokens()) },
+    { id: "output", label: "Output tokens", value: formatCompact(outputTokens()) },
+    { id: "cached", label: "Cached tokens", value: formatCompact(cachedTokens()) },
+    { id: "cost", label: "Cost", value: formatCost(cost()) },
+  ];
+  const usageItems = (): ToneDescriptionItem[] => [
+    { id: "turns", label: "Turns", value: String(summary()?.turns ?? 0) },
+    { id: "tools", label: "Tool calls", value: String(summary()?.tool_calls ?? 0) },
+    {
+      id: "avg-turn",
+      label: "Avg turn",
+      value: formatDuration(summary()?.avg_turn_ms ?? 0),
+    },
+    {
+      id: "cache-hit",
+      label: "Cache hit rate",
+      value:
+        summary()?.cache_hit_rate !== undefined
+          ? Math.round((summary()?.cache_hit_rate ?? 0) * 100) + "%"
+          : "—",
+    },
+    {
+      id: "edited-files",
+      label: "Edited files",
+      value: String(summary()?.edited_files ?? 0),
+    },
+    {
+      id: "lines",
+      label: "Lines",
+      value:
+        "+" +
+        String(summary()?.lines_added ?? 0) +
+        " -" +
+        String(summary()?.lines_removed ?? 0),
+    },
+  ];
+  const threadItems = (): ToneDescriptionItem[] => [
+    { id: "tool", label: "Tool", value: sessionTool() },
+    { id: "model", label: "Model", value: sessionModel() ?? "default" },
+    { id: "workspace", label: "Workspace", value: sessionCwd() || "—" },
+  ];
+
   return (
     <ToneScrollArea padding={12} style={{ flex: 1 }}>
       <View testID="context-panel" style={{ gap: 14 }}>
-        <View style={{ gap: 4 }}>
-          <ToneLabel label="Context" size="sm" tone="muted" />
-          <InfoRow
-            testID="context-window"
-            label="Used / window"
-            value={
-              formatCompact(used()) +
-              " / " +
-              (window() > 0 ? formatCompact(window()) : "—") +
-              (window() > 0 ? " (" + pct() + "%)" : "")
-            }
+        <DetailGroup title="Context" items={contextItems()} testID="context-window" />
+        <View style={{ flexDirection: "row", gap: 8 }}>
+          <ToneButton
+            testID="clear-context"
+            variant="secondary"
+            size="sm"
+            label="Clear context"
+            onPress={() => void clearActiveContext()}
           />
-          <InfoRow label="Input tokens" value={formatCompact(inputTokens())} />
-          <InfoRow label="Output tokens" value={formatCompact(outputTokens())} />
-          <InfoRow label="Cached tokens" value={formatCompact(cachedTokens())} />
-          <InfoRow label="Cost" value={formatCost(cost())} />
-          <View style={{ flexDirection: "row", gap: 8, paddingTop: 6 }}>
-            <ToneButton
-              testID="clear-context"
-              variant="secondary"
-              size="sm"
-              label="Clear context"
-              onPress={() => void clearActiveContext()}
-            />
-            <ToneButton
-              testID="restore-context"
-              variant="ghost"
-              size="sm"
-              label="Restore"
-              onPress={() => void restoreActiveContext()}
-            />
-          </View>
+          <ToneButton
+            testID="restore-context"
+            variant="ghost"
+            size="sm"
+            label="Restore"
+            onPress={() => void restoreActiveContext()}
+          />
         </View>
 
-        <View style={{ gap: 4 }}>
-          <ToneLabel label="Usage" size="sm" tone="muted" />
-          {hasUsage() ? (
-            <>
-              <InfoRow label="Turns" value={String(summary()?.turns ?? 0)} />
-              <InfoRow label="Tool calls" value={String(summary()?.tool_calls ?? 0)} />
-              <InfoRow
-                label="Avg turn"
-                value={formatDuration(summary()?.avg_turn_ms ?? 0)}
-              />
-              <InfoRow
-                label="Cache hit rate"
-                value={
-                  summary()?.cache_hit_rate !== undefined
-                    ? Math.round((summary()?.cache_hit_rate ?? 0) * 100) + "%"
-                    : "—"
-                }
-              />
-              <InfoRow
-                label="Edited files"
-                value={String(summary()?.edited_files ?? 0)}
-              />
-              <InfoRow
-                label="Lines"
-                value={
-                  "+" +
-                  String(summary()?.lines_added ?? 0) +
-                  " -" +
-                  String(summary()?.lines_removed ?? 0)
-                }
-              />
-            </>
-          ) : (
+        {hasUsage() ? (
+          <DetailGroup title="Usage" items={usageItems()} testID="usage-details" />
+        ) : (
+          <View style={{ gap: 4 }}>
+            <ToneLabel label="Usage" size="sm" tone="muted" />
             <Text style={{ fontSize: 12, color: inkMuted() }}>
               Usage and cost appear after the first turn.
             </Text>
-          )}
-        </View>
+          </View>
+        )}
 
-        <View style={{ gap: 4 }}>
-          <ToneLabel label="Thread" size="sm" tone="muted" />
-          <InfoRow label="Tool" value={sessionTool()} />
-          <InfoRow label="Model" value={sessionModel() ?? "default"} />
-          <InfoRow label="Workspace" value={sessionCwd() || "—"} />
-        </View>
+        <DetailGroup title="Thread" items={threadItems()} testID="thread-details" />
       </View>
     </ToneScrollArea>
   );
