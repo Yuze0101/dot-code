@@ -118,15 +118,30 @@ test("sidebar search opens the global palette without a titlebar search", async 
   await app.waitUntil(() => !app.shows("id:command-palette"), { timeout: 3000 });
 });
 
-test("composer context badge shows details on hover without a header meter", async () => {
+test("composer context meter shows details on hover without a header meter", async () => {
+  const control = new Daemon();
+  await control.connect();
+  for (const item of JSON.parse(await control.listSessions()) as { id: string }[]) {
+    await control.request(
+      JSON.stringify({ method: "remove_session", session_id: item.id }),
+    );
+  }
+  await control.request(
+    JSON.stringify({ method: "open_or_create_session", cwd: "/tmp" }),
+  );
+  const [saved] = JSON.parse(await control.listSessions()) as { id: string }[];
+  await control.request(
+    JSON.stringify({ method: "set_context_window", session_id: saved.id, window: 100000 }),
+  );
+
   const app = await open("./App.tsx", { width: 1440, height: 900, platform: "linux" });
   await app.waitUntil(() => app.texts().includes("Connected"), { timeout: 20000 });
   expect(app.shows("id:token-meter")).toBe(false);
-  expect(app.shows("id:composer-context")).toBe(true);
-  await app.hover("id:composer-context");
-  await app.waitFor("id:composer-context-details", { timeout: 3000 });
-  expect(app.texts()).toContain("Used / window");
-  expect(app.texts()).toContain("Input tokens");
+  expect(app.shows("id:composer-context-trigger")).toBe(true);
+  await app.hover("id:composer-context-trigger");
+  await app.waitFor("id:composer-context-body", { timeout: 3000 });
+  expect(app.texts()).toContain("Context Usage");
+  expect(app.texts()).toContain("System");
 });
 
 test("a new thread stays a local draft until the first message is sent", async () => {
