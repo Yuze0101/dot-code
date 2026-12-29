@@ -167,7 +167,11 @@ test("sidebar row shortcuts pin and archive threads without opening them", async
   });
   await app.waitUntil(() => app.texts().includes("Connected"), { timeout: 20000 });
   await app.waitUntil(() => app.texts().includes("Pinned"), { timeout: 5000 });
-  expect(app.shows("id:session-pin-" + saved.id)).toBe(true);
+  // Row actions only appear while the thread row is hovered.
+  expect(app.shows("id:session-pin-" + saved.id)).toBe(false);
+  expect(app.shows("id:session-archive-" + saved.id)).toBe(false);
+  await app.hover("id:session-group-pinned-item-" + saved.id);
+  await app.waitFor("id:session-pin-" + saved.id, { timeout: 3000 });
   expect(app.shows("id:session-archive-" + saved.id)).toBe(true);
   // Unpin: the Pinned group disappears and the id leaves storage.
   await app.press("id:session-pin-" + saved.id);
@@ -175,7 +179,9 @@ test("sidebar row shortcuts pin and archive threads without opening them", async
   await app.waitUntil(() => app.storage()["dot-code.pinned-sessions"] === "[]", {
     timeout: 3000,
   });
-  // Archive: the row leaves the active list and the session is archived on disk.
+  // Archive: hover the row in Today, then archive it.
+  await app.hover("id:session-group-today-item-" + saved.id);
+  await app.waitFor("id:session-archive-" + saved.id, { timeout: 3000 });
   await app.press("id:session-archive-" + saved.id);
   await app.waitUntil(() => !app.shows("id:session-archive-" + saved.id), { timeout: 3000 });
   await app.waitUntil(() => app.texts().includes("No threads yet"), { timeout: 3000 });

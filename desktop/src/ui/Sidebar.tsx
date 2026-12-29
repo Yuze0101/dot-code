@@ -5,6 +5,7 @@ import {
   ToneEmptyState,
   ToneHoverHighlight,
   ToneScrollArea,
+  ToneSpinner,
   type ToneHoverHighlightItem,
 } from "nsh-tone";
 import {
@@ -30,8 +31,57 @@ import {
   togglePalette,
   togglePinned,
 } from "../store/ui";
-import { accent, borderSubtle, ink, inkFaint } from "./theme";
+import { borderSubtle, ink, inkFaint } from "./theme";
 import { SIDEBAR_WIDTH } from "./layout";
+
+function ThreadRowMeta(props: {
+  id: string;
+  archived: boolean;
+  pinned: boolean;
+  running: boolean;
+  hovered: boolean;
+}) {
+  if (props.hovered) {
+    return (
+      <View style={{ flexDirection: "row", alignItems: "center", gap: 2 }}>
+        <ToneButton
+          testID={"session-pin-" + props.id}
+          icon="pin"
+          variant={props.pinned ? "secondary" : "ghost"}
+          size="icon-xs"
+          accessibilityLabel={props.pinned ? "Unpin thread" : "Pin thread"}
+          onPress={() => togglePinned(props.id)}
+        />
+        <ToneButton
+          testID={"session-archive-" + props.id}
+          icon="archive"
+          variant="ghost"
+          size="icon-xs"
+          accessibilityLabel={props.archived ? "Unarchive thread" : "Archive thread"}
+          onPress={() => void archiveSession(props.id, !props.archived)}
+        />
+      </View>
+    );
+  }
+  if (props.running) {
+    return (
+      <View
+        style={{
+          paddingHorizontal: 4,
+          alignItems: "center",
+          justifyContent: "center",
+        }}
+      >
+        <ToneSpinner
+          testID={"session-spinner-" + props.id}
+          size="sm"
+          accessibilityLabel="Running turn"
+        />
+      </View>
+    );
+  }
+  return null;
+}
 
 function threadItem(item: SessionMeta, activeId: string | null, busy: boolean): ToneHoverHighlightItem {
   const running = item.id === activeId && busy;
@@ -39,43 +89,16 @@ function threadItem(item: SessionMeta, activeId: string | null, busy: boolean): 
   return {
     id: item.id,
     label: item.title || "Untitled session",
-    meta: (
-      <View
-        style={{
-          flexDirection: "row",
-          alignItems: "center",
-          gap: 2,
-        }}
-      >
-        {running ? (
-          <View
-            accessible={false}
-            style={{
-              width: 7,
-              height: 7,
-              borderRadius: 4,
-              backgroundColor: accent(),
-            }}
-          />
-        ) : null}
-        <ToneButton
-          testID={"session-pin-" + item.id}
-          icon="pin"
-          variant={pinned ? "secondary" : "ghost"}
-          size="icon-xs"
-          accessibilityLabel={pinned ? "Unpin thread" : "Pin thread"}
-          onPress={() => togglePinned(item.id)}
+    meta: (state) =>
+      state.hovered || running ? (
+        <ThreadRowMeta
+          id={item.id}
+          archived={!!item.archived}
+          pinned={pinned}
+          running={running}
+          hovered={state.hovered === true}
         />
-        <ToneButton
-          testID={"session-archive-" + item.id}
-          icon="archive"
-          variant="ghost"
-          size="icon-xs"
-          accessibilityLabel={item.archived ? "Unarchive thread" : "Archive thread"}
-          onPress={() => void archiveSession(item.id, !item.archived)}
-        />
-      </View>
-    ),
+      ) : null,
   };
 }
 
