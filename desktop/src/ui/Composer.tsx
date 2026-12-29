@@ -25,7 +25,6 @@ import {
 } from "../store/session";
 import { input } from "../store/ui";
 import { THREAD_COLUMN_WIDTH } from "./layout";
-import { bubbleSurface } from "./theme";
 
 function EffortControl() {
   const items = (): ToneMenuItem[] => {
@@ -130,7 +129,7 @@ export function Composer() {
           footerAccessory={<EffortControl />}
           contextPercent={sessionContextPercent()}
           contextMeter={contextMeter()}
-          style={{ width: "100%", backgroundColor: bubbleSurface() }}
+          style={{ width: "100%", borderRadius: 22, padding: 16 }}
         />
       </View>
     </View>

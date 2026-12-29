@@ -339,7 +339,7 @@ export async function openSession(sessionId: string): Promise<boolean> {
     session.set({
       ...initialState(),
       sessionId,
-      title: meta?.title || "New session",
+      title: meta?.title || "New thread",
       cwd: meta?.cwd || "",
     });
     if (isTransportError(error)) reportTransportFailure(error);

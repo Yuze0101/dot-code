@@ -4,9 +4,7 @@ import {
   ToneBadge,
   ToneButton,
   ToneDropdownMenu,
-  ToneIcon,
   ToneInlineEdit,
-  TonePageHeader,
   ToneThinkingShimmer,
   ToneToolCallCard,
   type ToneMenuItem,
@@ -17,12 +15,15 @@ import {
   archiveSession,
   cancelJob,
   clearActiveContext,
+  connection,
   renameActive,
   restoreActiveContext,
   sessionBusy,
   sessionCwd,
   sessionError,
   sessionJobs,
+  sessionLoading,
+  sessionRows,
   sessionStreaming,
   sessionTitle,
   sessions,
@@ -30,7 +31,7 @@ import {
 import { requestDeleteSession } from "./DeleteConfirm";
 import { Thread } from "./Thread";
 import { Composer } from "./Composer";
-import { borderSubtle, inkFaint, inkMuted } from "./theme";
+import { borderSubtle, inkMuted } from "./theme";
 import { HEADER_HEIGHT } from "./layout";
 
 const workspaceName = (): string => {
@@ -108,58 +109,63 @@ function Header() {
     );
   };
   return (
-    <TonePageHeader
+    <View
       testID="conversation-header"
-      title={
-        <ToneInlineEdit
-          testID="session-title"
-          value={sessionTitle()}
-          size="lg"
-          onSave={(value) => {
-            void renameActive(value);
-          }}
-          showControls={false}
-          showEditIcon
-          submitOnEnter
-          selectAllOnFocus
-          accessibilityLabel="Rename thread"
-        />
-      }
-      status={
-        <>
-          {status()}
-          <View
-            style={{
-              flexDirection: "row",
-              alignItems: "center",
-              gap: 5,
-              minWidth: 0,
-            }}
-          >
-            <ToneIcon name="folder" size={14} tint={inkFaint()} />
-            <Text
-              style={{
-                fontSize: 13,
-                color: inkMuted(),
-                maxWidth: 260,
-                numberOfLines: 1,
-              }}
-            >
-              {workspaceName()}
-            </Text>
-          </View>
-        </>
-      }
-      actions={<ThreadMenu />}
-      bordered={false}
       style={{
+        flexDirection: "row",
+        alignItems: "center",
+        gap: 12,
         minHeight: HEADER_HEIGHT,
         paddingHorizontal: 24,
-        paddingVertical: 8,
-        borderBottomWidth: 1,
-        borderBottomColor: borderSubtle(),
+        paddingVertical: 6,
       }}
-    />
+    >
+      <View
+        style={{
+          flex: 1,
+          minWidth: 0,
+          flexDirection: "row",
+          alignItems: "center",
+          gap: 8,
+        }}
+      >
+        <View
+          style={{
+            flexShrink: 1,
+            minWidth: 0,
+            flexDirection: "row",
+            alignItems: "center",
+          }}
+        >
+          <ToneInlineEdit
+            testID="session-title"
+            value={sessionTitle()}
+            size="lg"
+            onSave={(value) => {
+              void renameActive(value);
+            }}
+            showControls={false}
+            showEditIcon
+            submitOnEnter
+            selectAllOnFocus
+            accessibilityLabel="Rename thread"
+          />
+        </View>
+        {status()}
+        <Text
+          style={{
+            fontSize: 14,
+            color: inkMuted(),
+            flexShrink: 0,
+            maxWidth: 260,
+            numberOfLines: 1,
+          }}
+        >
+          {workspaceName()}
+        </Text>
+      </View>
+      <ThreadMenu />
+    </View>
   );
 }
 
@@ -211,6 +217,11 @@ function JobsStrip() {
 
 /** Conversation column: compact header, jobs strip, thread and composer. */
 export function Conversation() {
+  const empty = () =>
+    sessionRows().length === 0 &&
+    !sessionLoading() &&
+    !sessionError() &&
+    connection().status === "ready";
   return (
     <View style={{ flex: 1, minWidth: 0, minHeight: 0, flexDirection: "column" }}>
       <Header />
@@ -227,8 +238,17 @@ export function Conversation() {
           </ToneAlert>
         </View>
       ) : null}
-      <Thread />
-      <Composer />
+      <View
+        style={{
+          flex: 1,
+          minHeight: 0,
+          flexDirection: "column",
+          justifyContent: empty() ? "center" : "flex-start",
+        }}
+      >
+        <Thread fill={!empty()} />
+        <Composer />
+      </View>
     </View>
   );
 }

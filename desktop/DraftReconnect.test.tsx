@@ -15,7 +15,7 @@ test("a draft survives a daemon restart without switching threads", async () => 
   await app.waitUntil(() => app.texts().includes("Connected"), { timeout: 20000 });
   await app.press("id:new-session");
   const isDraftTitle = () =>
-    app.value("id:session-title") === "New session" || app.texts().includes("New session");
+    app.value("id:session-title") === "New thread" || app.texts().includes("New thread");
   await app.waitUntil(isDraftTitle, { timeout: 10000 });
   await app.type("id:composer-input", "draft survives restart");
   expect(app.accessibility("id:composer-send")!.disabled).toBe(false);

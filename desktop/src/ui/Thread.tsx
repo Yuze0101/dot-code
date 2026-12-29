@@ -7,6 +7,7 @@ import {
   ToneDiffViewer,
   ToneEmptyState,
   TonePresetTile,
+  ToneProgressiveBlur,
   ToneReasoningPanel,
   ToneStatusView,
   ToneStreamMarkdown,
@@ -493,14 +494,14 @@ function blockToMessage(block: ThreadBlock): ToneChatThreadMessage | null {
   };
 }
 
-function EmptyView() {
+function EmptyView(props: { fill: boolean }) {
   return (
     <View
       style={{
-        flex: 1,
+        flex: props.fill ? 1 : undefined,
         alignItems: "center",
         justifyContent: "center",
-        padding: 32,
+        padding: props.fill ? 32 : 24,
       }}
     >
       {sessionLoading() ? (
@@ -528,7 +529,7 @@ function EmptyView() {
           }}
         />
       ) : (
-        <View style={{ alignItems: "center", gap: 16, maxWidth: 540 }}>
+        <View style={{ alignItems: "center", gap: 16, maxWidth: 620 }}>
           <ToneEmptyState
             testID="thread-empty"
             illustration="empty"
@@ -564,7 +565,8 @@ function EmptyView() {
   );
 }
 
-export function Thread() {
+export function Thread(props: { fill?: boolean }) {
+  const fill = () => props.fill !== false;
   // Long sessions render only their newest blocks first; grouping happens over
   // all rows so a window never cuts a Worked turn in half.
   const expandedSession = signal<string | null>(null);
@@ -591,9 +593,16 @@ export function Thread() {
   );
 
   return (
-    <View style={{ flex: 1, minHeight: 0 }}>
+    <View
+      style={{
+        flex: fill() ? 1 : undefined,
+        minHeight: 0,
+        position: "relative",
+        overflow: "hidden",
+      }}
+    >
       {messages().length === 0 ? (
-        <EmptyView />
+        <EmptyView fill={fill()} />
       ) : (
         <>
           {hiddenCount() > 0 ? (
@@ -628,6 +637,11 @@ export function Thread() {
               borderRadius: 0,
               backgroundColor: "transparent",
             }}
+          />
+          <ToneProgressiveBlur
+            testID="thread-top-fade"
+            edge="top"
+            height={44}
           />
         </>
       )}

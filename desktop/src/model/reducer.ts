@@ -29,7 +29,7 @@ const MAX_HISTORY_ROWS = 200;
 export function initialState(): SessionState {
   return {
     sessionId: null,
-    title: "New session",
+    title: "New thread",
     cwd: "",
     running: false,
     streaming: false,
@@ -600,7 +600,7 @@ export function stateFromSnapshot(snapshot: SessionSnapshot, cursor: number): Se
   const jobs: WireJob[] = parseJobs(snapshot.jobs_running);
   return {
     sessionId: snapshot.session_id,
-    title: snapshot.title || "New session",
+    title: snapshot.title || "New thread",
     cwd: snapshot.cwd || "",
     running: !!snapshot.running,
     streaming: !!snapshot.running,
