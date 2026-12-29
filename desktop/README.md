@@ -14,7 +14,8 @@ and a standard composer, and a collapsible inspector pane supplied by
 
 - Connect / auto-spawn the local daemon, flat thread list with search and
   archived toggle, live event stream (text, reasoning, inline tool cards,
-  queued messages, peer alerts, running jobs).
+  queued messages, peer alerts, running jobs), and a sidebar spinner on every
+  running thread (not only the active one).
 - Thread actions: inline rename, archive / unarchive, delete, clear / restore
   context; model and reasoning-effort pickers in the composer footer backed by
   the daemon model catalog (with provider names); context usage meter and cost.

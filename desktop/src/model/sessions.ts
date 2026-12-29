@@ -19,6 +19,17 @@ export function sessionOrderMs(item: SessionMeta): number {
   return 0;
 }
 
+/** Whether a sidebar row should show the running spinner: daemon-reported
+ * running state for any session, plus the active session's local busy flag
+ * before the next sessions refresh arrives. */
+export function sessionIsRunning(
+  item: SessionMeta,
+  activeId: string | null,
+  activeBusy: boolean,
+): boolean {
+  return item.running === true || (item.id === activeId && activeBusy);
+}
+
 function compareStable(a: SessionMeta, b: SessionMeta): number {
   const byTime = sessionOrderMs(b) - sessionOrderMs(a);
   if (byTime !== 0) return byTime;

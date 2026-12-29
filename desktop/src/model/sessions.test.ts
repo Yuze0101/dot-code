@@ -1,5 +1,11 @@
 import { expect, test } from "nsh/test";
-import { filterSessions, groupSessionsByDate, sessionOrderMs, sortSessions } from "./sessions";
+import {
+  filterSessions,
+  groupSessionsByDate,
+  sessionIsRunning,
+  sessionOrderMs,
+  sortSessions,
+} from "./sessions";
 import type { SessionMeta } from "./types";
 
 function meta(id: string, updated: number, archived = false): SessionMeta {
@@ -18,6 +24,15 @@ test("sessions are flat, newest first, archived hidden", () => {
 test("a running active session keeps its update order", () => {
   const list = sortSessions([meta("old", 10), meta("newer", 30)], "old", true);
   expect(list.map((item) => item.id)).toEqual(["newer", "old"]);
+});
+
+test("a running indicator follows each session's running flag, not only the active one", () => {
+  const running = { ...meta("a", 10), running: true };
+  const idle = meta("b", 20);
+  expect(sessionIsRunning(running, null, false)).toBe(true);
+  expect(sessionIsRunning(running, "b", false)).toBe(true);
+  expect(sessionIsRunning(idle, "a", true)).toBe(false);
+  expect(sessionIsRunning(idle, "b", true)).toBe(true);
 });
 
 test("session order follows last update time, not creation time", () => {

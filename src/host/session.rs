@@ -47,6 +47,9 @@ pub struct SessionMeta {
     /// True until the first turn fills an auto-generated title (or user renames).
     #[serde(default)]
     pub title_auto: bool,
+    /// Runtime-only: a hosted session has a turn in flight. Never persisted.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub running: bool,
 }
 
 fn default_tool() -> String {
@@ -154,6 +157,7 @@ impl Session {
             calls: 0,
             archived: false,
             title_auto,
+            running: false,
         };
         let mut store = FileTranscriptStore::new(&dir);
         store.load().map_err(anyhow::Error::msg)?;
@@ -186,20 +190,8 @@ impl Session {
         if !canonical.is_dir() {
             bail!("Workspace is not a directory: {}", canonical.display());
         }
-        let cwd_text = canonical.to_string_lossy().into_owned();
-        for meta in Session::list(home)? {
-            if meta.archived || meta.cwd != cwd_text || meta.turns != 0 || meta.calls != 0 {
-                continue;
-            }
-            let Ok(mut session) = Session::open(home, &meta.id) else {
-                continue;
-            };
-            let empty = session
-                .store
-                .load()
-                .map(|context| context.items.is_empty())
-                .unwrap_or(false);
-            if empty {
+        for meta in reusable_empty_sessions(home, &canonical)? {
+            if let Ok(session) = Session::open(home, &meta.id) {
                 return Ok(session);
             }
         }
@@ -463,6 +455,47 @@ impl Session {
         }
         result
     }
+}
+
+/// Sessions that can be reused instead of creating another empty one for the
+/// same workspace: unarchived, never had a turn or tool call, and an empty
+/// transcript. Newest first. This is the single empty-session reuse rule shared
+/// by the in-process TUI/CLI path and the daemon host.
+pub fn reusable_empty_sessions(home: &Home, cwd: &Path) -> Result<Vec<SessionMeta>> {
+    let canonical = std::fs::canonicalize(cwd)
+        .with_context(|| format!("Workspace not found: {}", cwd.display()))?;
+    if !canonical.is_dir() {
+        bail!("Workspace is not a directory: {}", canonical.display());
+    }
+    let cwd_text = canonical.to_string_lossy().into_owned();
+    let mut sessions = Vec::new();
+    for meta in Session::list(home)? {
+        if meta.archived || meta.cwd != cwd_text || meta.turns != 0 || meta.calls != 0 {
+            continue;
+        }
+        if !transcript_is_empty(&home.session_dir(&meta.id)) {
+            continue;
+        }
+        sessions.push(meta);
+    }
+    Ok(sessions)
+}
+
+/// True when a session has no transcript file yet or its transcript has no
+/// items. Used to decide whether a persisted session is still an empty draft.
+pub fn transcript_is_empty(session_dir: &Path) -> bool {
+    let transcript = session_dir.join("transcript.json");
+    let Ok(text) = std::fs::read_to_string(&transcript) else {
+        return true;
+    };
+    let Ok(value) = serde_json::from_str::<serde_json::Value>(&text) else {
+        return false;
+    };
+    value
+        .get("items")
+        .and_then(serde_json::Value::as_array)
+        .map(|items| items.is_empty())
+        .unwrap_or(true)
 }
 
 pub fn resolve_session_id(home: &Home, value: &str) -> Result<String> {

@@ -89,6 +89,7 @@ export interface SessionMeta {
   calls?: number;
   archived?: boolean;
   title_auto?: boolean;
+  running?: boolean;
 }
 
 export type ToolStatus = "running" | "success" | "error";

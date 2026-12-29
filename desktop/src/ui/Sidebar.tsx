@@ -16,6 +16,7 @@ import {
   archivedCount,
   filterSessions,
   groupSessionsByDate,
+  sessionIsRunning,
 } from "../model/sessions";
 import type { SessionMeta } from "../model/types";
 import {
@@ -95,7 +96,7 @@ function ThreadRowMeta(props: {
 }
 
 function threadItem(item: SessionMeta, activeId: string | null, busy: boolean): ToneHoverHighlightItem {
-  const running = item.id === activeId && busy;
+  const running = sessionIsRunning(item, activeId, busy);
   const pinned = isPinned(item.id);
   return {
     id: item.id,

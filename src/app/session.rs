@@ -74,6 +74,10 @@ pub fn open_prefix(home: &Home, value: &str) -> Result<Session, String> {
     open(home, &id)
 }
 
+pub fn reusable_empty_sessions(home: &Home, cwd: &Path) -> Result<Vec<SessionMeta>, String> {
+    crate::host::session::reusable_empty_sessions(home, cwd).map_err(|error| error.to_string())
+}
+
 pub fn open_or_create(
     home: &Home,
     cwd: &Path,
@@ -83,6 +87,30 @@ pub fn open_or_create(
 ) -> Result<Session, String> {
     Session::open_or_create_for_workspace(home, cwd, title, tool, model)
         .map_err(|error| error.to_string())
+}
+
+/// Reuse an empty session for the workspace or create one, applying launch
+/// overrides, and assemble its runtime handle. Shared by all frontends.
+pub fn open_or_create_configured(
+    home: &Home,
+    cwd: &Path,
+    extra_dirs: &[PathBuf],
+    spec: &SessionSpec<'_>,
+    context_window: Option<u64>,
+) -> Result<Handle, String> {
+    let mut session = Session::open_or_create_for_workspace(
+        home,
+        cwd,
+        spec.title,
+        spec.tool,
+        spec.model,
+    )
+    .map_err(|error| error.to_string())?;
+    configure(&mut session, spec)?;
+    if let Some(window) = context_window {
+        set_context_window(&mut session, Some(window))?;
+    }
+    build_handle(home, extra_dirs, session)
 }
 
 pub fn create(
@@ -209,6 +237,9 @@ pub struct SessionSpec<'a> {
 }
 
 pub fn configure(session: &mut Session, spec: &SessionSpec<'_>) -> Result<(), String> {
+    if let Some(title) = spec.title {
+        rename(session, title)?;
+    }
     if let Some(tool) = spec.tool {
         set_tool(session, tool)?;
     }

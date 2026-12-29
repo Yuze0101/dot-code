@@ -224,6 +224,7 @@ impl SessionController {
             calls: 0,
             archived: snapshot.archived,
             title_auto: false,
+            running: false,
         });
         self.cached_dir = Some(dir.clone());
         self.cached_tools = snapshot.tools.clone();

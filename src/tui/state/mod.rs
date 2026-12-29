@@ -1706,6 +1706,7 @@ impl App {
             calls: 0,
             archived: snapshot.archived,
             title_auto: false,
+            running: false,
         };
         let session_dir = home.session_dir(&meta.id);
         let history = if reload_history {

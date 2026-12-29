@@ -248,9 +248,34 @@ async function pumpEvents(sessionId: string, gen: number): Promise<void> {
   }
 }
 
+let runningPollTimer: ReturnType<typeof setTimeout> | undefined;
+
+function stopRunningPoll(): void {
+  if (runningPollTimer !== undefined) {
+    clearTimeout(runningPollTimer);
+    runningPollTimer = undefined;
+  }
+}
+
+/** Refresh the thread list while a background session is still running, so
+ * its sidebar spinner clears when the turn ends without us being attached. */
+function syncRunningPoll(): void {
+  const anyRunning = sessions().some((item) => item.running === true);
+  if (!anyRunning) {
+    stopRunningPoll();
+    return;
+  }
+  if (runningPollTimer !== undefined) return;
+  runningPollTimer = setTimeout(() => {
+    runningPollTimer = undefined;
+    void refreshSessions();
+  }, 1000);
+}
+
 export async function refreshSessions(): Promise<void> {
   try {
     sessions.set(await daemon.listSessions());
+    syncRunningPoll();
   } catch (error) {
     sessionError.set(messageOf(error));
   }
@@ -310,6 +335,7 @@ export async function newSession(): Promise<boolean> {
   } catch {
     // Not connected yet or already detached.
   }
+  void refreshSessions();
   return true;
 }
 
@@ -319,9 +345,13 @@ export async function submit(): Promise<void> {
   await bootstrap();
   let sessionId = activeSessionId();
   let createdId: string | null = null;
+  // Choices made on a local draft thread; kept so a failed first send can
+  // roll back to the draft without losing them.
+  let draftModel: string | null = null;
+  let draftEffort: string | null = null;
   if (!sessionId) {
-    const draftModel = session().model;
-    const draftEffort = session().effort;
+    draftModel = session().model;
+    draftEffort = session().effort;
     try {
       const cwd = session().cwd || daemon.workingDir();
       const snapshot = await daemon.openOrCreate(cwd, null);
@@ -371,7 +401,7 @@ export async function submit(): Promise<void> {
       void daemon.removeSession(createdId).catch(() => {});
       generation += 1;
       activeSessionId.set(null);
-      session.set({ ...initialState(), cwd });
+      session.set({ ...initialState(), cwd, model: draftModel, effort: draftEffort });
       resetSessionUi();
       clearStats();
       void refreshSessions();

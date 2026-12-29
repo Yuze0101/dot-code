@@ -314,7 +314,14 @@ impl SessionHost {
     }
 
     pub fn list_sessions(&self) -> Vec<SessionMeta> {
-        session::list(&self.home)
+        let mut sessions = session::list(&self.home);
+        for meta in &mut sessions {
+            meta.running = self
+                .controllers
+                .get(&meta.id)
+                .is_some_and(SessionController::is_running);
+        }
+        sessions
     }
 
     pub fn hosted_session_ids(&self) -> Vec<String> {
@@ -358,8 +365,8 @@ impl SessionHost {
         self.install_handle(handle)
     }
 
-    /// Reuse an empty unarchived session for the workspace (the same rule as
-    /// the in-process TUI launch), or create one, applying launch overrides.
+    /// Reuse an empty unarchived session for the workspace (the single reuse
+    /// rule lives in `host::session`), or create one, applying launch overrides.
     pub fn open_or_create_session(
         &mut self,
         cwd: &Path,
@@ -373,22 +380,12 @@ impl SessionHost {
                 canonical.display()
             ));
         }
-        let cwd_text = canonical.to_string_lossy().into_owned();
-        for meta in session::list(&self.home) {
-            if meta.archived || meta.cwd != cwd_text || meta.turns != 0 || meta.calls != 0 {
-                continue;
-            }
+        let reusable = session::reusable_empty_sessions(&self.home, &canonical)
+            .map_err(|error| error.to_string())?;
+        for meta in reusable {
             if self.controllers.contains_key(&meta.id) {
-                self.open_session(&meta.id)?;
                 self.apply_spec(&meta.id, &spec)?;
                 return self.refresh_snapshot(&meta.id);
-            }
-            let overview = match session::overview(&self.home, &meta.id) {
-                Ok(overview) => overview,
-                Err(_) => continue,
-            };
-            if overview.items != 0 {
-                continue;
             }
             if self.open_session(&meta.id).is_ok() {
                 self.apply_spec(&meta.id, &spec)?;
