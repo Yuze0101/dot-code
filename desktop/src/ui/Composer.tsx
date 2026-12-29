@@ -40,6 +40,7 @@ export function Composer() {
       maxTokens: window,
       cacheHitRate: stats()?.cache_hit_rate,
       estimatedCostUsd: sessionCostUsd() ?? undefined,
+      showCounts: false,
     };
   };
   return (

@@ -138,6 +138,7 @@ test("composer context meter shows details on hover without a header meter", asy
   await app.waitUntil(() => app.texts().includes("Connected"), { timeout: 20000 });
   expect(app.shows("id:token-meter")).toBe(false);
   expect(app.shows("id:composer-context-trigger")).toBe(true);
+  expect(app.shows("id:composer-context-counts")).toBe(false);
   await app.hover("id:composer-context-trigger");
   await app.waitFor("id:composer-context-body", { timeout: 3000 });
   expect(app.texts()).toContain("Context Usage");
