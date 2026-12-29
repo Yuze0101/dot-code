@@ -1218,10 +1218,11 @@ impl SessionTab {
         let (new_messages, changed) = self.controller.refresh_peers(home, &cwd, &session_id);
         let has_new_messages = !new_messages.is_empty();
         for message in new_messages {
-            self.items.push(Item::PeerMessage {
-                from: peer_message_label(&message),
-                text: message.text,
-            });
+            crate::model::event::push_peer_message(
+                self,
+                peer_message_label(&message),
+                message.text,
+            );
             self.view.auto_scroll = true;
         }
         self.last_peer_refresh = Instant::now();
@@ -4161,6 +4162,28 @@ mod slash_tests {
         assert!(matches!(&app.items[0], Item::User { text, .. } if text == "first"));
         assert!(matches!(&app.items[1], Item::User { text, .. } if text == "second"));
         assert!(matches!(&app.items[2], Item::Turn(turn) if turn.running));
+    }
+
+    #[test]
+    fn peer_message_collapses_worked_and_continues_below_it() {
+        let mut app = app();
+        app.apply_event(AgentEvent::TurnStarted { started_at_ms: 0 });
+        app.apply_event(AgentEvent::TextDelta { delta: "partial".into() });
+        crate::model::event::push_peer_message(&mut *app, "scout".into(), "ping".into());
+        let len = app.items.len();
+        assert!(len >= 3, "worked prefix + peer message + fresh live turn");
+        let Some(Item::Turn(old_turn)) = app.items.get(len - 3) else {
+            panic!("expected worked prefix before peer message");
+        };
+        assert!(!old_turn.running && old_turn.collapsed && old_turn.show_worked_header);
+        assert!(matches!(
+            app.items.get(len - 2),
+            Some(Item::PeerMessage { from, text }) if from == "scout" && text == "ping"
+        ));
+        let Some(Item::Turn(live)) = app.items.get(len - 1) else {
+            panic!("expected fresh live block");
+        };
+        assert!(live.running);
     }
 
     #[test]

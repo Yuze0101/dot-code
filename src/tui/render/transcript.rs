@@ -71,42 +71,15 @@ pub(super) fn render_peer_message(
     from: &str,
     text: &str,
     width: usize,
-) {
-    let bg_color = Color::Indexed(237);
-    let bg = Style::default().bg(bg_color);
-    let header_style = Style::default()
-        .fg(Color::Magenta)
-        .bg(bg_color)
-        .add_modifier(ratatui::style::Modifier::BOLD);
-    let text_style = Style::default().bg(bg_color);
-    let hpad = 2usize.min(width.saturating_sub(3));
-    let prefix_width = 2usize;
-    let wrap_width = width.saturating_sub(hpad * 2 + prefix_width).max(1);
-    let blank = || Line::from(Span::styled(" ".repeat(width), bg));
-    lines.push(blank());
-    push_slab_line(
-        lines,
-        width,
-        hpad,
-        bg,
-        vec![
-            Span::styled("⇄ ".to_string(), header_style),
-            Span::styled(format!("peer · {from}"), header_style),
-        ],
-    );
-    for line in wrap_text(text, wrap_width) {
-        push_slab_line(
-            lines,
-            width,
-            hpad,
-            bg,
-            vec![
-                Span::styled("  ".to_string(), bg),
-                Span::styled(line, text_style),
-            ],
-        );
-    }
-    lines.push(blank());
+) -> Option<usize> {
+    // Peer messages render exactly like user messages; the sender is kept as
+    // a plain inline prefix so the transcript stays visually uniform.
+    let label = if from.trim().is_empty() {
+        text.to_string()
+    } else {
+        format!("{from}: {text}")
+    };
+    render_user_message(lines, &label, &[], width)
 }
 
 pub(super) fn indent_lines(lines: &mut [Line<'static>], spaces: usize) {
@@ -1174,8 +1147,7 @@ pub(super) fn render_item_at(
     match item {
         Item::User { text, images } => return render_user_message(lines, text, images, width),
         Item::PeerMessage { from, text } => {
-            render_peer_message(lines, from, text, width);
-            return None;
+            return render_peer_message(lines, from, text, width);
         }
         Item::Turn(turn) => {
             let start = lines.len();

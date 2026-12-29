@@ -98,6 +98,34 @@ fn split_turn_for_user_message<S: EventSink + ?Sized>(
     items.push(Item::Turn(TurnView::new(now, expanded)));
 }
 
+/// Insert a peer message into the transcript like a user message. When a turn
+/// is in flight, close its current work block as a collapsed "Worked" header
+/// (like a mid-turn steer) and open a fresh live block below so streaming
+/// continues after the message instead of growing the block above it.
+pub fn push_peer_message<S: EventSink + ?Sized>(sink: &mut S, from: String, text: String) {
+    let expanded = sink.expand_all_reasoning();
+    let now = crate::peering::now_ms() as i64;
+    let items = sink.items();
+    let Some(index) = active_turn_index(items) else {
+        items.push(Item::PeerMessage { from, text });
+        return;
+    };
+    let empty = matches!(items.get(index), Some(Item::Turn(turn)) if turn_is_empty(turn));
+    if empty {
+        items.remove(index);
+    } else if let Some(Item::Turn(turn)) = items.get_mut(index) {
+        let elapsed = if turn.started_at_ms > 0 {
+            now.saturating_sub(turn.started_at_ms) as u64
+        } else {
+            0
+        };
+        turn.finish("completed", elapsed);
+        turn.show_worked_header = true;
+    }
+    items.push(Item::PeerMessage { from, text });
+    items.push(Item::Turn(TurnView::new(now, expanded)));
+}
+
 pub fn apply_event<S: EventSink + ?Sized>(sink: &mut S, event: AgentEvent) {
     match event {
         AgentEvent::TurnStarted { started_at_ms } => {
