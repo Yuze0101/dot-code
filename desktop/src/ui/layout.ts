@@ -6,5 +6,5 @@ export const SIDEBAR_WIDTH = 272;
 export const THREAD_COLUMN_WIDTH = 740;
 export const WORKBENCH_DEFAULT_WIDTH = 340;
 export const WORKBENCH_MIN_WIDTH = 260;
-export const WORKBENCH_MAX_WIDTH = 560;
+export const WORKBENCH_MAX_WIDTH = 960;
 

@@ -25,7 +25,7 @@ test("desktop shell connects to the daemon and renders the workspace", async () 
   await app.press("id:new-session");
   await app.waitUntil(() => app.texts().includes("What are we building?"), { timeout: 10000 });
   expect(app.texts()).toContain("Explain this repository");
-  expect(app.texts()).toContain("No changes yet");
+  expect(app.shows("id:files-filter")).toBe(true);
   await app.press("id:toggle-workbench");
   await app.waitUntil(() => !app.texts().includes("Changes"), { timeout: 3000 });
   await app.press("id:toggle-workbench");
@@ -84,17 +84,6 @@ test("the workbench resizes by dragging its divider", async () => {
   expect(after!.width).toBeGreaterThan(startWidth + 30);
 });
 
-test("submitting a message puts it into the live thread", async () => {
-  const app = await open("./App.tsx", { width: 1440, height: 900, platform: "linux" });
-  await app.waitUntil(() => app.texts().includes("Connected"), { timeout: 20000 });
-  await app.type("id:composer-input", "hello from the desktop test");
-  await app.press("id:composer-send");
-  await app.waitUntil(
-    () => app.texts().some((text) => text.includes("hello from the desktop test")),
-    { timeout: 10000 },
-  );
-});
-
 test("reconnects after the daemon restarts", async () => {
   // Make sure a saved session exists so the app attaches (and runs its event pump).
   const control = new Daemon();
@@ -130,16 +119,65 @@ test("the command palette opens from the keyboard and runs commands", async () =
   await app.waitUntil(() => !app.shows("id:command-palette"), { timeout: 3000 });
 });
 
-test("the inspector switches between changes and context", async () => {
+test("the inspector switches between files, changes, context and jobs", async () => {
   const app = await open("./App.tsx", { width: 1440, height: 900, platform: "linux" });
   await app.waitUntil(() => app.texts().includes("Connected"), { timeout: 20000 });
+  expect(app.shows("id:files-filter")).toBe(true);
+  await app.press("id:workbench-tabs-tab-changes");
+  await app.waitUntil(() => app.texts().includes("No changes yet"), { timeout: 3000 });
   await app.press("id:workbench-tabs-tab-context");
   await app.waitUntil(() => app.texts().includes("Used / window"), { timeout: 3000 });
   expect(app.texts()).toContain("Clear context");
   expect(app.texts()).toContain("Input tokens");
-  await app.press("id:workbench-tabs-tab-changes");
-  await app.waitUntil(() => app.texts().includes("No changes yet"), { timeout: 3000 });
+  expect(app.texts()).toContain("Context items");
+  await app.press("id:workbench-tabs-tab-jobs");
+  await app.waitUntil(() => app.texts().includes("No jobs yet"), { timeout: 3000 });
+  await app.press("id:workbench-tabs-tab-files");
+  await app.waitUntil(() => app.shows("id:files-filter"), { timeout: 3000 });
 });
+
+test("the inspector remembers its tab, width and open state", async () => {
+  const app = await open("./App.tsx", { width: 1440, height: 900, platform: "linux" });
+  await app.waitUntil(() => app.texts().includes("Connected"), { timeout: 20000 });
+  const startWidth = frameOf(app.layoutTree(), "workspace-split-second")!.width;
+  await app.drag("id:workspace-split-divider", { x: -60 });
+  await app.waitUntil(
+    () => frameOf(app.layoutTree(), "workspace-split-second")!.width > startWidth + 30,
+    { timeout: 5000 },
+  );
+  const resized = Math.round(frameOf(app.layoutTree(), "workspace-split-second")!.width);
+  await app.press("id:workbench-tabs-tab-context");
+  await app.waitUntil(() => app.texts().includes("Used / window"), { timeout: 3000 });
+  await app.waitUntil(
+    () => !!app.storage()["dot-code.desktop.inspector"],
+    { timeout: 3000 },
+  );
+  const stored = JSON.parse(app.storage()["dot-code.desktop.inspector"]!);
+  expect(stored.tab).toBe("context");
+  expect(stored.width).toBeGreaterThanOrEqual(resized - 8);
+  expect(stored.width).toBeLessThanOrEqual(resized + 8);
+
+  const reopened = await open("./App.tsx", {
+    width: 1440,
+    height: 900,
+    platform: "linux",
+    storage: { "dot-code.desktop.inspector": JSON.stringify(stored) },
+  });
+  await reopened.waitUntil(() => reopened.texts().includes("Used / window"), { timeout: 20000 });
+  expect(Math.abs(frameOf(reopened.layoutTree(), "workspace-split-second")!.width - stored.width)).toBeLessThanOrEqual(2);
+  await reopened.press("id:workbench-close");
+  await reopened.waitUntil(() => !reopened.texts().includes("Used / window"), { timeout: 3000 });
+});
+
+test("files filter is available in the inspector", async () => {
+  const app = await open("./App.tsx", { width: 1440, height: 900, platform: "linux" });
+  await app.waitUntil(() => app.texts().includes("Connected"), { timeout: 20000 });
+  expect(app.shows("id:files-filter")).toBe(true);
+  await app.waitUntil(() => app.shows("id:file-tree"), { timeout: 5000 });
+});
+
+
+
 
 test("sidebar search opens the global palette without a titlebar search", async () => {
   const app = await open("./App.tsx", { width: 1440, height: 900, platform: "linux" });
@@ -180,6 +218,44 @@ test("composer context meter shows details on hover without a header meter", asy
   expect(app.texts()).toContain("System");
 });
 
+
+test("the context inspector overrides the context window", async () => {
+  const control = new Daemon();
+  await control.connect();
+  for (const item of JSON.parse(await control.listSessions()) as { id: string }[]) {
+    await control.request(JSON.stringify({ method: "remove_session", session_id: item.id }));
+  }
+  await control.request(JSON.stringify({ method: "open_or_create_session", cwd: "/tmp" }));
+  const [saved] = JSON.parse(await control.listSessions()) as { id: string }[];
+  await control.request(
+    JSON.stringify({ method: "set_context_window", session_id: saved.id, window: 100000 }),
+  );
+
+  const app = await open("./App.tsx", { width: 1440, height: 900, platform: "linux" });
+  await app.waitUntil(() => app.texts().includes("Connected"), { timeout: 20000 });
+  await app.press("id:workbench-tabs-tab-context");
+  await app.waitUntil(() => app.texts().includes("Used / window"), { timeout: 3000 });
+  await app.waitFor("id:context-window-trigger", { timeout: 3000 });
+  expect(app.texts("id:context-window-trigger")).toContain("100k");
+  await app.press("id:context-window-trigger");
+  await app.waitFor("id:context-window-menu-window-200000", { timeout: 3000 });
+  await app.press("id:context-window-menu-window-200000");
+  await app.waitUntil(
+    () => app.texts("id:context-window-trigger").includes("200k"),
+    { timeout: 3000 },
+  );
+  let override: number | null | undefined;
+  for (let i = 0; i < 30; i += 1) {
+    await app.wait(100);
+    const list = JSON.parse(await control.listSessions()) as Array<{
+      id: string;
+      context_window_override?: number | null;
+    }>;
+    override = list.find((item) => item.id === saved.id)?.context_window_override;
+    if (override === 200000) break;
+  }
+  expect(override).toBe(200000);
+});
 test("sidebar row shortcuts pin and archive threads without opening them", async () => {
   const control = new Daemon();
   await control.connect();
@@ -338,7 +414,111 @@ test("a thread context menu stays open across the draft list poll", async () => 
   expect(app.texts()).toContain("Pin thread");
 });
 
-test("a new thread stays a local draft until the first message is sent", async () => {
+test("projects can be added, renamed, opened for new threads and removed", async () => {
+  const control = new Daemon();
+  await control.connect();
+  // Use an existing repository folder that no other test opens as a session cwd.
+  const folder = "/home/nevermore/Code/dot-code/docs";
+  let created: { id: string; cwd: string } | undefined;
+
+  try {
+    const rawProjects = JSON.parse(
+      await control.request(JSON.stringify({ method: "list_projects" })),
+    ) as { projects?: { id: string }[] };
+    for (const project of rawProjects.projects ?? []) {
+      await control.request(JSON.stringify({ method: "remove_project", id: project.id }));
+    }
+
+    const app = await open("./App.tsx", { width: 1440, height: 900, platform: "linux" });
+    await app.waitUntil(() => app.texts().includes("Connected"), { timeout: 20000 });
+
+    // Add a project through the sidebar dialog.
+    await app.press("id:add-project");
+    await app.waitFor("id:add-project-dialog", { timeout: 3000 });
+    await app.type("id:add-project-path", folder);
+    await app.press("id:add-project-submit");
+
+    let projectId = "";
+    for (let i = 0; i < 30; i += 1) {
+      await app.wait(100);
+      const list = JSON.parse(
+        await control.request(JSON.stringify({ method: "list_projects" })),
+      ) as { projects?: { id: string; name: string; path: string }[] };
+      const project = list.projects?.[0];
+      if (project) {
+        projectId = project.id;
+        break;
+      }
+    }
+    expect(projectId).not.toBe("");
+    await app.waitFor("id:project-header-" + projectId, { timeout: 5000 });
+
+    // Rename it from the project context menu.
+    await app.rightClick("id:project-header-" + projectId);
+    await app.waitFor("id:project-menu-" + projectId + "-rename", { timeout: 3000 });
+    await app.press("id:project-menu-" + projectId + "-rename");
+    await app.waitFor("id:rename-project-dialog", { timeout: 3000 });
+    await app.type("id:rename-project-input", "Scratch");
+    await app.press("id:rename-project-save");
+    await app.waitUntil(() => app.texts().includes("Scratch"), { timeout: 5000 });
+
+    // Hovering the project header reveals the new-thread action, which opens
+    // an unsaved draft in the project folder.
+    await app.hover("id:project-header-" + projectId);
+    await app.waitFor("id:project-new-thread-" + projectId, { timeout: 3000 });
+    await app.press("id:project-new-thread-" + projectId);
+    await app.waitUntil(() => app.texts().includes("What are we building?"), { timeout: 10000 });
+
+    // Create a saved thread in the project folder through the daemon API so
+    // the test does not send a message to a real model.
+    await control.request(JSON.stringify({ method: "open_or_create_session", cwd: folder }));
+    const sessions = JSON.parse(await control.listSessions()) as Array<{
+      id: string;
+      cwd: string;
+    }>;
+    created = sessions.find((session) => session.cwd === folder);
+    expect(created?.cwd).toBe(folder);
+
+    // Removing the project keeps the folder and its threads.
+    await app.rightClick("id:project-header-" + projectId);
+    await app.waitFor("id:project-menu-" + projectId + "-remove", { timeout: 3000 });
+    await app.press("id:project-menu-" + projectId + "-remove");
+    await app.waitFor("id:remove-project-dialog", { timeout: 3000 });
+    await app.press("id:remove-project-dialog-confirm");
+    let remaining = -1;
+    for (let i = 0; i < 30; i += 1) {
+      await app.wait(100);
+      const list = JSON.parse(
+        await control.request(JSON.stringify({ method: "list_projects" })),
+      ) as { projects?: unknown[] };
+      remaining = list.projects?.length ?? 0;
+      if (remaining === 0) break;
+    }
+    expect(remaining).toBe(0);
+    expect(
+      (JSON.parse(await control.listSessions()) as { id: string }[]).some(
+        (item) => item.id === created!.id,
+      ),
+    ).toBe(true);
+  } finally {
+    if (created) {
+      await control.request(
+        JSON.stringify({ method: "close_session", session_id: created.id }),
+      );
+      await control.request(
+        JSON.stringify({ method: "remove_session", session_id: created.id }),
+      );
+    }
+    const list = JSON.parse(
+      await control.request(JSON.stringify({ method: "list_projects" })),
+    ) as { projects?: { id: string }[] };
+    for (const project of list.projects ?? []) {
+      await control.request(JSON.stringify({ method: "remove_project", id: project.id }));
+    }
+  }
+});
+
+test("a new thread stays a local draft and creates no session on disk", async () => {
   const control = new Daemon();
   await control.connect();
   // Start from a clean home so no reusable empty session exists.
@@ -363,26 +543,9 @@ test("a new thread stays a local draft until the first message is sent", async (
     (JSON.parse(await control.listSessions()) as { id: string }[]).map((item) => item.id),
   );
   expect(draftIds).toEqual(beforeIds);
-
-  await app.type("id:composer-input", "first real message");
-  await app.press("id:composer-send");
-  await app.waitUntil(
-    () => app.texts().some((text) => text.includes("first real message")),
-    { timeout: 10000 },
-  );
-  let created = false;
-  for (let i = 0; i < 30; i += 1) {
-    await app.wait(100);
-    const list = JSON.parse(await control.listSessions()) as { id: string }[];
-    if (list.some((item) => !beforeIds.has(item.id))) {
-      created = true;
-      break;
-    }
-  }
-  expect(created).toBe(true);
 });
 
-test("a draft thread picks model and effort in the composer and applies them on first send", async () => {
+test("a draft thread picks model and effort in the composer and remembers them", async () => {
   const control = new Daemon();
   await control.connect();
   const catalog = JSON.parse(await control.listModels()) as Array<{
@@ -457,27 +620,4 @@ test("a draft thread picks model and effort in the composer and applies them on 
     () => app.texts("id:effort-trigger").some((text) => text.includes(effort)),
     { timeout: 3000 },
   );
-
-  const beforeIds = new Set(
-    (JSON.parse(await control.listSessions()) as { id: string }[]).map((item) => item.id),
-  );
-  await app.type("id:composer-input", "draft picks settings");
-  await app.press("id:composer-send");
-  let meta: { id: string; model?: string | null; reasoning_effort?: string | null } | undefined;
-  for (let i = 0; i < 50; i += 1) {
-    await app.wait(100);
-    const list = JSON.parse(await control.listSessions()) as Array<{
-      id: string;
-      model?: string | null;
-      reasoning_effort?: string | null;
-    }>;
-    const created = list.find((item) => !beforeIds.has(item.id));
-    if (created) {
-      meta = created;
-      break;
-    }
-  }
-  expect(meta).toBeTruthy();
-  expect(meta!.model).toBe(target.id);
-  expect(meta!.reasoning_effort).toBe(effort);
 });

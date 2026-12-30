@@ -18,34 +18,6 @@ export interface ComposerAttachment {
   size?: number;
 }
 
-export interface ComposerSlashCommand {
-  id: string;
-  command: string;
-  label: string;
-  description: string;
-  /** Handled directly by the desktop client rather than sent to the model. */
-  local?: boolean;
-}
-
-export const SLASH_COMMANDS: ComposerSlashCommand[] = [
-  { id: "help", command: "help", label: "Help", description: "show available commands and shortcuts" },
-  { id: "new", command: "new", label: "New thread", description: "start a fresh thread", local: true },
-  { id: "sessions", command: "sessions", label: "Sessions", description: "switch or manage threads (alias /ls)", local: true },
-  { id: "model", command: "model", label: "Model", description: "pick a model (also in the composer footer)" },
-  { id: "effort", command: "effort", label: "Effort", description: "set reasoning effort (also in the composer footer)" },
-  { id: "tool", command: "tool", label: "Tool", description: "pick code mode auto/bash/javascript/sql" },
-  { id: "clear", command: "clear", label: "Clear context", description: "clear the current thread context", local: true },
-  { id: "restore", command: "restore", label: "Restore context", description: "restore cleared context", local: true },
-  { id: "stats", command: "stats", label: "Stats", description: "show token usage and cost" },
-  { id: "find", command: "find", label: "Find", description: "search in the current thread" },
-  { id: "peers", command: "peers", label: "Peers", description: "show active sessions in this workspace" },
-  { id: "jobs", command: "jobs", label: "Jobs", description: "show managed jobs", local: true },
-  { id: "swarm", command: "swarm", label: "Swarm", description: "delegate a task to parallel sub-workers" },
-  { id: "run", command: "run", label: "Run", description: "run a code cell directly (/run <tool> <code>)" },
-  { id: "refresh", command: "refresh", label: "Refresh", description: "refresh threads and the model catalog", local: true },
-  { id: "quit", command: "quit", label: "Quit", description: "close the app", local: true },
-];
-
 const IMAGE_EXTENSIONS = /\.(png|jpe?g|gif|webp)$/i;
 const IMAGE_MIMES = new Set(["image/png", "image/jpeg", "image/gif", "image/webp"]);
 const AUDIO_MIMES = new Set([
@@ -245,12 +217,15 @@ export function slashTokenAt(value: string, caret: number): { start: number; end
   return { start: before.length - query.length - 1, end: before.length, query };
 }
 
-export function filterSlashCommands(query: string): ComposerSlashCommand[] {
-  const q = query.toLowerCase();
-  return SLASH_COMMANDS.filter(
-    (cmd) =>
-      cmd.command.toLowerCase().includes(q) ||
-      cmd.label.toLowerCase().includes(q) ||
-      cmd.description.toLowerCase().includes(q),
-  );
-}
+export {
+  SLASH_COMMANDS,
+  commandHelpText,
+  filterSlashCommands,
+  findSlashCommand,
+  parseSlashCommand,
+  parseWindowSize,
+  suggestCommand,
+  swarmTaskPrompt,
+  unknownSlashNotice,
+} from "./slashCommands";
+export type { SlashCommandSpec } from "./slashCommands";

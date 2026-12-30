@@ -1,4 +1,4 @@
-import type { SessionMeta } from "./types";
+import type { Project, SessionMeta } from "./types";
 
 export function baseName(path: string): string {
   const parts = (path || "").split("/").filter(Boolean);
@@ -81,16 +81,18 @@ export function sortSessions(
     .sort(compareStable);
 }
 
-export function sessionMatches(item: SessionMeta, query: string): boolean {
+function matchesQuery(haystack: string, query: string): boolean {
   const needle = query.trim().toLowerCase();
   if (!needle) return true;
+  const lower = haystack.toLowerCase();
+  return needle.split(/\s+/).every((token) => lower.includes(token));
+}
+
+export function sessionMatches(item: SessionMeta, query: string): boolean {
   const haystack = [item.title, item.cwd, item.id, item.name, item.role]
     .filter(Boolean)
-    .join(" ")
-    .toLowerCase();
-  return needle
-    .split(/\s+/)
-    .every((token) => haystack.includes(token));
+    .join(" ");
+  return matchesQuery(haystack, query);
 }
 
 export interface SessionListFilter {
@@ -98,6 +100,8 @@ export interface SessionListFilter {
   includeArchived?: boolean;
   /** Session ids pinned to the top of the sidebar. */
   pinnedIds?: ReadonlyArray<string>;
+  /** Registered project folders; each gets a stable sidebar group. */
+  projects?: ReadonlyArray<Project>;
 }
 
 /** Filtered, attention-ordered session list. Archived rows are appended after
@@ -161,6 +165,10 @@ export interface SessionGroup {
   items: SessionMeta[];
   /** Stable group key (project cwd for project-grouped lists). */
   key?: string;
+  /** Registered project id when this group is an added project. */
+  projectId?: string;
+  /** True when the group comes from the persisted project registry. */
+  registered?: boolean;
 }
 
 /** Non-archived threads ordered and bucketed like ChatGPT's chat list.
@@ -213,38 +221,104 @@ export function sessionRelativeTime(
   return Math.floor(diff / (365 * RELATIVE_DAY_MS)) + "y";
 }
 
+export function normalizeProjectPath(path: string): string {
+  const trimmed = (path || "").trim();
+  if (!trimmed) return "";
+  if (trimmed === "/") return "/";
+  return trimmed.replace(/\/+$/, "");
+}
+
+/** Whether a session's workspace is the project folder or a folder inside it. */
+export function isWithinProject(cwd: string, projectPath: string): boolean {
+  const child = normalizeProjectPath(cwd);
+  const parent = normalizeProjectPath(projectPath);
+  if (!child || !parent) return false;
+  if (child === parent) return true;
+  if (parent === "/") return child.startsWith("/");
+  return child.startsWith(parent + "/");
+}
+
+/** Longest registered project containing `cwd` (nested projects win). */
+function projectForCwd(
+  cwd: string,
+  projects: ReadonlyArray<Project>,
+): Project | undefined {
+  const normalized = normalizeProjectPath(cwd);
+  if (!normalized) return undefined;
+  let best: Project | undefined;
+  let bestLength = -1;
+  for (const project of projects) {
+    const path = normalizeProjectPath(project.path);
+    if (!path || !isWithinProject(normalized, path)) continue;
+    if (path.length > bestLength) {
+      best = project;
+      bestLength = path.length;
+    }
+  }
+  return best;
+}
+
 /** Sidebar project label for a thread: the workspace folder name. */
 export function sessionProjectLabel(item: SessionMeta): string {
-  const cwd = (item.cwd || "").trim().replace(/\/+$/, "");
+  const cwd = normalizeProjectPath(item.cwd || "");
   return cwd ? baseName(cwd) : "No workspace";
 }
 
-/** Threads grouped by project folder like the Codex app sidebar: pinned
- * threads lead, then one group per workspace ordered by newest activity. */
+/** Threads grouped by project like the Codex app sidebar: pinned threads lead,
+ * then registered projects in their saved order (including empty ones), then
+ * remaining workspaces grouped by folder ordered by newest activity. */
 export function groupSessionsByProject(
   list: readonly SessionMeta[],
   activeId: string | null,
   activeBusy: boolean,
   options: SessionListFilter = {},
 ): SessionGroup[] {
-  const ordered = sortSessions(list, activeId, activeBusy).filter((item) =>
-    sessionMatches(item, options.query ?? ""),
-  );
+  const query = options.query ?? "";
+  const projects = options.projects ?? [];
+  const ordered = sortSessions(list, activeId, activeBusy);
   const pinnedIds = new Set(options.pinnedIds ?? []);
   const groups: SessionGroup[] = [];
-  const pinned = ordered.filter((item) => pinnedIds.has(item.id));
+  const pinned = ordered.filter(
+    (item) => pinnedIds.has(item.id) && sessionMatches(item, query),
+  );
   if (pinned.length > 0) {
     groups.push({ label: "Pinned", key: "pinned", items: pinned });
   }
-  const buckets = new Map<string, SessionMeta[]>();
+
+  const assigned = new Map<string, SessionMeta[]>();
+  for (const project of projects) assigned.set(project.id, []);
+  const implicit = new Map<string, SessionMeta[]>();
   for (const item of ordered) {
     if (pinnedIds.has(item.id)) continue;
-    const key = (item.cwd || "").trim().replace(/\/+$/, "");
-    const bucket = buckets.get(key);
+    const project = projectForCwd(item.cwd, projects);
+    if (project) {
+      assigned.get(project.id)!.push(item);
+      continue;
+    }
+    if (!sessionMatches(item, query)) continue;
+    const key = normalizeProjectPath(item.cwd || "");
+    const bucket = implicit.get(key);
     if (bucket) bucket.push(item);
-    else buckets.set(key, [item]);
+    else implicit.set(key, [item]);
   }
-  for (const [cwd, items] of buckets) {
+
+  for (const project of projects) {
+    const bucket = assigned.get(project.id) ?? [];
+    const projectMatches = matchesQuery([project.name, project.path].join(" "), query);
+    const items = !query || projectMatches
+      ? bucket
+      : bucket.filter((item) => sessionMatches(item, query));
+    if (query && !projectMatches && items.length === 0) continue;
+    groups.push({
+      label: project.name,
+      key: normalizeProjectPath(project.path),
+      projectId: project.id,
+      registered: true,
+      items,
+    });
+  }
+
+  for (const [cwd, items] of implicit) {
     groups.push({
       label: sessionProjectLabel(items[0]!),
       key: cwd || "no-workspace",

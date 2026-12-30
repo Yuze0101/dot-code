@@ -66,3 +66,42 @@ test("slash menu does not grow the composer card", async () => {
   const menu = app.layout("id:composer-menu")!;
   expect(menu.width).toBeCloseTo(after.width, 0);
 });
+
+test("slash commands execute locally, show help and suggest unknown commands", async () => {
+  const app = await readyApp();
+  await app.type("id:composer-input", "/help");
+  await app.press("id:composer-send");
+  await app.waitUntil(
+    () => app.texts().some((text) => text.includes("/window <size|off>")),
+    { timeout: 5000 },
+  );
+  expect(app.texts().join("\n")).toContain("(alias /resume, /ls)");
+  expect(app.value("id:composer-input")).toBe("");
+
+  await app.type("id:composer-input", "/clera");
+  await app.press("id:composer-send");
+  await app.waitUntil(
+    () => app.texts().some((text) => text.includes("did you mean /clear")),
+    { timeout: 5000 },
+  );
+});
+
+test("slash menu moves the highlight with up/down keys and commits on Enter", async () => {
+  const app = await readyApp();
+  await app.type("id:composer-input", "/");
+  await app.waitFor("id:composer-menu", { timeout: 3000 });
+  expect(app.accessibility("id:composer-menu-option-0")!.selected).toBe(true);
+  await app.keyboard.press("ArrowDown");
+  expect(app.accessibility("id:composer-menu-option-1")!.selected).toBe(true);
+  expect(app.accessibility("id:composer-menu-option-0")!.selected).toBe(false);
+  await app.keyboard.press("ArrowUp");
+  await app.keyboard.press("ArrowUp");
+  const last = app.accessibility("id:composer-menu-option-21")!;
+  expect(last.selected).toBe(true);
+  await app.keyboard.press("ArrowDown");
+  expect(app.accessibility("id:composer-menu-option-0")!.selected).toBe(true);
+  await app.keyboard.press("ArrowDown");
+  await app.keyboard.press("Enter");
+  await app.waitUntil(() => app.value("id:composer-input") === "/sessions ", { timeout: 3000 });
+  expect(app.shows("id:composer-menu")).toBe(false);
+});

@@ -9,7 +9,7 @@ import {
   sessionRelativeTime,
   sortSessions,
 } from "./sessions";
-import type { SessionMeta } from "./types";
+import type { Project, SessionMeta } from "./types";
 
 function meta(id: string, updated: number, archived = false): SessionMeta {
   return { id, title: id, cwd: "/repo", updated_at_ms: updated, archived };
@@ -170,6 +170,54 @@ test("threads group by project folder ordered by newest activity", () => {
   expect(groups[2]!.items.map((item) => item.id)).toEqual(["api-new", "api-old"]);
   expect(groups[3]!.items.map((item) => item.id)).toEqual(["web-old"]);
   expect(groups[2]!.key).toBe("/work/api");
+});
+
+test("registered projects keep empty groups, custom names and nested threads", () => {
+  const projects: Project[] = [
+    { id: "api-id", name: "Backend API", path: "/work/api/" },
+    { id: "web-id", name: "Website", path: "/work/web" },
+    { id: "empty-id", name: "Empty", path: "/work/empty" },
+  ];
+  const list = [
+    { ...meta("api-root", 50), cwd: "/work/api" },
+    { ...meta("api-nested", 45), cwd: "/work/api/crates/server" },
+    { ...meta("web-old", 10), cwd: "/work/web" },
+    { ...meta("other", 60), cwd: "/work/other" },
+    { ...meta("scratch", 70), cwd: "" },
+  ];
+  const groups = groupSessionsByProject(list, null, false, { projects });
+  expect(groups.map((group) => group.label)).toEqual([
+    "Backend API",
+    "Website",
+    "Empty",
+    "No workspace",
+    "other",
+  ]);
+  expect(groups[0]!.registered).toBe(true);
+  expect(groups[0]!.projectId).toBe("api-id");
+  expect(groups[0]!.key).toBe("/work/api");
+  expect(groups[0]!.items.map((item) => item.id)).toEqual(["api-root", "api-nested"]);
+  expect(groups[2]!.items).toEqual([]);
+
+  // A project name match surfaces its threads, including ones whose titles
+  // and paths do not contain the query.
+  const searched = groupSessionsByProject(list, null, false, {
+    projects,
+    query: "backend",
+  });
+  expect(searched.map((group) => group.label)).toEqual(["Backend API"]);
+  expect(searched[0]!.items.map((item) => item.id)).toEqual(["api-root", "api-nested"]);
+
+  // Nested project paths win over an outer project.
+  const nested = groupSessionsByProject(list, null, false, {
+    projects: [
+      { id: "outer", name: "Work", path: "/work" },
+      { id: "inner", name: "Server", path: "/work/api" },
+    ],
+  });
+  expect(nested.map((group) => group.label)).toEqual(["Work", "Server", "No workspace"]);
+  expect(nested[0]!.items.map((item) => item.id)).toEqual(["other", "web-old"]);
+  expect(nested[1]!.items.map((item) => item.id)).toEqual(["api-root", "api-nested"]);
 });
 
 test("relative timestamps stay compact like the Codex sidebar", () => {

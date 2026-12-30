@@ -34,6 +34,48 @@ export interface WireJob {
   output_path?: string;
 }
 
+export interface JobOutput {
+  text: string;
+  truncated: boolean;
+}
+
+export interface ContextItem {
+  index: number;
+  type: string;
+  role?: string;
+  text: string;
+  name?: string;
+  callId?: string;
+  images: number;
+  tokens: number;
+}
+
+export interface ContextSnapshot {
+  items: ContextItem[];
+  tokens: number;
+}
+
+export interface WorkspaceFileNode {
+  path: string;
+  name: string;
+  dir: boolean;
+  truncated?: boolean;
+}
+
+export interface WorkspaceFiles {
+  cwd: string;
+  entries: WorkspaceFileNode[];
+  truncated: boolean;
+  /** Maximum directory depth included in this listing. */
+  depth: number;
+}
+
+export interface WorkspaceFileContent {
+  path: string;
+  text: string;
+  truncated: boolean;
+}
+
 export interface PeerMessage {
   id: string;
   from: string;
@@ -71,6 +113,14 @@ export interface RestoredUsage {
   outputTokens: number;
   cachedTokens: number;
   costUsd: number | null;
+}
+
+/** A workspace folder added to the sidebar as a project. */
+export interface Project {
+  id: string;
+  name: string;
+  path: string;
+  created_at_ms?: number;
 }
 
 export interface SessionMeta {
@@ -125,9 +175,9 @@ export interface ToolRow {
 }
 
 export type Row =
-  | { kind: "user"; id: string; text: string; local?: boolean }
-  | { kind: "peer"; id: string; from: string; text: string }
-  | { kind: "assistant"; id: string; text: string; streaming?: boolean }
+  | { kind: "user"; id: string; text: string; local?: boolean; timestampMs?: number }
+  | { kind: "peer"; id: string; from: string; text: string; timestampMs?: number }
+  | { kind: "assistant"; id: string; text: string; streaming?: boolean; timestampMs?: number }
   | { kind: "reasoning"; id: string; text: string; streaming?: boolean }
   | { kind: "notice"; id: string; message: string }
   | { kind: "error"; id: string; message: string }

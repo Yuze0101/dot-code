@@ -5,10 +5,13 @@ import type {
   EventEnvelope,
   JobOutput,
   ModelInfo,
+  Project,
   SessionMeta,
   SessionSnapshot,
   WireJob,
   StatsSummary,
+  WorkspaceFileContent,
+  WorkspaceFiles,
 } from "../model/types";
 import {
   parseAttach,
@@ -16,9 +19,12 @@ import {
   parseEvents,
   parseJobOutput,
   parseModels,
+  parseProject,
+  parseProjects,
   parseSessions,
   parseSnapshot,
   parseStats,
+  parseWorkspaceFiles,
 } from "../model/protocol";
 
 /** Thin typed adapter over the Rust daemon transport. No UI or reducer logic. */
@@ -45,6 +51,25 @@ export async function openOrCreate(
   title?: string | null,
 ): Promise<SessionSnapshot> {
   return parseSnapshot(await nativeDaemon.openOrCreate(cwd, title ?? null));
+}
+
+export async function listProjects(): Promise<Project[]> {
+  const response = await request({ method: "list_projects" });
+  return parseProjects(response.projects);
+}
+
+export async function addProject(path: string): Promise<Project> {
+  const response = await request({ method: "add_project", path });
+  return parseProject(response.project);
+}
+
+export async function renameProject(id: string, name: string): Promise<Project> {
+  const response = await request({ method: "rename_project", id, name });
+  return parseProject(response.project);
+}
+
+export async function removeProject(id: string): Promise<void> {
+  await request({ method: "remove_project", id });
 }
 
 export async function attachSession(sessionId: string): Promise<AttachResponse> {
@@ -180,6 +205,34 @@ export async function fetchJobTail(
     lines,
   });
   return parseJobOutput(response);
+}
+
+export async function fetchWorkspaceFiles(
+  sessionId: string,
+  depth?: number,
+): Promise<WorkspaceFiles> {
+  const response = await request({
+    method: "workspace_files",
+    session_id: sessionId,
+    ...(depth === undefined ? {} : { depth }),
+  });
+  return parseWorkspaceFiles(response.files ?? response);
+}
+
+export async function fetchWorkspaceFile(
+  sessionId: string,
+  path: string,
+): Promise<WorkspaceFileContent> {
+  const response = await request({
+    method: "workspace_file_read",
+    session_id: sessionId,
+    path,
+  });
+  return {
+    path: typeof response.path === "string" ? response.path : path,
+    text: typeof response.text === "string" ? response.text : "",
+    truncated: response.truncated === true,
+  };
 }
 
 export async function fetchContext(sessionId: string): Promise<ContextSnapshot> {

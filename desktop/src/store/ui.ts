@@ -1,4 +1,5 @@
 import type { ComposerAttachment } from "../model/composer";
+import { WORKBENCH_MAX_WIDTH, WORKBENCH_MIN_WIDTH } from "../ui/layout";
 
 import { LayoutAnimation, signal, Storage } from "nsh";
 
@@ -8,6 +9,12 @@ export const composerAttachments = signal<ComposerAttachment[]>([]);
 export const panelOpen = signal(true);
 export const panelWidth = signal(340);
 export const activeEditFile = signal<string | null>(null);
+/** Open file tabs in the Files inspector, in open order. */
+export const openFileTabs = signal<string[]>([]);
+/** Active file tab path in the Files inspector. */
+export const activeFilePath = signal<string | null>(null);
+/** Files inspector inner split ratio (file list vs editor). */
+export const filesSplitRatio = signal(0.36);
 export const rightTab = signal<"files" | "changes" | "context" | "jobs">("files");
 export const activeJobId = signal<number | null>(null);
 export const activeContextIndex = signal<number | null>(null);
@@ -166,7 +173,9 @@ export async function loadInspectorUi(): Promise<void> {
     const data = parsed as Record<string, unknown>;
     if (typeof data.open === "boolean") panelOpen.set(data.open);
     if (typeof data.width === "number" && Number.isFinite(data.width)) {
-      panelWidth.set(Math.max(260, Math.min(560, Math.round(data.width))));
+      panelWidth.set(
+        Math.max(WORKBENCH_MIN_WIDTH, Math.min(WORKBENCH_MAX_WIDTH, Math.round(data.width))),
+      );
     }
     if (typeof data.tab === "string" && (RIGHT_TABS as readonly string[]).includes(data.tab)) {
       rightTab.set(data.tab as typeof RIGHT_TABS[number]);
@@ -203,6 +212,10 @@ export function setPaletteOpen(open: boolean): void {
   paletteOpen.set(open);
 }
 
+export function openPalette(): void {
+  paletteOpen.set(true);
+}
+
 export function togglePalette(): void {
   paletteOpen.set(!paletteOpen());
 }
@@ -210,6 +223,8 @@ export function togglePalette(): void {
 /** Reset per-session UI selection when switching threads. */
 export function resetSessionUi(): void {
   activeEditFile.set(null);
+  openFileTabs.set([]);
+  activeFilePath.set(null);
   activeJobId.set(null);
   activeContextIndex.set(null);
   composerAttachments.set([]);

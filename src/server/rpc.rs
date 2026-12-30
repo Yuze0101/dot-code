@@ -192,6 +192,16 @@ fn shape_result(method: &str, response: HostResponse, archived: Option<bool>) ->
             "tokens": context.tokens,
         }),
         HostResponse::Jobs { jobs } => json!({ "jobs": jobs }),
+        HostResponse::WorkspaceFiles { files } => json!({
+            "cwd": files.cwd,
+            "entries": files.entries,
+            "truncated": files.truncated,
+        }),
+        HostResponse::WorkspaceFileContent { path, text, truncated } => json!({
+            "path": path,
+            "text": text,
+            "truncated": truncated,
+        }),
         HostResponse::JobOutput { text, truncated } => {
             json!({ "text": text, "truncated": truncated })
         }

@@ -1,4 +1,5 @@
 import { computed, signal } from "nsh";
+import { currentWindow } from "nsh/desktop";
 import type {
   ConnectionState,
   EventEnvelope,
@@ -22,18 +23,37 @@ import {
   clearContext,
   clearJobs,
   clearStats,
+  clearWorkspaceFiles,
   loadContext,
   loadJobTail,
   loadJobs,
   loadModels,
   loadStats,
+  loadWorkspaceFiles,
   models,
+  modelsError,
+  stats,
 } from "./catalog";
-import { composerAttachments, input, resetSessionUi } from "./ui";
+import {
+  composerAttachments,
+  input,
+  openPalette,
+  resetSessionUi,
+  setPanelOpen,
+  setRightTab,
+} from "./ui";
 import { composeTextWithAttachments, wireImages } from "../model/composer";
 import { draftPicks, loadDraftPicks, rememberDraftPick } from "./settings";
-import { effortForModel, resolveDraftPicks } from "../model/models";
+import { DEFAULT_TOOL_MODES, effortForModel, effortLevels, resolveDraftPicks } from "../model/models";
 import { sameSessionList } from "../model/sessions";
+import { loadProjects } from "./projects";
+import {
+  commandHelpText,
+  parseSlashCommand,
+  parseWindowSize,
+  swarmTaskPrompt,
+  unknownSlashNotice,
+} from "../model/slashCommands";
 
 export const connection = signal<ConnectionState>({
   status: "connecting",
@@ -170,7 +190,7 @@ function applyRestoredUsage(current: SessionState, usage: RestoredUsage): Sessio
  * restores the last persisted turn usage from the daemon's stats records so
  * opening or switching sessions does not reset it to zero. */
 function applySnapshot(snapshot: SessionSnapshot, cursor: number): void {
-  const base = stateFromSnapshot(snapshot, cursor);
+  const base = stateFromSnapshot(snapshot, cursor, session());
   const cached = usageBySession.get(snapshot.session_id);
   session.set(cached ? applyRestoredUsage(base, cached) : base);
   resetSessionUi();
@@ -225,6 +245,7 @@ async function recoverConnection(
       const home = await daemon.connectDaemon();
       if (gen !== generation || activeSessionId() !== sessionId) return false;
       await refreshSessions();
+      await loadProjects();
       await loadModels();
       if (gen !== generation || activeSessionId() !== sessionId) return false;
       const attach = await daemon.attachSession(sessionId);
@@ -287,10 +308,21 @@ async function pumpEvents(sessionId: string, gen: number): Promise<void> {
 
     const relevant: EventEnvelope[] = [];
     let finished = false;
+    let jobsChanged = false;
+    let contextChanged = false;
     for (const envelope of batch) {
       if (envelope.session_id !== sessionId) continue;
       relevant.push(envelope);
-      if (envelope.event?.type === "turn_finished") finished = true;
+      const event = envelope.event;
+      if (event?.type === "turn_finished") finished = true;
+      else if (event?.type === "jobs_changed") jobsChanged = true;
+      else if (event?.type === "user_cell") contextChanged = true;
+      else if (event?.type === "agent") {
+        const kind = event.event && typeof event.event === "object"
+          ? Object.keys(event.event)[0]
+          : "";
+        if (kind === "ContextEdited") contextChanged = true;
+      }
     }
     if (!relevant.length) continue;
 
@@ -300,6 +332,16 @@ async function pumpEvents(sessionId: string, gen: number): Promise<void> {
     if (finished) {
       void refreshSessions();
       void loadStats(sessionId);
+      void loadContext(sessionId);
+      void loadJobs(sessionId);
+      void loadWorkspaceFiles(sessionId);
+    } else {
+      if (jobsChanged) void loadJobs(sessionId);
+      if (contextChanged) {
+        void loadContext(sessionId);
+        void loadStats(sessionId);
+        void loadWorkspaceFiles(sessionId);
+      }
     }
     if (transportError !== null) {
       const message = messageOf(transportError);
@@ -362,6 +404,7 @@ export async function openSession(sessionId: string): Promise<boolean> {
   clearStats();
   clearContext();
   clearJobs();
+  clearWorkspaceFiles();
   try {
     const attach = await daemon.attachSession(sessionId);
     if (gen !== generation) return false;
@@ -369,6 +412,7 @@ export async function openSession(sessionId: string): Promise<boolean> {
     if (actualId !== sessionId) activeSessionId.set(actualId);
     applySnapshot(attach.snapshot, attach.cursor);
     sessionLoading.set(false);
+    refreshStats();
     void pumpEvents(actualId, gen);
     void refreshSessions();
     return true;
@@ -412,8 +456,8 @@ export function applyDraftPicksToDraft(): void {
   }));
 }
 
-export async function newSession(): Promise<boolean> {
-  const cwd = session().cwd || daemon.workingDir();
+export async function newSession(cwdOverride?: string): Promise<boolean> {
+  const cwd = cwdOverride || session().cwd || daemon.workingDir();
   await loadDraftPicks();
   const picks = rememberedPicks();
   generation += 1;
@@ -433,6 +477,7 @@ export async function newSession(): Promise<boolean> {
   clearStats();
   clearContext();
   clearJobs();
+  clearWorkspaceFiles();
   try {
     // Stop streaming events for the previous session while the user is on an
     // unsaved draft; otherwise the unread event socket can back up and be
@@ -446,9 +491,403 @@ export async function newSession(): Promise<boolean> {
   return true;
 }
 
+function commandNotice(message: string): void {
+  session.update((current) => addNotice(current, message));
+}
+
+function commandError(message: string): void {
+  sessionError.set(message);
+}
+
+function requireIdleCommand(): boolean {
+  if (sessionBusy()) {
+    commandError("Wait for the current turn to finish (Esc twice or Ctrl+C cancels)");
+    return false;
+  }
+  if (!activeSessionId()) {
+    commandError("No active session");
+    return false;
+  }
+  return true;
+}
+
+function resolveSessionId(value: string): string | null {
+  if (sessions().some((meta) => meta.id === value)) return value;
+  const matches = sessions().filter((meta) => meta.id.startsWith(value));
+  return matches.length === 1 ? matches[0].id : null;
+}
+
+function statsText(): string {
+  const summary = stats();
+  if (!summary) return "No harness metrics recorded yet";
+  const lines = [
+    "scope    this session",
+    `  turns: ${summary.turns ?? 0} (completed ${summary.completed ?? 0}, cancelled ${summary.cancelled ?? 0}, errors ${summary.errors ?? 0})`,
+    `  model requests: ${summary.model_requests ?? 0}`,
+    `  tool calls: ${summary.tool_calls ?? 0}`,
+    `  tokens: input ${summary.input_tokens ?? 0}, output ${summary.output_tokens ?? 0}, cached ${summary.cached_tokens ?? 0}`,
+  ];
+  if (summary.cost_usd !== undefined) lines.push(`  cost: $${summary.cost_usd.toFixed(4)}`);
+  if (summary.cache_hit_rate !== undefined) {
+    lines.push(`  cache hit rate: ${Math.round(summary.cache_hit_rate * 100)}%`);
+  }
+  if (summary.avg_turn_ms !== undefined) lines.push(`  avg turn: ${summary.avg_turn_ms} ms`);
+  return lines.join("\n");
+}
+
+function searchableRowText(row: Row): string {
+  switch (row.kind) {
+    case "user":
+    case "peer":
+    case "assistant":
+    case "reasoning":
+    case "queued":
+      return row.text;
+    case "notice":
+    case "error":
+      return row.message;
+    case "tool":
+      return [row.tool, row.action, row.description, row.code, row.outputPreview]
+        .filter(Boolean)
+        .join("\n");
+  }
+}
+
+/** Execute a slash command with the same command set and parsing semantics as
+ * the TUI dispatcher (`src/tui/commands.rs`). Desktop maps each command onto
+ * its equivalent store/UI action instead of TUI overlays. */
+export async function handleSlashCommand(line: string): Promise<void> {
+  const parsed = parseSlashCommand(line);
+  if (!parsed.command) {
+    commandError("Type /help for the command list, or type / to open the palette");
+    return;
+  }
+  const spec = parsed.spec;
+  if (!spec) {
+    commandError(unknownSlashNotice(parsed.command));
+    return;
+  }
+  const rest = parsed.rest;
+  if (!["help", "quit", "find"].includes(spec.name)) await bootstrap();
+
+  switch (spec.name) {
+    case "help":
+      commandNotice(commandHelpText());
+      return;
+    case "quit":
+      void stop();
+      currentWindow().close();
+      return;
+    case "new": {
+      const cwd = session().cwd || daemon.workingDir();
+      await newSession(cwd);
+      if (rest) session.update((current) => ({ ...current, title: rest }));
+      return;
+    }
+    case "sessions": {
+      if (!rest) {
+        openPalette();
+        return;
+      }
+      await refreshSessions();
+      const id = resolveSessionId(rest);
+      if (!id) {
+        commandError(`No unique session matches "${rest}"`);
+        return;
+      }
+      await openSession(id);
+      return;
+    }
+    case "rename": {
+      if (sessionBusy()) {
+        commandError("Wait for the current turn to finish (Esc twice or Ctrl+C cancels)");
+        return;
+      }
+      if (!rest) {
+        commandError("Usage: /rename <title>");
+        return;
+      }
+      if (!activeSessionId()) {
+        session.update((current) => ({ ...current, title: rest }));
+        return;
+      }
+      if (!(await renameActive(rest))) {
+        if (!sessionError()) commandError(`rename failed: ${rest}`);
+      }
+      return;
+    }
+    case "rm": {
+      if (!requireIdleCommand()) return;
+      if (!rest) {
+        openPalette();
+        return;
+      }
+      await refreshSessions();
+      const id = resolveSessionId(rest);
+      if (!id) {
+        commandError(`No unique session matches "${rest}"`);
+        return;
+      }
+      await removeSession(id);
+      return;
+    }
+    case "drop": {
+      if (!requireIdleCommand()) return;
+      const id = activeSessionId();
+      if (!id) return;
+      const oldShort = id.slice(0, 8);
+      try {
+        await daemon.removeSession(id);
+      } catch (error) {
+        commandError(`drop failed: ${messageOf(error)}`);
+        return;
+      }
+      generation += 1;
+      activeSessionId.set(null);
+      session.set(initialState());
+      resetSessionUi();
+      clearStats();
+      clearContext();
+      clearJobs();
+      clearWorkspaceFiles();
+      await refreshSessions();
+      await newSession();
+      if (rest) session.update((current) => ({ ...current, title: rest }));
+      commandNotice(`Dropped session ${oldShort}; new draft session (created when you send the first message)`);
+      return;
+    }
+    case "model": {
+      await loadModels();
+      if (!rest || rest === "list") {
+        openPalette();
+        return;
+      }
+      if (rest === "refresh") {
+        if (modelsError()) commandError(modelsError());
+        else openPalette();
+        return;
+      }
+      if (models().length > 0 && !models().some((model) => model.id === rest)) {
+        commandError(`Unknown model ${rest}; press F2 or type /model to pick one`);
+        return;
+      }
+      await setActiveModel(rest);
+      return;
+    }
+    case "effort": {
+      const supported = effortLevels(models(), sessionModel());
+      if (!rest || rest === "list") {
+        openPalette();
+        return;
+      }
+      if (!supported.includes(rest)) {
+        commandError(`Unsupported effort ${rest}; supported: ${supported.join(", ")}`);
+        return;
+      }
+      await setActiveEffort(rest);
+      return;
+    }
+    case "tool": {
+      if (!rest || rest === "list") {
+        openPalette();
+        return;
+      }
+      const available =
+        sessionTools().length > 0 ? sessionTools() : [...DEFAULT_TOOL_MODES];
+      if (rest !== "auto" && !available.includes(rest)) {
+        commandError(`Unknown code mode ${rest}; use /tool list`);
+        return;
+      }
+      await setActiveTool(rest);
+      return;
+    }
+    case "context": {
+      setRightTab("context");
+      setPanelOpen(true);
+      return;
+    }
+    case "clear": {
+      if (!requireIdleCommand()) return;
+      await clearActiveContext();
+      return;
+    }
+    case "restore": {
+      if (!requireIdleCommand()) return;
+      await restoreActiveContext();
+      return;
+    }
+    case "stats": {
+      if (rest.trim() === "text") {
+        if (!activeSessionId()) {
+          commandError("No active session");
+          return;
+        }
+        commandNotice(statsText());
+        return;
+      }
+      refreshStats();
+      setRightTab("context");
+      setPanelOpen(true);
+      return;
+    }
+    case "jobs": {
+      refreshStats();
+      setRightTab("jobs");
+      setPanelOpen(true);
+      return;
+    }
+    case "peers": {
+      const alerts = sessionPeerAlerts();
+      const active = sessions().filter((item) => !item.archived);
+      const lines = [
+        "Peers",
+        ...active.map((item) => {
+          const identity = [item.name, item.role ? `(${item.role})` : ""]
+            .filter(Boolean)
+            .join(" ");
+          return `  ${item.id.slice(0, 8)}  ${item.title || "Untitled"}${identity ? " · " + identity : ""}`;
+        }),
+        ...(alerts.length ? ["", "Peer alerts", ...alerts.map((alert) => "  " + alert)] : []),
+      ];
+      commandNotice(lines.join("\n"));
+      return;
+    }
+    case "swarm": {
+      if (!rest) {
+        commandError("Usage: /swarm <task> — 提交一个 swarm 任务（模型按难度决定是否拆子 Worker）");
+        return;
+      }
+      input.set(swarmTaskPrompt(rest));
+      await submit();
+      return;
+    }
+    case "find": {
+      const query = rest.trim();
+      if (!query) {
+        openPalette();
+        return;
+      }
+      const needle = query.toLowerCase();
+      const matches = sessionRows()
+        .map((row, index) => ({ row, index }))
+        .filter(({ row }) => searchableRowText(row).toLowerCase().includes(needle));
+      if (!matches.length) {
+        commandError(`No transcript matches for "${query}"`);
+        return;
+      }
+      const snippets = matches.slice(-20).map(({ row, index }) => {
+        const text = searchableRowText(row).replace(/\s+/g, " ");
+        const position = text.toLowerCase().indexOf(needle);
+        const start = Math.max(0, position - 40);
+        const snippet =
+          (start > 0 ? "…" : "") +
+          text.slice(start, start + 120) +
+          (start + 120 < text.length ? "…" : "");
+        const role =
+          row.kind === "user" ? "you" : row.kind === "assistant" ? "assistant" : row.kind;
+        return `  #${index + 1} ${role}: ${snippet}`;
+      });
+      commandNotice(
+        [
+          `Find "${query}" — ${matches.length} match${matches.length === 1 ? "" : "es"}`,
+          ...snippets,
+        ].join("\n"),
+      );
+      return;
+    }
+    case "window": {
+      if (!rest) {
+        const current = sessionContextWindow();
+        if (current && current > 0) {
+          commandNotice(
+            `Context window is manually set to ${current} tokens; use /window off to restore the model window`,
+          );
+        } else {
+          commandNotice("Usage: /window <size|off> (e.g. 200k, 1m, or a token count)");
+        }
+        return;
+      }
+      if (["off", "auto", "default", "clear", "reset"].includes(rest.toLowerCase())) {
+        await setActiveContextWindow(null);
+        return;
+      }
+      const window = parseWindowSize(rest);
+      if (window === null) {
+        commandError("Invalid window size; use tokens with k/m suffix (e.g. 200k, 1m) or off");
+        return;
+      }
+      await setActiveContextWindow(window);
+      return;
+    }
+    case "run": {
+      if (!requireIdleCommand()) return;
+      const match = rest.match(/^(\S+)(?:\s+([\s\S]*))?$/);
+      const tool = match?.[1] ?? "";
+      const code = (match?.[2] ?? "").trim();
+      if (!tool || !code) {
+        commandError("Usage: /run <tool> <code>");
+        return;
+      }
+      const available =
+        sessionTools().length > 0 ? sessionTools() : [...DEFAULT_TOOL_MODES];
+      if (!available.includes(tool)) {
+        commandError(`Unknown code mode ${tool}`);
+        return;
+      }
+      const id = activeSessionId();
+      if (!id) return;
+      const callId = `user-${Date.now()}`;
+      try {
+        await daemon.request({
+          method: "run_cell",
+          session_id: id,
+          tool,
+          code,
+          call_id: callId,
+        });
+      } catch (error) {
+        if (isTransportError(error)) reportTransportFailure(error);
+        else commandError(messageOf(error));
+      }
+      return;
+    }
+    case "refresh": {
+      await Promise.all([loadModels(), refreshSessions(), loadProjects()]);
+      refreshStats();
+      commandNotice("Refreshed models, sessions, jobs and context");
+      return;
+    }
+    case "restart": {
+      if (sessionBusy()) {
+        commandError("Cannot restart the session daemon while a turn is running");
+        return;
+      }
+      try {
+        await daemon.request({ method: "shutdown" });
+        commandNotice("restarting session daemon…");
+      } catch (error) {
+        commandError(`daemon restart failed: ${messageOf(error)}`);
+      }
+      return;
+    }
+    default:
+      commandError(unknownSlashNotice(spec.name));
+  }
+}
+
 export async function submit(): Promise<void> {
   const attachments = composerAttachments();
-  const text = composeTextWithAttachments(input().trim(), attachments);
+  const rawInput = input().trim();
+  if (rawInput.startsWith("/")) {
+    if (attachments.some((item) => item.kind === "image")) {
+      addSessionError("slash commands cannot take images");
+    }
+    input.set("");
+    composerAttachments.set([]);
+    await handleSlashCommand(rawInput);
+    return;
+  }
+  const text = composeTextWithAttachments(rawInput, attachments);
   if (!text && !attachments.length) return;
   const images = wireImages(attachments);
   await bootstrap();
@@ -465,9 +904,13 @@ export async function submit(): Promise<void> {
     draftEffort = session().effort;
     draftTool = session().tool;
     draftWindow = session().contextWindow;
+    const draftTitle =
+      session().title && session().title !== initialState().title
+        ? session().title
+        : null;
     try {
       const cwd = session().cwd || daemon.workingDir();
-      const snapshot = await daemon.openOrCreate(cwd, null);
+      const snapshot = await daemon.openOrCreate(cwd, draftTitle);
       const newId = snapshot.session_id;
       if (!newId) return;
       createdId = newId;
@@ -535,6 +978,7 @@ export async function submit(): Promise<void> {
       clearStats();
   clearContext();
   clearJobs();
+  clearWorkspaceFiles();
       void refreshSessions();
       scheduleDraftProbe();
     }
@@ -593,6 +1037,7 @@ export async function removeSession(sessionId: string): Promise<void> {
       clearStats();
   clearContext();
   clearJobs();
+  clearWorkspaceFiles();
     }
     await refreshSessions();
     if (wasActive) {
@@ -685,6 +1130,22 @@ export async function restoreActiveContext(): Promise<void> {
   }
 }
 
+export async function setActiveContextWindow(window: number | null): Promise<void> {
+  const sessionId = activeSessionId();
+  if (!sessionId) {
+    session.update((current) => ({ ...current, contextWindow: window }));
+    rememberDraftPick({ contextWindow: window === null ? null : String(window) });
+    return;
+  }
+  try {
+    const snapshot = await daemon.setContextWindow(sessionId, window);
+    adoptMetadata(snapshot);
+    refreshStats();
+  } catch (error) {
+    sessionError.set(messageOf(error));
+  }
+}
+
 export async function cancelJob(jobId: number): Promise<void> {
   const sessionId = activeSessionId();
   if (!sessionId) return;
@@ -700,6 +1161,7 @@ export function refreshStats(): void {
   void loadStats(id);
   void loadContext(id);
   void loadJobs(id);
+  void loadWorkspaceFiles(id);
 }
 
 export async function dropContextIndex(index: number): Promise<void> {
@@ -770,6 +1232,7 @@ async function runBootstrap(): Promise<void> {
     const home = await daemon.connectDaemon();
     connection.update((current) => ({ ...current, home }));
     await loadModels();
+    await loadProjects();
     await refreshSessions();
     const list = sessions();
     const preferred = activeSessionId();

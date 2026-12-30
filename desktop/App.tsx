@@ -8,8 +8,10 @@ import { Workspace } from "./src/ui/Workspace";
 import { Palette } from "./src/ui/Palette";
 import { Settings } from "./src/ui/Settings";
 import { DeleteConfirmDialog } from "./src/ui/DeleteConfirm";
+import { ProjectDialogs } from "./src/ui/ProjectDialogs";
 import { bootstrap, newSession } from "./src/store/session";
 import {
+  loadInspectorUi,
   loadPinnedSessions,
   settingsOpen,
   sidebarPinned,
@@ -39,6 +41,7 @@ function App() {
 
   effect(() => {
     void loadPinnedSessions();
+    void loadInspectorUi();
     void loadDraftPicks().then(() => setColorScheme(themePreference()));
   });
 
@@ -88,6 +91,7 @@ function App() {
         </View>
         <Palette />
         <DeleteConfirmDialog />
+        <ProjectDialogs />
       </View>
       </ToneThemeScope>
     </ToneApp>

@@ -29,7 +29,12 @@ and a standard composer, and a collapsible inspector pane supplied by
   reply density, corner radius and interface motion. Choices persist locally
   and apply immediately; custom workspace cards and the composer follow the
   radius axis.
-- Command palette (`Cmd/Ctrl+K`) for thread, view, model and effort commands.
+- Projects persisted by the daemon (`projects.json`): add a folder (path input
+  or folder picker), see threads grouped under its project with empty projects
+  kept visible, rename or remove the project without touching its folder or
+  threads, and start a new thread directly in a project from the sidebar or its
+  context menu.
+- Command palette (`Cmd/Ctrl+K`) for thread, view, project, model and effort commands.
 - Resizable Changes inspector with reviewable diffs, and a Context inspector
   with usage statistics.
 - Reconnect with exponential backoff, optimistic submit with rollback, and

@@ -1,23 +1,30 @@
 import { keymap } from "nsh";
 import { ToneCommandDialog, type ToneCommandItem } from "nsh-tone";
-import { effortLevels, modelLabel } from "../model/models";
+import { DEFAULT_TOOL_MODES, effortLevels, modelLabel } from "../model/models";
+import { SLASH_COMMANDS } from "../model/slashCommands";
 import { models } from "../store/catalog";
 import {
   activeSessionId,
   archiveSession,
   clearActiveContext,
+  handleSlashCommand,
   newSession,
   openSession,
   refreshSessions,
   sessionEffort,
   sessionModel,
+  sessionTool,
+  sessionTools,
   sessions,
   setActiveEffort,
   setActiveModel,
+  setActiveTool,
 } from "../store/session";
 import { requestDeleteSession } from "./DeleteConfirm";
+import { openAddProjectDialog } from "../store/projects";
 import { toggleTheme } from "../store/settings";
 import {
+  input,
   paletteOpen,
   panelOpen,
   setPaletteOpen,
@@ -36,6 +43,14 @@ function buildItems(): ToneCommandItem[] {
       shortcut: keymap.label("mod+n"),
       keywords: ["session", "create"],
       onSelect: () => void newSession(),
+    },
+    {
+      id: "add-project",
+      label: "Add project",
+      group: "Project",
+      icon: "folder",
+      keywords: ["folder", "workspace", "directory"],
+      onSelect: openAddProjectDialog,
     },
     {
       id: "toggle-changes",
@@ -144,6 +159,34 @@ function buildItems(): ToneCommandItem[] {
       icon: "zap",
       checked: sessionEffort() === level,
       onSelect: () => void setActiveEffort(level),
+    });
+  }
+  const tools = sessionTools().length > 0 ? sessionTools() : [...DEFAULT_TOOL_MODES];
+  for (const tool of tools) {
+    items.push({
+      id: "tool-" + tool,
+      label: tool,
+      group: "Code mode",
+      icon: "terminal",
+      checked: sessionTool() === tool,
+      onSelect: () => void setActiveTool(tool),
+    });
+  }
+  for (const spec of SLASH_COMMANDS) {
+    items.push({
+      id: "slash-" + spec.name,
+      label: "/" + spec.name,
+      hint: spec.description,
+      group: "Commands",
+      icon: "terminal",
+      keywords: [...spec.aliases, spec.usage, spec.description],
+      onSelect: () => {
+        if (spec.takesArg || spec.usage.includes("[")) {
+          input.set("/" + spec.name + " ");
+        } else {
+          void handleSlashCommand("/" + spec.name);
+        }
+      },
     });
   }
   for (const thread of sessions()) {

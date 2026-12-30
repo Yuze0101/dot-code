@@ -1,6 +1,7 @@
 import { computed, keymap, signal, Text, View, type JSX, type ViewStyle } from "nsh";
 import {
   ToneButton,
+  ToneCollapsible,
   ToneContextMenu,
   ToneDialog,
   ToneEmptyState,
@@ -20,8 +21,9 @@ import {
   sessionIsRunning,
   sessionOrderMs,
   sessionRelativeTime,
+  type SessionGroup,
 } from "../model/sessions";
-import type { SessionMeta } from "../model/types";
+import type { Project, SessionMeta } from "../model/types";
 import {
   activeSessionId,
   archiveSession,
@@ -34,6 +36,13 @@ import {
   sessions,
 } from "../store/session";
 import {
+  addProjectQuietly,
+  openAddProjectDialog,
+  openRemoveProjectDialog,
+  openRenameProjectDialog,
+  projects,
+} from "../store/projects";
+import {
   isPinned,
   pinnedSessions,
   setSidebarHovered,
@@ -41,6 +50,7 @@ import {
   setSettingsOpen,
   showArchived,
   sidebarHovered,
+  sidebarMenuOpen,
   sidebarPeekVisible,
   sidebarPinned,
   togglePalette,
@@ -155,24 +165,47 @@ function SectionHeader(props: { label: string; action?: JSX.Element }) {
   );
 }
 
-function ProjectHeader(props: { label: string; pinned: boolean }) {
+function groupSlug(group: SessionGroup): string {
+  if (group.key === "pinned") return "pinned";
+  if (group.registered && group.projectId) return group.projectId;
   return (
+    (group.key || group.label)
+      .toLowerCase()
+      .replace(/[^a-z0-9]+/g, "-")
+      .replace(/^-+|-+$/g, "") || "workspace"
+  );
+}
+
+function groupPath(group: SessionGroup): string | null {
+  if (group.key === "pinned" || !group.key || group.key === "no-workspace") return null;
+  return group.key;
+}
+
+function ProjectSection(props: {
+  group: SessionGroup;
+  collapsed: boolean;
+  hovered: boolean;
+  onHover: (hovered: boolean) => void;
+  onToggle?: (collapsed: boolean) => void;
+  onNewThread?: () => void;
+  menu?: ToneMenuItem[];
+  menuTestID?: string;
+  content?: JSX.Element;
+}) {
+  const slug = groupSlug(props.group);
+  const pinned = props.group.key === "pinned";
+  const label = (
     <View
+      testID={"project-header-" + slug}
       style={{
         flexDirection: "row",
         alignItems: "center",
         gap: 6,
-        paddingHorizontal: 10,
-        paddingTop: 2,
-        paddingBottom: 2,
-        minHeight: 22,
+        flex: 1,
+        minWidth: 0,
       }}
     >
-      <ToneIcon
-        name={props.pinned ? "pin" : "folder"}
-        size={15}
-        tint={inkMuted()}
-      />
+      <ToneIcon name={pinned ? "pin" : "folder"} size={15} tint={inkMuted()} />
       <Text
         style={{
           flex: 1,
@@ -184,8 +217,64 @@ function ProjectHeader(props: { label: string; pinned: boolean }) {
           numberOfLines: 1,
         }}
       >
-        {props.label}
+        {props.group.label}
       </Text>
+    </View>
+  );
+  const header =
+    props.menu && props.menuTestID ? (
+      <ToneContextMenu
+        testID={props.menuTestID}
+        items={props.menu}
+        onOpenChange={(event) => setSidebarMenuOpen(event.open)}
+        trigger={label}
+      />
+    ) : (
+      label
+    );
+
+  return (
+    <View
+      style={{ position: "relative", gap: 2 }}
+      onMouseEnter={() => props.onHover(true)}
+      onMouseLeave={() => props.onHover(false)}
+    >
+      {props.onToggle ? (
+        <ToneCollapsible
+          testID={"project-group-" + slug}
+          open={!props.collapsed}
+          onOpenChange={(open) => props.onToggle?.(!open)}
+          chevronSide="start"
+          accessibilityLabel={
+            (props.collapsed ? "Expand " : "Collapse ") + props.group.label
+          }
+          trigger={header}
+        >
+          {props.collapsed ? undefined : props.content}
+        </ToneCollapsible>
+      ) : (
+        <>
+          <View style={{ paddingVertical: 10, paddingHorizontal: 10 }}>
+            {header}
+          </View>
+          {props.content ? (
+            <View style={{ paddingHorizontal: 10 }}>{props.content}</View>
+          ) : null}
+        </>
+      )}
+      {props.hovered && props.onNewThread ? (
+        <View style={{ position: "absolute", top: 9, right: 10, zIndex: 1 }}>
+          <ToneButton
+            testID={"project-new-thread-" + slug}
+            icon="plus"
+            variant="ghost"
+            size="icon-xs"
+            style={{ height: 20, width: 20, minWidth: 20 }}
+            accessibilityLabel={"New thread in " + props.group.label}
+            onPress={props.onNewThread}
+          />
+        </View>
+      ) : null}
     </View>
   );
 }
@@ -195,6 +284,53 @@ export function Sidebar() {
   const metrics = useToneMetrics();
   const renameId = signal<string | null>(null);
   const renameDraft = signal("");
+  const hoveredGroup = signal<string | null>(null);
+  const collapsedGroups = signal<Record<string, boolean>>({});
+
+  const toggleGroup = (key: string, collapsed?: boolean): void => {
+    collapsedGroups.update((current) => ({
+      ...current,
+      [key]: collapsed ?? !current[key],
+    }));
+  };
+
+  const projectMenu = (project: Project): ToneMenuItem[] => [
+    {
+      id: "new-thread",
+      label: "New thread",
+      icon: "plus",
+      onSelect: () => void newSession(project.path),
+    },
+    {
+      id: "rename",
+      label: "Rename project",
+      icon: "pencil",
+      onSelect: () => openRenameProjectDialog(project),
+    },
+    { type: "separator" },
+    {
+      id: "remove",
+      label: "Remove project",
+      icon: "trash",
+      destructive: true,
+      onSelect: () => openRemoveProjectDialog(project),
+    },
+  ];
+
+  const workspaceMenu = (path: string): ToneMenuItem[] => [
+    {
+      id: "new-thread",
+      label: "New thread",
+      icon: "plus",
+      onSelect: () => void newSession(path),
+    },
+    {
+      id: "add-project",
+      label: "Add to projects",
+      icon: "folder",
+      onSelect: () => void addProjectQuietly(path),
+    },
+  ];
 
   const commitRename = async (): Promise<void> => {
     const id = renameId();
@@ -259,6 +395,7 @@ export function Sidebar() {
     groupSessionsByProject(sessions(), activeSessionId(), sessionBusy(), {
       includeArchived: false,
       pinnedIds: pinnedSessions(),
+      projects: projects(),
     }),
   );
   const archivedItems = computed<ToneHoverHighlightItem[]>(() =>
@@ -270,9 +407,9 @@ export function Sidebar() {
   );
   const archived = computed(() => archivedCount(sessions()));
 
-  const groupCount = () =>
-    activeGroups().reduce((sum, group) => sum + group.items.length, 0) +
-    (showArchived() ? archivedItems().length : 0);
+  const hasEntries = () =>
+    activeGroups().length > 0 ||
+    (showArchived() && archivedItems().length > 0);
 
   const panelStyle = (): ViewStyle =>
     sidebarPinned()
@@ -319,7 +456,7 @@ export function Sidebar() {
       }}
     >
       <View testID="sidebar-panel" style={panelStyle()}>
-        <View style={{ paddingHorizontal: 8, paddingTop: 8, paddingBottom: 4 }}>
+        <View style={{ paddingHorizontal: 8, paddingTop: 8, paddingBottom: 4, gap: 2 }}>
           <ToneButton
             testID="new-session"
             icon="pencil"
@@ -330,10 +467,20 @@ export function Sidebar() {
             accessibilityLabel="New thread"
             onPress={() => void newSession()}
           />
+          <ToneButton
+            testID="add-project"
+            icon="folder"
+            label="Add project"
+            variant="ghost"
+            size="md"
+            style={{ alignSelf: "flex-start" }}
+            accessibilityLabel="Add project"
+            onPress={openAddProjectDialog}
+          />
         </View>
 
         <ToneScrollArea padding={8} style={{ flex: 1, minHeight: 0 }}>
-          {groupCount() === 0 ? (
+          {!hasEntries() ? (
             <View style={{ paddingTop: 8 }}>
               <ToneEmptyState
                 compact
@@ -343,9 +490,9 @@ export function Sidebar() {
               />
             </View>
           ) : (
-            <View style={{ paddingBottom: 8, gap: 12 }}>
+            <View style={{ paddingBottom: 8, gap: 4 }}>
               <SectionHeader
-                label="Threads"
+                label="Projects"
                 action={
                   <ToneButton
                     testID="global-search"
@@ -357,27 +504,62 @@ export function Sidebar() {
                   />
                 }
               />
-              {activeGroups().map((group) => (
-                <View style={{ gap: 2 }}>
-                  <ProjectHeader
-                    label={group.label}
-                    pinned={group.key === "pinned"}
+              {activeGroups().map((group) => {
+                const slug = groupSlug(group);
+                const pinned = group.key === "pinned";
+                const path = groupPath(group);
+                const project = group.registered
+                  ? projects().find((item) => item.id === group.projectId)
+                  : undefined;
+                const collapseKey = group.projectId ?? group.key ?? group.label;
+                const collapsed = collapsedGroups()[collapseKey] === true;
+                const canToggle = !pinned;
+                const menu = project
+                  ? projectMenu(project)
+                  : path
+                    ? workspaceMenu(path)
+                    : undefined;
+                return (
+                  <ProjectSection
+                    group={group}
+                    collapsed={collapsed}
+                    hovered={hoveredGroup() === collapseKey}
+                    onHover={(hovered) => {
+                      if (sidebarMenuOpen()) return;
+                      if (hovered) hoveredGroup.set(collapseKey);
+                      else
+                        hoveredGroup.update((current) =>
+                          current === collapseKey ? null : current,
+                        );
+                    }}
+                    onToggle={
+                      canToggle
+                        ? (nextCollapsed) => toggleGroup(collapseKey, nextCollapsed)
+                        : undefined
+                    }
+                    onNewThread={path ? () => void newSession(path) : undefined}
+                    menu={menu}
+                    menuTestID={menu ? "project-menu-" + slug : undefined}
+                    content={
+                      group.items.length > 0 ? (
+                        <View style={{ paddingLeft: 8 }}>
+                          <ToneHoverHighlight
+                            testID={"session-group-" + group.label.toLowerCase().replace(/[^a-z0-9]+/g, "-")}
+                            role="listbox"
+                            ariaLabel={group.label}
+                            activeId={activeSessionId() ?? undefined}
+                            items={group.items.map((item) =>
+                              threadItem(item, activeSessionId(), sessionBusy()),
+                            )}
+                            wrapRow={wrapRow}
+                            onSelect={(id) => void openSession(id)}
+                          />
+                        </View>
+                      ) : undefined
+                    }
                   />
-                  <View style={{ paddingLeft: 18 }}>
-                    <ToneHoverHighlight
-                      testID={"session-group-" + group.label.toLowerCase().replace(/[^a-z0-9]+/g, "-")}
-                      role="listbox"
-                      ariaLabel={group.label}
-                      activeId={activeSessionId() ?? undefined}
-                      items={group.items.map((item) =>
-                        threadItem(item, activeSessionId(), sessionBusy()),
-                      )}
-                      wrapRow={wrapRow}
-                      onSelect={(id) => void openSession(id)}
-                    />
-                  </View>
-                </View>
-              ))}
+                );
+              })}
               {showArchived() && archivedItems().length > 0 ? (
                 <View style={{ gap: 2 }}>
                   <SectionHeader label="Archived" />

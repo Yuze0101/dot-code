@@ -5,10 +5,16 @@ import {
   composeTextWithAttachments,
   fileNameOf,
   fileUrlToPath,
+  commandHelpText,
   filterSlashCommands,
+  findSlashCommand,
   isImageFile,
+  parseSlashCommand,
+  parseWindowSize,
   pastedFilePath,
   slashTokenAt,
+  suggestCommand,
+  swarmTaskPrompt,
   wireImages,
 } from "./composer";
 import type { ComposerAttachment } from "./composer";
@@ -54,6 +60,52 @@ test("pasted file paths and slash tokens", () => {
   expect(pastedFilePath('"/tmp/My Notes.txt"')).toBe("/tmp/My Notes.txt");
   expect(pastedFilePath("hello world")).toBe(null);
   expect(slashTokenAt("hello /cle", 10)).toEqual({ start: 6, end: 10, query: "cle" });
-  expect(filterSlashCommands("cle").map((c) => c.command)).toContain("clear");
-  expect(filterSlashCommands("new").map((c) => c.command)).toContain("new");
+  expect(filterSlashCommands("cle").map((c) => c.name)).toContain("clear");
+  expect(filterSlashCommands("new").map((c) => c.name)).toContain("new");
+});
+
+
+test("desktop slash command table mirrors the TUI commands and aliases", () => {
+  expect(findSlashCommand("?")?.name).toBe("help");
+  expect(findSlashCommand("ls")?.name).toBe("sessions");
+  expect(findSlashCommand("resume")?.name).toBe("sessions");
+  expect(findSlashCommand("search")?.name).toBe("find");
+  expect(findSlashCommand("delete")?.name).toBe("rm");
+  expect(findSlashCommand("reload")?.name).toBe("refresh");
+  expect(findSlashCommand("restart-daemon")?.name).toBe("restart");
+  expect(findSlashCommand("exit")?.name).toBe("quit");
+  expect(findSlashCommand("q")?.name).toBe("quit");
+  expect(findSlashCommand("context")?.description).toContain("transcript items");
+  expect(findSlashCommand("window")?.takesArg).toBe(true);
+  expect(findSlashCommand("rename")?.takesArg).toBe(true);
+  expect(findSlashCommand("drop")?.takesArg).toBe(false);
+  expect(commandHelpText()).toContain("/sessions [id|prefix] (alias /resume, /ls)");
+});
+
+test("slash parsing strips aliases and trims arguments", () => {
+  expect(parseSlashCommand("/ls abc")).toEqual({
+    command: "ls",
+    rest: "abc",
+    spec: findSlashCommand("ls"),
+  });
+  expect(parseSlashCommand("//window   200k").spec?.name).toBe("window");
+  expect(parseSlashCommand("//window   200k").rest).toBe("200k");
+  expect(parseSlashCommand("/")).toEqual({ command: "", rest: "", spec: undefined });
+  expect(suggestCommand("clera")).toBe("clear");
+  expect(swarmTaskPrompt("fix parser")).toContain("[/swarm] fix parser");
+});
+
+test("window sizes match the TUI k/m parsing rules", () => {
+  expect(parseWindowSize("200000")).toBe(200000);
+  expect(parseWindowSize("200k")).toBe(200000);
+  expect(parseWindowSize("128K")).toBe(128000);
+  expect(parseWindowSize("1m")).toBe(1000000);
+  expect(parseWindowSize("1.5m")).toBe(1500000);
+  expect(parseWindowSize("")).toBe(null);
+  expect(parseWindowSize("0")).toBe(null);
+  expect(parseWindowSize("-1")).toBe(null);
+  expect(parseWindowSize("k")).toBe(null);
+  expect(parseWindowSize("1.2.3m")).toBe(null);
+  expect(parseWindowSize("abc")).toBe(null);
+  expect(parseWindowSize("1e5")).toBe(null);
 });

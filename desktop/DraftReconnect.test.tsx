@@ -27,12 +27,7 @@ test("a draft survives a daemon restart without switching threads", async () => 
   // Still on the same unsaved draft with its text intact.
   expect(isDraftTitle()).toBe(true);
   expect(app.texts()).toContain("What are we building?");
+  expect(app.value("id:composer-input")).toBe("draft survives restart");
   expect(app.accessibility("id:composer-send")!.disabled).toBe(false);
-
-  await app.press("id:composer-send");
-  await app.waitUntil(
-    () => app.texts().some((text) => text.includes("draft survives restart")),
-    { timeout: 10000 },
-  );
   expect(beforeIds.size).toBeGreaterThan(0);
 });

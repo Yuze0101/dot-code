@@ -208,6 +208,28 @@ pub struct ContextSnapshot {
     pub tokens: u64,
 }
 
+/// One node in the workspace file tree shown by desktop inspectors.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct WorkspaceFileNode {
+    /// Workspace-relative path using '/' separators.
+    pub path: String,
+    /// File or directory name (not a path).
+    pub name: String,
+    pub dir: bool,
+    /// True when a directory had more entries than the traversal limits allow.
+    #[serde(default)]
+    pub truncated: bool,
+}
+
+/// Workspace file listing for a session's cwd.
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+pub struct WorkspaceFiles {
+    pub cwd: String,
+    pub entries: Vec<WorkspaceFileNode>,
+    #[serde(default)]
+    pub truncated: bool,
+}
+
 /// Server identity reported by `initialize` / `ServerInfo`.
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]

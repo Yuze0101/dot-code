@@ -1,8 +1,13 @@
 import type {
   AttachResponse,
+  ContextItem,
+  ContextSnapshot,
   EditFile,
+  JobOutput,
   EventEnvelope,
   ModelInfo,
+  Project,
+  WorkspaceFileNode,
   RestoredUsage,
   SessionHistory,
   SessionMeta,
@@ -46,6 +51,31 @@ function parseJson<T>(raw: string, fallback: T): T {
 export function parseSessions(raw: string): SessionMeta[] {
   const value = parseJson<unknown>(raw, []);
   return Array.isArray(value) ? (value as SessionMeta[]) : [];
+}
+
+export function parseProjects(raw: unknown): Project[] {
+  if (!Array.isArray(raw)) return [];
+  const projects: Project[] = [];
+  for (const item of raw) {
+    if (!item || typeof item !== "object") continue;
+    const record = item as Record<string, any>;
+    if (typeof record.id !== "string" || typeof record.path !== "string") continue;
+    const path = record.path;
+    projects.push({
+      id: record.id,
+      path,
+      name: typeof record.name === "string" && record.name.trim() ? record.name : path,
+      created_at_ms: normalizeNumber(record.created_at_ms),
+    });
+  }
+  return projects;
+}
+
+/** Parse one project returned by add_project / rename_project. */
+export function parseProject(raw: unknown): Project {
+  const projects = parseProjects([raw]);
+  if (!projects.length) throw new Error("daemon returned an invalid project");
+  return projects[0]!;
 }
 
 export function parseModels(raw: string): ModelInfo[] {
@@ -217,4 +247,86 @@ export function normalizeTable(raw: unknown): ToolTable | undefined {
 export function normalizeNumber(raw: unknown): number {
   const value = Number(raw ?? 0);
   return Number.isFinite(value) ? value : 0;
+}
+
+const MAX_CONTEXT_ITEMS = 200;
+const MAX_CONTEXT_TEXT = 600;
+const MAX_JOB_OUTPUT = 20_000;
+
+function textOfContent(content: unknown): { text: string; images: number } {
+  if (typeof content === "string") return { text: content, images: 0 };
+  if (!Array.isArray(content)) return { text: "", images: 0 };
+  let text = "";
+  let images = 0;
+  for (const part of content) {
+    if (!part || typeof part !== "object") continue;
+    const record = part as Record<string, unknown>;
+    if (record.type === "input_image") images += 1;
+    if (typeof record.text === "string") {
+      text += (text ? " " : "") + record.text;
+    }
+  }
+  return { text, images };
+}
+
+/** Normalize the daemon's transcript context items into a bounded, displayable
+ * list whose `index` is the exact index required by drop_context_item. */
+export function parseContextSnapshot(raw: unknown): ContextSnapshot {
+  const record = raw && typeof raw === "object" ? (raw as Record<string, any>) : {};
+  const list = Array.isArray(record.items) ? record.items : [];
+  const items: ContextItem[] = [];
+  for (let index = 0; index < list.length && items.length < MAX_CONTEXT_ITEMS; index += 1) {
+    const item = list[index];
+    if (!item || typeof item !== "object") continue;
+    const data = item as Record<string, any>;
+    const type = typeof data.type === "string" ? data.type : "unknown";
+    const content = textOfContent(data.content);
+    let text = "";
+    if (type === "message") text = content.text;
+    else if (type === "function_call") text = typeof data.name === "string" ? data.name : "";
+    else if (type === "function_call_output") text = typeof data.output === "string" ? data.output : "";
+    items.push({
+      index,
+      type,
+      role: typeof data.role === "string" ? data.role : undefined,
+      name: typeof data.name === "string" ? data.name : undefined,
+      callId: typeof data.call_id === "string" ? data.call_id : undefined,
+      text: clip(text.replace(/\s+/g, " ").trim(), MAX_CONTEXT_TEXT),
+      images: content.images,
+      tokens: 0,
+    });
+  }
+  return { items, tokens: normalizeNumber(record.tokens) };
+}
+
+export function parseJobOutput(raw: unknown): JobOutput {
+  const record = raw && typeof raw === "object" ? (raw as Record<string, any>) : {};
+  return {
+    text: typeof record.text === "string" ? clip(record.text, MAX_JOB_OUTPUT) : "",
+    truncated: record.truncated === true,
+  };
+}
+
+/** Normalize the daemon's workspace file listing into a bounded, displayable tree. */
+export function parseWorkspaceFiles(raw: unknown): import("./types").WorkspaceFiles {
+  const record = raw && typeof raw === "object" ? (raw as Record<string, any>) : {};
+  const list = Array.isArray(record.entries) ? record.entries : [];
+  const entries: WorkspaceFileNode[] = [];
+  for (const item of list) {
+    if (!item || typeof item !== "object") continue;
+    const data = item as Record<string, any>;
+    if (typeof data.path !== "string" || typeof data.name !== "string") continue;
+    entries.push({
+      path: data.path,
+      name: data.name,
+      dir: data.dir === true,
+      truncated: data.truncated === true,
+    });
+  }
+  return {
+    cwd: typeof record.cwd === "string" ? record.cwd : "",
+    entries,
+    truncated: record.truncated === true,
+    depth: typeof record.depth === "number" && Number.isFinite(record.depth) ? record.depth : 2,
+  };
 }

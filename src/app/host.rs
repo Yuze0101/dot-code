@@ -9,7 +9,7 @@ use crate::app::models;
 use crate::app::protocol::{
     AttachRequest, AttachResponse, ContextSnapshot, EventEnvelope, HistoryPage, PROTOCOL_VERSION,
     ServerCapabilities, ServerInfo, SessionEvent, SessionSnapshot, WireImage, WireJob, WireSteer,
-    event_from_worker,
+    WorkspaceFileNode, WorkspaceFiles, event_from_worker,
 };
 use crate::app::session::{self, SessionSpec};
 use crate::app::stats::{self, StatsQuery};
@@ -233,6 +233,32 @@ pub enum HostRequest {
     StatsScopes {
         session_id: String,
     },
+    /// Workspace file tree rooted at a session's cwd (`depth` = 0 for the root level).
+    WorkspaceFiles {
+        session_id: String,
+        #[serde(default)]
+        depth: Option<usize>,
+    },
+    /// Read a UTF-8 text file from a session's workspace for the Files inspector.
+    WorkspaceFileRead {
+        session_id: String,
+        path: String,
+    },
+    /// Registered project folders, in sidebar order.
+    ListProjects,
+    /// Register an existing folder as a project (idempotent per folder).
+    AddProject {
+        path: String,
+    },
+    /// Rename a registered project without touching its folder.
+    RenameProject {
+        id: String,
+        name: String,
+    },
+    /// Forget a registered project; its folder and sessions are kept.
+    RemoveProject {
+        id: String,
+    },
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -291,9 +317,23 @@ pub enum HostResponse {
         read_ids: Vec<String>,
         now_ms: u64,
     },
+    WorkspaceFiles {
+        files: WorkspaceFiles,
+    },
+    WorkspaceFileContent {
+        path: String,
+        text: String,
+        truncated: bool,
+    },
     StatsScopes {
         summary: StatsSummary,
         scopes: Vec<stats::SessionStatsScope>,
+    },
+    Projects {
+        projects: Vec<crate::host::Project>,
+    },
+    Project {
+        project: crate::host::Project,
     },
 }
 
@@ -515,6 +555,147 @@ impl SessionHost {
         let (_id, dir) = self.resolve_dir(session_id)?;
         crate::core::code_mode::jobs::tail_job(&dir, job_id, lines.unwrap_or(40).min(2_000))
             .ok_or_else(|| format!("job j{job_id:04} has no output"))
+    }
+
+    /// Workspace file tree for a session's cwd, bounded for UI display.
+    pub fn workspace_files(
+        &self,
+        session_id: &str,
+        requested_depth: Option<usize>,
+    ) -> Result<WorkspaceFiles, String> {
+        const DEFAULT_DEPTH: usize = 2;
+        const MAX_DEPTH: usize = 8;
+        const MAX_ENTRIES: usize = 2_000;
+        const MAX_SCAN_CHILDREN: usize = 200;
+        const IGNORED_DIRS: &[&str] = &[
+            ".git",
+            "target",
+            "node_modules",
+            ".nsh",
+            ".freebuff",
+            "dist",
+            "build",
+            ".next",
+            "__pycache__",
+            ".venv",
+            "vendor",
+        ];
+
+        let (id, dir) = self.resolve_dir(session_id)?;
+        let _ = dir;
+        let meta = self
+            .controllers
+            .get(&id)
+            .and_then(|controller| controller.cached_session_meta().cloned())
+            .map(Ok)
+            .unwrap_or_else(|| session::meta(&self.home, &id))?;
+        let cwd = PathBuf::from(&meta.cwd);
+        let max_depth = requested_depth.unwrap_or(DEFAULT_DEPTH).clamp(1, MAX_DEPTH);
+        let mut entries = Vec::new();
+        let mut truncated = false;
+        let mut stack = vec![(cwd.clone(), String::new(), 0usize)];
+        while let Some((parent, prefix, depth)) = stack.pop() {
+            let read_dir = match std::fs::read_dir(&parent) {
+                Ok(read_dir) => read_dir,
+                Err(_) => continue,
+            };
+            let mut children = Vec::new();
+            for child in read_dir.flatten() {
+                let name = match child.file_name().into_string() {
+                    Ok(name) => name,
+                    Err(_) => continue,
+                };
+                if name.starts_with('.') && name != ".gitignore" && name != ".env.example" {
+                    continue;
+                }
+                let Ok(file_type) = child.file_type() else { continue };
+                let is_dir = file_type.is_dir();
+                if is_dir && IGNORED_DIRS.contains(&name.as_str()) {
+                    continue;
+                }
+                children.push((name, is_dir));
+            }
+            children.sort_by(|a, b| a.1.cmp(&b.1).then_with(|| a.0.cmp(&b.0)));
+            let dir_truncated = children.len() > MAX_SCAN_CHILDREN;
+            if dir_truncated {
+                truncated = true;
+                children.truncate(MAX_SCAN_CHILDREN);
+            }
+            // Push in reverse so the first sorted child is popped and emitted first.
+            let mut pending = Vec::new();
+            for (name, is_dir) in children {
+                if entries.len() >= MAX_ENTRIES {
+                    truncated = true;
+                    break;
+                }
+                let path = if prefix.is_empty() {
+                    name.clone()
+                } else {
+                    format!("{prefix}/{name}")
+                };
+                let mut node = WorkspaceFileNode {
+                    path: path.clone(),
+                    name: name.clone(),
+                    dir: is_dir,
+                    truncated: false,
+                };
+                if is_dir {
+                    // `depth` counts directory levels below the root. List
+                    // children while `depth < max_depth`, and mark boundary
+                    // folders truncated so the UI can load the next level.
+                    if depth < max_depth {
+                        pending.push((parent.join(&name), path, depth + 1));
+                    } else {
+                        node.truncated = true;
+                    }
+                }
+                entries.push(node);
+            }
+            for item in pending.into_iter().rev() {
+                stack.push(item);
+            }
+        }
+        Ok(WorkspaceFiles {
+            cwd: cwd.to_string_lossy().into_owned(),
+            entries,
+            truncated,
+        })
+    }
+
+    /// Read a bounded UTF-8 text file inside the session's workspace.
+    pub fn workspace_file_read(
+        &self,
+        session_id: &str,
+        relative_path: &str,
+    ) -> Result<(String, String, bool), String> {
+        const MAX_BYTES: usize = 512 * 1024;
+        let (id, _) = self.resolve_dir(session_id)?;
+        let meta = self
+            .controllers
+            .get(&id)
+            .and_then(|controller| controller.cached_session_meta().cloned())
+            .map(Ok)
+            .unwrap_or_else(|| session::meta(&self.home, &id))?;
+        let cwd = std::fs::canonicalize(PathBuf::from(&meta.cwd))
+            .map_err(|_| "workspace directory unavailable".to_string())?;
+        let relative = Path::new(relative_path);
+        if relative.is_absolute() || relative_path.split('/').any(|part| part == "..") {
+            return Err("invalid workspace path".to_string());
+        }
+        let full = cwd.join(relative);
+        let canonical = std::fs::canonicalize(&full)
+            .map_err(|_| format!("cannot read {relative_path}"))?;
+        if !canonical.starts_with(&cwd) {
+            return Err("path outside workspace".to_string());
+        }
+        let bytes = std::fs::read(&canonical).map_err(|_| format!("cannot read {relative_path}"))?;
+        let truncated = bytes.len() > MAX_BYTES;
+        let slice = &bytes[..bytes.len().min(MAX_BYTES)];
+        if slice.contains(&0) {
+            return Err("binary file".to_string());
+        }
+        let text = String::from_utf8_lossy(slice).into_owned();
+        Ok((relative_path.to_string(), text, truncated))
     }
 
     /// Peer members, inbox messages and alerts for a session.
@@ -1529,6 +1710,28 @@ impl SessionHost {
                     now_ms,
                 }
             }
+            HostRequest::WorkspaceFiles { session_id, depth } => {
+                HostResponse::WorkspaceFiles {
+                    files: self.workspace_files(&session_id, depth)?,
+                }
+            }
+            HostRequest::WorkspaceFileRead { session_id, path } => {
+                let (path, text, truncated) = self.workspace_file_read(&session_id, &path)?;
+                HostResponse::WorkspaceFileContent { path, text, truncated }
+            }
+            HostRequest::ListProjects => HostResponse::Projects {
+                projects: crate::host::projects::list(&self.home),
+            },
+            HostRequest::AddProject { path } => HostResponse::Project {
+                project: crate::host::projects::add(&self.home, &path)?,
+            },
+            HostRequest::RenameProject { id, name } => HostResponse::Project {
+                project: crate::host::projects::rename(&self.home, &id, &name)?,
+            },
+            HostRequest::RemoveProject { id } => {
+                crate::host::projects::remove(&self.home, &id)?;
+                HostResponse::Done
+            }
             HostRequest::StatsScopes { session_id } => {
                 let (id, dir) = self.resolve_dir(&session_id)?;
                 let title = self
@@ -1863,5 +2066,62 @@ mod tests {
         assert_eq!(reopened.title, "doomed");
         host.remove_session(&id).unwrap();
         assert!(host.open_session(&id).is_err());
+    }
+
+    #[test]
+    fn host_adds_lists_renames_and_removes_projects() {
+        let (temp, mut host) = hosted();
+        let folder = temp.path().join("project");
+        std::fs::create_dir_all(&folder).unwrap();
+
+        let HostResponse::Project { project } = host
+            .dispatch(HostRequest::AddProject {
+                path: folder.to_string_lossy().into_owned(),
+            })
+            .unwrap()
+            .response
+        else {
+            panic!("expected a project response");
+        };
+        assert_eq!(project.name, "project");
+
+        let HostResponse::Projects { projects } = host
+            .dispatch(HostRequest::ListProjects)
+            .unwrap()
+            .response
+        else {
+            panic!("expected a project list");
+        };
+        assert_eq!(projects, vec![project.clone()]);
+
+        let HostResponse::Project { project: renamed } = host
+            .dispatch(HostRequest::RenameProject {
+                id: project.id.clone(),
+                name: "Renamed".to_string(),
+            })
+            .unwrap()
+            .response
+        else {
+            panic!("expected a project response");
+        };
+        assert_eq!(renamed.name, "Renamed");
+
+        host.dispatch(HostRequest::RemoveProject {
+            id: project.id.clone(),
+        })
+        .unwrap();
+        let HostResponse::Projects { projects } = host
+            .dispatch(HostRequest::ListProjects)
+            .unwrap()
+            .response
+        else {
+            panic!("expected a project list");
+        };
+        assert!(projects.is_empty());
+        assert!(host
+            .dispatch(HostRequest::AddProject {
+                path: "  ".to_string(),
+            })
+            .is_err());
     }
 }

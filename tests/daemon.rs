@@ -31,6 +31,89 @@ fn wait_for_daemon(home: &Home) {
 }
 
 #[test]
+fn daemon_workspace_files_loads_two_levels_by_default_and_deeper_on_demand() {
+
+    let temp = tempfile::tempdir().unwrap();
+    let home = Home::at(temp.path().join("home"));
+    home.ensure().unwrap();
+    let cwd = temp.path().join("workspace");
+    std::fs::create_dir_all(cwd.join("desktop/src/ui")).unwrap();
+    std::fs::write(cwd.join("desktop/App.tsx"), "app").unwrap();
+    std::fs::write(cwd.join("desktop/src/ui/Thread.tsx"), "thread").unwrap();
+    let handle = spawn_daemon(home.clone());
+    wait_for_daemon(&home);
+
+    let mut client = Client::connect(&home).expect("connect");
+    let HostResponse::Snapshot { snapshot } = client
+        .request(HostRequest::CreateSession {
+            cwd: cwd.to_string_lossy().into_owned(),
+            title: Some("files".to_string()),
+            tool: None,
+            model: None,
+            effort: None,
+            name: None,
+            role: None,
+        })
+        .expect("create session")
+    else {
+        panic!("expected snapshot");
+    };
+    let session_id = snapshot.session_id;
+
+    let HostResponse::WorkspaceFiles { files } = client
+        .request(HostRequest::WorkspaceFiles {
+            session_id: session_id.clone(),
+            depth: None,
+        })
+        .expect("default workspace files")
+    else {
+        panic!("expected workspace files");
+    };
+    let paths: Vec<&str> = files.entries.iter().map(|entry| entry.path.as_str()).collect();
+    assert!(paths.contains(&"desktop"), "{paths:?}");
+    assert!(paths.contains(&"desktop/App.tsx"), "{paths:?}");
+    assert!(paths.contains(&"desktop/src"), "{paths:?}");
+    assert!(paths.contains(&"desktop/src/ui"), "{paths:?}");
+    assert!(!paths.contains(&"desktop/src/ui/Thread.tsx"), "{paths:?}");
+    let ui = files.entries.iter().find(|entry| entry.path == "desktop/src/ui").unwrap();
+    assert!(ui.truncated, "desktop/src/ui should signal deeper children");
+
+    let HostResponse::WorkspaceFiles { files } = client
+        .request(HostRequest::WorkspaceFiles {
+            session_id: session_id.clone(),
+            depth: Some(3),
+        })
+        .expect("deeper workspace files")
+    else {
+        panic!("expected workspace files");
+    };
+    let paths: Vec<&str> = files.entries.iter().map(|entry| entry.path.as_str()).collect();
+    assert!(paths.contains(&"desktop/src/ui"), "{paths:?}");
+    assert!(paths.contains(&"desktop/src/ui/Thread.tsx"), "{paths:?}");
+
+    let HostResponse::WorkspaceFileContent { path, text, truncated } = client
+        .request(HostRequest::WorkspaceFileRead {
+            session_id: session_id.clone(),
+            path: "desktop/src/ui/Thread.tsx".to_string(),
+        })
+        .expect("read workspace file")
+    else {
+        panic!("expected workspace file content");
+    };
+    assert_eq!(path, "desktop/src/ui/Thread.tsx");
+    assert_eq!(text, "thread");
+    assert!(!truncated);
+    let outside = client.request(HostRequest::WorkspaceFileRead {
+        session_id: session_id.clone(),
+        path: "../outside.txt".to_string(),
+    });
+    assert!(outside.is_err(), "parent traversal must be rejected");
+
+    let _ = client.request(HostRequest::Shutdown);
+    let _ = handle.join();
+}
+
+#[test]
 fn daemon_serves_create_attach_and_forwards_events_over_socket() {
     let temp = tempfile::tempdir().unwrap();
     let home = Home::at(temp.path().join("home"));

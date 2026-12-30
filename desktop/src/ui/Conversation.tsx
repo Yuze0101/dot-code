@@ -8,14 +8,12 @@ import {
   toneAlpha,
   ToneProgressiveBlur,
   ToneThinkingShimmer,
-  ToneToolCallCard,
   type ToneMenuItem,
 } from "nsh-tone";
 import { baseName } from "../model/sessions";
 import {
   activeSessionId,
   archiveSession,
-  cancelJob,
   clearActiveContext,
   connection,
   renameActive,
@@ -23,7 +21,6 @@ import {
   sessionBusy,
   sessionCwd,
   sessionError,
-  sessionJobs,
   sessionHasRows,
   sessionLoading,
   sessionStreaming,
@@ -33,7 +30,7 @@ import {
 import { requestDeleteSession } from "./DeleteConfirm";
 import { Thread } from "./Thread";
 import { Composer } from "./Composer";
-import { borderSubtle, inkMuted, raisedSurface } from "./theme";
+import { inkMuted, raisedSurface } from "./theme";
 import { HEADER_HEIGHT } from "./layout";
 
 const workspaceName = (): string => {
@@ -176,54 +173,7 @@ function Header() {
   );
 }
 
-function JobsStrip() {
-  const jobs = () => sessionJobs();
-  return (
-    <If when={jobs().length > 0}>
-      {() => (
-    <View
-      testID="jobs-strip"
-      style={{
-        flexDirection: "row",
-        alignItems: "center",
-        flexWrap: "wrap",
-        gap: 8,
-        marginTop: HEADER_HEIGHT,
-        paddingHorizontal: 24,
-        paddingVertical: 6,
-        borderBottomWidth: 1,
-        borderBottomColor: borderSubtle(),
-      }}
-    >
-      <ToneBadge
-        testID="jobs-count"
-        label={jobs().length + (jobs().length === 1 ? " job" : " jobs")}
-        tone="accent"
-        dot
-        size="sm"
-      />
-      <Each of={jobs()} key={(job) => String(job.id)}>
-        {(job) => (
-          <View testID={"job-" + job().id} style={{ width: 360, maxWidth: "100%" }}>
-            <ToneToolCallCard
-              kind="terminal"
-              toolName="job"
-              title={job().command}
-              status="running"
-              command={job().command}
-              durationMs={(job().elapsed_s ?? 0) * 1000}
-              onCancel={() => void cancelJob(job().id)}
-            />
-          </View>
-        )}
-      </Each>
-    </View>
-      )}
-    </If>
-  );
-}
-
-/** Conversation column: compact header, jobs strip, thread and composer. */
+/** Conversation column: compact header, thread and composer. */
 export function Conversation() {
   const scrollState = signal<{ session: string | null; scrolled: boolean }>({
     session: null,
@@ -234,8 +184,7 @@ export function Conversation() {
     !sessionLoading() &&
     !sessionError() &&
     connection().status === "ready";
-  const hasBanner = () =>
-    sessionJobs().length > 0 || !!sessionError();
+  const hasBanner = () => !!sessionError();
   const scrolled = () => {
     const state = scrollState();
     return state.session === activeSessionId() && state.scrolled;
@@ -251,7 +200,6 @@ export function Conversation() {
         overflow: "hidden",
       }}
     >
-      <JobsStrip />
       {sessionError() ? (
         <View
           style={{

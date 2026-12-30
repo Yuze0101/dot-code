@@ -1,5 +1,6 @@
 import { computed, View } from "nsh";
 import {
+  ToneBadge,
   ToneButton,
   ToneChatMessage,
   ToneDropdownMenu,
@@ -29,6 +30,7 @@ import {
   sessionContextWindow,
   sessionCostUsd,
   sessionEffort,
+  sessionJobs,
   sessionModel,
   sessionQueued,
   setActiveEffort,
@@ -36,8 +38,37 @@ import {
   stop,
   submit,
 } from "../store/session";
-import { composerAttachments, input } from "../store/ui";
+import { composerAttachments, input, setPanelOpen, setRightTab } from "../store/ui";
 import { THREAD_COLUMN_WIDTH } from "./layout";
+
+function JobsPill() {
+  const count = () => sessionJobs().length;
+  return (
+    <If when={count() > 0}>
+      {() => (
+        <View
+          testID="jobs-pill"
+          role="button"
+          focusable
+          accessibilityLabel="Open jobs"
+          onPress={() => {
+            setRightTab("jobs");
+            setPanelOpen(true);
+          }}
+          style={{ alignSelf: "flex-start" }}
+        >
+          <ToneBadge
+            testID="jobs-count"
+            label={count() + (count() === 1 ? " job" : " jobs")}
+            tone="accent"
+            dot
+            size="sm"
+          />
+        </View>
+      )}
+    </If>
+  );
+}
 
 function EffortControl() {
   const items = (): ToneMenuItem[] => {
@@ -185,6 +216,7 @@ export function Composer() {
             </View>
           )}
         </Each>
+        <JobsPill />
         <TonePromptComposer
           testID="composer"
           value={input()}
@@ -200,8 +232,8 @@ export function Composer() {
             composerAttachments.set(composerAttachments().filter((item) => item.id !== id))
           }
           slashCommands={SLASH_COMMANDS.map((cmd) => ({
-            id: cmd.id,
-            command: cmd.command,
+            id: cmd.name,
+            command: cmd.name,
             label: cmd.label,
             description: cmd.description,
           }))}
