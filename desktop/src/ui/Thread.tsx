@@ -50,8 +50,8 @@ import {
 } from "../model/worked";
 import type { EditFile, Row, ToolRow, ToolStatus } from "../model/types";
 import {
-  borderSubtle,
   dangerInk,
+  ink,
   inkMuted,
   successInk,
 } from "./theme";
@@ -199,6 +199,182 @@ function ActivityView(props: { activity: WorkedActivity }) {
   );
 }
 
+/** Compact live view mirroring `src/tui/render/transcript.rs`: the latest
+ * instruction (command or edit totals), the last two lines of reasoning and
+ * background work counters, rendered below the Working header while collapsed. */
+const RUNNING_PREVIEW_LINES = 5;
+
+function plural(count: number, singular: string, pluralForm: string): string {
+  return count + " " + (count === 1 ? singular : pluralForm);
+}
+
+function lastNonEmptyLine(text: string): string {
+  const lines = text.split("\n");
+  for (let i = lines.length - 1; i >= 0; i -= 1) {
+    const line = lines[i]!.trim();
+    if (line) return line;
+  }
+  return "";
+}
+
+function tailLines(text: string, keep: number): string[] {
+  const result: string[] = [];
+  for (const line of text.trim().split("\n").reverse()) {
+    if (result.length >= keep) break;
+    const trimmed = line.trim();
+    if (trimmed) result.unshift(trimmed);
+  }
+  return result;
+}
+
+function isSearchCell(row: ToolRow): boolean {
+  const code = row.code.toLowerCase();
+  return row.tool === "bash" && (code.includes("rg ") || code.includes("grep "));
+}
+
+function isReadCell(row: ToolRow): boolean {
+  if (row.action === "inspect") return true;
+  const code = row.code.toLowerCase();
+  return (
+    row.tool === "bash" &&
+    ["sed -n", "cat ", "head ", "tail ", "ls "].some((needle) => code.includes(needle))
+  );
+}
+
+function runningWorkCounters(turn: WorkedTurn): string[] {
+  let searches = 0;
+  let reads = 0;
+  let tools = 0;
+  let shells = 0;
+  for (const item of turn.work) {
+    if (item.kind !== "activity") continue;
+    for (const row of item.rows) {
+      if (row.edits.length > 0) continue;
+      if (isSearchCell(row)) searches += 1;
+      else if (isReadCell(row)) reads += 1;
+      else if (row.tool === "bash") shells += 1;
+      else tools += 1;
+    }
+  }
+  const counters: string[] = [];
+  if (searches > 0) counters.push("searching for " + plural(searches, "pattern", "patterns"));
+  if (reads > 0) counters.push("reading " + plural(reads, "file", "files"));
+  if (tools > 0) counters.push("calling " + plural(tools, "tool", "tools"));
+  if (shells > 0) counters.push("running " + plural(shells, "shell command", "shell commands"));
+  return counters;
+}
+
+function runningTaskDescription(turn: WorkedTurn): string {
+  for (let i = turn.work.length - 1; i >= 0; i -= 1) {
+    const item = turn.work[i]!;
+    if (item.kind === "activity") {
+      const row = item.rows[item.rows.length - 1];
+      if (row) {
+        const description = (row.description || "").trim();
+        if (description) return description;
+      }
+    }
+  }
+  for (let i = turn.work.length - 1; i >= 0; i -= 1) {
+    const item = turn.work[i]!;
+    if (item.kind === "narration") {
+      const line = lastNonEmptyLine(item.text);
+      if (line) return line;
+    }
+  }
+  return "";
+}
+
+function latestInstruction(turn: WorkedTurn): ToolRow | undefined {
+  for (let i = turn.work.length - 1; i >= 0; i -= 1) {
+    const item = turn.work[i]!;
+    if (item.kind === "activity" && item.activityKind !== "notebook") {
+      return item.rows[item.rows.length - 1];
+    }
+  }
+  return undefined;
+}
+
+function instructionPreview(row: ToolRow | undefined): JSX.Element | null {
+  if (!row) return null;
+  const activity: WorkedActivity = {
+    kind: "activity",
+    id: "preview",
+    activityKind: "commands",
+    rows: [row],
+  };
+  const edits = mergedEdits(activity);
+  if (edits.length > 0) {
+    const totals = editTotals(edits);
+    return (
+      <View
+        testID="running-preview-instruction"
+        style={{ flexDirection: "row", flexWrap: "wrap", gap: 6, paddingLeft: 12 }}
+      >
+        <Text style={{ fontSize: 12, color: inkMuted() }}>
+          {"  └ editing " + plural(edits.length, "file", "files")}
+        </Text>
+        <Text style={{ fontSize: 12, color: successInk() }}>+{totals.added}</Text>
+        <Text style={{ fontSize: 12, color: dangerInk() }}>-{totals.removed}</Text>
+      </View>
+    );
+  }
+  const lines: string[] = [];
+  for (const source of (row.code || "").trim().split("\n")) {
+    if (!source.trim()) continue;
+    lines.push(source.trim());
+    if (lines.length >= RUNNING_PREVIEW_LINES) break;
+  }
+  const body = lines.length > 0
+    ? lines
+    : (row.description || "").trim().split("\n").slice(0, RUNNING_PREVIEW_LINES);
+  if (body.length === 0) return null;
+  const prefix = lines.length > 0 ? "$ " : "";
+  return (
+    <View testID="running-preview-instruction" style={{ paddingLeft: 12 }}>
+      <Each of={body} key={(_, index) => index}>
+        {(line, index) => (
+          <Text style={{ fontSize: 12, color: inkMuted() }}>
+            {(index() === 0 ? "  └ " : "    ") + prefix + line()}
+          </Text>
+        )}
+      </Each>
+    </View>
+  );
+}
+
+function RunningPreview(props: { turn: WorkedTurn }) {
+  const turn = () => props.turn;
+  const reasoningTail = () => {
+    for (let i = turn().work.length - 1; i >= 0; i -= 1) {
+      const item = turn().work[i]!;
+      if (item.kind === "reasoning" && item.text.trim()) {
+        return tailLines(item.text, 2);
+      }
+    }
+    return [];
+  };
+  const instruction = () => instructionPreview(latestInstruction(turn()));
+  return (
+    <View testID={"worked-preview-" + turn().id} style={{ width: "100%", gap: 3 }}>
+      <If when={!!instruction()}>{() => instruction()!}</If>
+      <If when={reasoningTail().length > 0}>
+        {() => (
+          <View style={{ paddingLeft: 12 }}>
+            <Each of={reasoningTail()} key={(_, index) => index}>
+              {(line, index) => (
+                <Text style={{ fontSize: 12, color: ink(), opacity: 0.75 }}>
+                  {(index() === 0 ? "∴ " : "  ") + line()}
+                </Text>
+              )}
+            </Each>
+          </View>
+        )}
+      </If>
+    </View>
+  );
+}
+
 /** Renders one work item with a stable tree; the kind for an id never changes,
  * so props are read reactively inside the returned bindings. */
 function WorkedItemView(props: { item: WorkedItem }) {
@@ -232,13 +408,7 @@ function WorkedItemView(props: { item: WorkedItem }) {
   if (kind === "narration") {
     const narration = () => item() as Extract<WorkedItem, { kind: "narration" }>;
     return (
-      <View
-        style={{
-          paddingLeft: 12,
-          borderLeftWidth: 2,
-          borderColor: borderSubtle(),
-        }}
-      >
+      <View style={{ paddingLeft: 12 }}>
         <ToneStreamMarkdown
           locale="en"
           density={markdownDensity()}
@@ -256,23 +426,14 @@ function WorkedItemView(props: { item: WorkedItem }) {
 
 function WorkedTurnBlock(props: { turn: WorkedTurn }) {
   const turn = () => props.turn;
-  // Open by default while running; completed turns follow their collapse state.
-  // Derived from a primitive state key so streaming updates don't reset a
-  // manual toggle.
-  const turnState = computed(() => {
-    const current = turn();
-    return (
-      current.id +
-      "|" +
-      (current.running ? "1" : "0") +
-      "|" +
-      (current.collapsed ? "1" : "0")
-    );
-  });
+  // Running turns start compact (mirroring the TUI) and show the live preview;
+  // manual expansion is preserved across streaming updates. Completed turns
+  // follow their collapse state.
   const open = linkedSignal(() => {
-    const parts = turnState().split("|");
-    return parts[1] === "0" && parts[2] === "0";
+    const current = turn();
+    return !current.running && !current.collapsed;
   });
+  const toggleOpen = (next: boolean) => open.set(next);
   const now = signal(Date.now());
   let timer: ReturnType<typeof setInterval> | undefined;
 
@@ -297,17 +458,6 @@ function WorkedTurnBlock(props: { turn: WorkedTurn }) {
     if (timer !== undefined) clearInterval(timer);
   });
 
-  const latestDescription = () => {
-    for (let i = turn().work.length - 1; i >= 0; i -= 1) {
-      const item = turn().work[i];
-      if (item.kind === "activity") {
-        const row = item.rows[item.rows.length - 1];
-        if (row) return row.description || row.action || row.tool;
-      }
-    }
-    return "";
-  };
-
   const header = () => (
     <>
       <If when={turn().running}>
@@ -325,7 +475,7 @@ function WorkedTurnBlock(props: { turn: WorkedTurn }) {
               testID={"worked-running-" + turn().id}
               text={"Working for " + formatDuration(elapsed())}
             />
-            <If when={latestDescription()}>
+            <If when={runningTaskDescription(turn())}>
               {(detail) => (
                 <Text style={{ fontSize: 13, color: inkMuted() }}>· {detail()}</Text>
               )}
@@ -334,6 +484,13 @@ function WorkedTurnBlock(props: { turn: WorkedTurn }) {
               {() => (
                 <Text style={{ fontSize: 12, color: inkMuted() }}>
                   · editing {turn().files} file{turn().files === 1 ? "" : "s"}
+                </Text>
+              )}
+            </If>
+            <If when={runningWorkCounters(turn()).length > 0}>
+              {() => (
+                <Text style={{ fontSize: 12, color: inkMuted() }}>
+                  {" · " + runningWorkCounters(turn()).join(", ") + "…"}
                 </Text>
               )}
             </If>
@@ -415,9 +572,13 @@ function WorkedTurnBlock(props: { turn: WorkedTurn }) {
 
   const makeBody = () => (
     <View style={{ width: "100%", gap: 4 }}>
-      <Each of={turn().work} key={(item) => item.id}>
-        {(item) => <WorkedItemView item={item()} />}
-      </Each>
+      <If when={!turn().running || open()}>
+        {() => (
+          <Each of={turn().work} key={(item) => item.id}>
+            {(item) => <WorkedItemView item={item()} />}
+          </Each>
+        )}
+      </If>
     </View>
   );
 
@@ -450,12 +611,15 @@ function WorkedTurnBlock(props: { turn: WorkedTurn }) {
               <ToneCollapsible
                 testID={"worked-toggle-" + turn().id}
                 open={open()}
-                onOpenChange={(next) => open.set(next)}
+                onOpenChange={toggleOpen}
                 trigger={trigger}
                 style={{ width: "100%" }}
               >
-                <If when={open()}>{() => body}</If>
+                {body}
               </ToneCollapsible>
+              <If when={turn().running && !open()}>
+                {() => <RunningPreview turn={turn()} />}
+              </If>
               {finalView()}
             </View>
           );
