@@ -1,6 +1,6 @@
 {
   "name": "dot-code-cli",
-  "version": "0.1.5",
+  "version": "0.1.6",
   "description": "Token-efficient coding agent harness with a TUI and Bash / JavaScript / SQL code modes",
   "license": "MIT",
   "repository": {
