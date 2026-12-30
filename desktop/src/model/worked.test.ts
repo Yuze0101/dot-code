@@ -73,6 +73,7 @@ test("worked grouping aggregates calls, failures, edits and keeps final answer",
   const turn = blocks[1];
   expect(turn.kind).toBe("worked");
   if (turn.kind !== "worked") return;
+  expect(turn.id).toBe("turn-u1");
   expect(turn.calls).toBe(2);
   expect(turn.failures).toBe(1);
   expect(turn.files).toBe(2);
@@ -312,4 +313,60 @@ test("steer finalizes the current Worked turn and opens a fresh one", () => {
   );
   expect(state.turnMeta[secondAnchor].durationMs).toBe(2_000);
   expect(state.turnMeta[secondAnchor].status).toBe("completed");
+});
+
+test("unchanged turns and work items are reused across streaming updates", () => {
+  const tool = toolRow("t1", "c1");
+  const firstRows: Row[] = [
+    { kind: "user", id: "u1", text: "first" },
+    { kind: "reasoning", id: "r1", text: "plan" },
+    tool,
+    { kind: "assistant", id: "a1", text: "done" },
+  ];
+  const firstMeta = {
+    u1: { durationMs: 1_000, status: "completed" },
+  };
+  const first = groupThreadBlocks(firstRows, firstMeta, { running: false });
+  const firstTurn = first.find((block) => block.kind === "worked");
+  expect(firstTurn).toBeTruthy();
+  if (!firstTurn || firstTurn.kind !== "worked") return;
+  expect(firstTurn.id).toBe("turn-u1");
+
+  // A new running turn streams in after the completed one.
+  const secondRows: Row[] = [
+    ...firstRows,
+    { kind: "user", id: "u2", text: "second" },
+    { kind: "reasoning", id: "r2", text: "thinking", streaming: true },
+  ];
+  const secondMeta = {
+    ...firstMeta,
+    u2: { startedAtMs: 2_000, status: "running" },
+  };
+  const second = groupThreadBlocks(secondRows, secondMeta, {
+    running: true,
+    now: 3_000,
+    previous: first,
+  });
+  const secondWorked = second.filter((block) => block.kind === "worked");
+  expect(secondWorked.length).toBe(2);
+  // The completed turn keeps its object identity (no downstream invalidation).
+  expect(secondWorked[0]).toBe(firstTurn);
+
+  // A delta inside the running turn only replaces the changed reasoning item.
+  const updatedRows: Row[] = firstRows
+    .slice()
+    .concat([
+      { kind: "user", id: "u2", text: "second" },
+      { kind: "reasoning", id: "r2", text: "thinking more", streaming: true },
+    ]);
+  const third = groupThreadBlocks(updatedRows, secondMeta, {
+    running: true,
+    now: 3_100,
+    previous: second,
+  });
+  const thirdWorked = third.filter((block) => block.kind === "worked");
+  expect(thirdWorked[0]).toBe(firstTurn);
+  if (thirdWorked[1].kind !== "worked" || secondWorked[1].kind !== "worked") return;
+  expect(thirdWorked[1]).not.toBe(secondWorked[1]);
+  expect(thirdWorked[1].id).toBe(secondWorked[1].id);
 });

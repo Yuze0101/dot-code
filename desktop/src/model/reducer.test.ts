@@ -506,3 +506,82 @@ test("peer wake turns from the transcript stay in chronological order without du
   expect(updated.rows.length).toBe(state.rows.length);
   expect(updated.rows.map((row) => row.kind)).toEqual(state.rows.map((row) => row.kind));
 });
+
+test("history rows keep stable ids and snapshot refreshes adopt live ids", () => {
+  let state = stateFromSnapshot(snapshot(), 0);
+  const baseUser = state.rows.find((row) => row.kind === "user")!;
+  const baseTool = state.rows.find((row) => row.kind === "tool")!;
+  expect(baseTool.id).toBe("tool-call-1");
+  // A fresh projection of the same transcript yields identical ids.
+  const fresh = stateFromSnapshot(snapshot(), 0);
+  expect(fresh.rows.map((row) => row.id)).toEqual(state.rows.map((row) => row.id));
+
+  const optimistic = addOptimisticUser(state, "next question");
+  const localId = optimistic.id;
+  state = optimistic.state;
+  state = reduceEnvelope(
+    state,
+    envelope(1, { type: "agent", event: { UserMessage: { text: "next question", images: [] } } }),
+  );
+  state = reduceEnvelope(
+    state,
+    envelope(2, { type: "agent", event: { TurnStarted: { started_at_ms: 10 } } }),
+  );
+  state = reduceEnvelope(
+    state,
+    envelope(3, {
+      type: "agent",
+      event: {
+        ToolStarted: {
+          call_id: "live-1",
+          tool: "bash",
+          action: "eval",
+          description: "live tool",
+          code: "ls",
+          editing: [],
+        },
+      },
+    }),
+  );
+  expect(state.rows.find((row) => row.kind === "tool" && row.callId === "live-1")!.id).toBe(
+    "tool-live-1",
+  );
+
+  const extended = snapshot();
+  extended.running = true;
+  extended.history = {
+    transcript_items: [
+      ...(snapshot().history?.transcript_items ?? []),
+      {
+        type: "message",
+        role: "user",
+        content: [{ type: "input_text", text: "next question" }],
+      },
+      {
+        type: "function_call",
+        call_id: "live-1",
+        name: "bash",
+        arguments: JSON.stringify({
+          action: "eval",
+          description: "live tool",
+          code: "ls",
+        }),
+      },
+    ],
+    edits: {},
+  };
+  const refreshed = stateFromSnapshot(extended, 4, state);
+  expect(
+    refreshed.rows.find((row) => row.kind === "user" && row.text === "next question")!.id,
+  ).toBe(localId);
+  expect(refreshed.rows.find((row) => row.kind === "tool" && row.callId === "live-1")!.id).toBe(
+    "tool-live-1",
+  );
+  expect(refreshed.rows.find((row) => row.kind === "tool" && row.callId === "call-1")!.id).toBe(
+    baseTool.id,
+  );
+  expect(refreshed.rows.find((row) => row.kind === "user")!.id).toBe(baseUser.id);
+  // The local counter never resets on snapshot refresh.
+  const next = addOptimisticUser(refreshed, "third");
+  expect(next.id).not.toBe(localId);
+});

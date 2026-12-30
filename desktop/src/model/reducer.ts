@@ -243,10 +243,11 @@ function mergeEdits(state: SessionState, incoming: EditFile[]): SessionState {
 }
 
 function applyToolStarted(state: SessionState, data: Record<string, any>): SessionState {
+  const callId = String(data.call_id ?? "");
   const row: ToolRow = {
     kind: "tool",
-    id: "tool-" + state.nextRowId,
-    callId: String(data.call_id ?? ""),
+    id: callId ? "tool-" + callId : "tool-" + state.nextRowId,
+    callId,
     tool: String(data.tool ?? "tool"),
     action: String(data.action ?? ""),
     description: String(data.description ?? ""),
@@ -292,7 +293,7 @@ function applyToolFinished(state: SessionState, data: Record<string, any>): Sess
       ...state.rows,
       patch({
         kind: "tool",
-        id: "tool-" + state.nextRowId,
+        id: callId ? "tool-" + callId : "tool-" + state.nextRowId,
         callId,
         tool: String(data.tool ?? "tool"),
         action: String(data.action ?? ""),
@@ -309,10 +310,11 @@ function applyToolFinished(state: SessionState, data: Record<string, any>): Sess
 
 function applyUserCell(state: SessionState, data: Record<string, any>): SessionState {
   const statusCode = Number(data.status ?? 0);
+  const callId = String(data.call_id ?? "");
   const row: ToolRow = {
     kind: "tool",
-    id: "cell-" + state.nextRowId,
-    callId: String(data.call_id ?? "cell-" + state.nextRowId),
+    id: callId ? "cell-" + callId : "cell-" + state.nextRowId,
+    callId: callId || "cell-" + state.nextRowId,
     tool: String(data.tool ?? "tool"),
     action: "run",
     description: "Run cell",
@@ -419,19 +421,20 @@ function historyRows(snapshot: SessionSnapshot): HistoryProjection {
     : [];
   const parsed: Row[] = [];
   const tools = new Map<string, number>();
-  let historyIndex = 0;
+  let transcriptIndex = 0;
   for (const raw of items) {
+    const itemIndex = transcriptIndex++;
     if (!raw || typeof raw !== "object") continue;
     const item = raw as Record<string, any>;
     if (item.type === "function_call") {
       const args = parseArgs(item.arguments);
-      const callId = String(item.call_id ?? "call-" + historyIndex);
+      const callId = String(item.call_id ?? "call-" + itemIndex);
       const action = String(args.action ?? "");
       const editList =
         action === "inspect" ? [] : normalizeEdits((editsMap as Record<string, unknown>)[callId]);
       const row: ToolRow = {
         kind: "tool",
-        id: "history-tool-" + historyIndex++,
+        id: "tool-" + callId,
         callId,
         tool: String(item.name ?? args.tool ?? "tool"),
         action,
@@ -494,7 +497,7 @@ function historyRows(snapshot: SessionSnapshot): HistoryProjection {
         : "";
       const text = (summary || textFromContent(item.content)).trim();
       if (text) {
-        parsed.push({ kind: "reasoning", id: "history-" + historyIndex++, text });
+        parsed.push({ kind: "reasoning", id: "history-reasoning-" + itemIndex, text });
       }
       continue;
     }
@@ -505,7 +508,7 @@ function historyRows(snapshot: SessionSnapshot): HistoryProjection {
       if (peer) {
         parsed.push({
           kind: "peer",
-          id: "history-" + historyIndex++,
+          id: "history-peer-" + itemIndex,
           from: peer.from,
           text: peer.text,
         });
@@ -520,7 +523,7 @@ function historyRows(snapshot: SessionSnapshot): HistoryProjection {
       }
       parsed.push({
         kind: item.role === "user" ? "user" : "assistant",
-        id: "history-" + historyIndex++,
+        id: (item.role === "user" ? "history-user-" : "history-assistant-") + itemIndex,
         text,
       });
     }
@@ -595,6 +598,58 @@ function historyRows(snapshot: SessionSnapshot): HistoryProjection {
   };
 }
 
+/** Stable logical identity of a timeline row independent of its temporary id.
+ * Used to keep previously mounted rows (and their expand/scroll state) keyed
+ * to the same element when a snapshot refresh replaces history rows. */
+function rowIdentity(row: Row): string {
+  switch (row.kind) {
+    case "tool":
+      return "tool\0" + row.callId;
+    case "user":
+      return "user\0" + row.text;
+    case "peer":
+      return "peer\0" + row.from + "\0" + row.text.trim();
+    case "assistant":
+      return "assistant\0" + row.text;
+    case "reasoning":
+      return "reasoning\0" + row.text.trim();
+    case "error":
+      return "error\0" + row.message;
+    case "notice":
+      return "notice\0" + row.message;
+    case "queued":
+      return "queued\0" + row.text;
+  }
+}
+
+/** Adopt the ids of matching rows from the previous state so a snapshot
+ * refresh (reconnect) does not remount unchanged thread elements. Returns the
+ * old-id -> adopted-id map for remapping turn metadata anchored on row ids. */
+function adoptPreviousRowIds(
+  rows: Row[],
+  previous: SessionState,
+): { rows: Row[]; ids: Map<string, string> } {
+  const queues = new Map<string, Row[]>();
+  for (const row of previous.rows) {
+    if (row.kind === "queued") continue;
+    const key = rowIdentity(row);
+    const queue = queues.get(key);
+    if (queue) queue.push(row);
+    else queues.set(key, [row]);
+  }
+  const ids = new Map<string, string>();
+  let changed = false;
+  const next = rows.map((row) => {
+    if (row.kind === "queued") return row;
+    const prev = queues.get(rowIdentity(row))?.shift();
+    if (!prev || prev.id === row.id) return row;
+    ids.set(row.id, prev.id);
+    changed = true;
+    return { ...row, id: prev.id } as Row;
+  });
+  return { rows: changed ? next : rows, ids };
+}
+
 export function stateFromSnapshot(
   snapshot: SessionSnapshot,
   cursor: number,
@@ -602,11 +657,26 @@ export function stateFromSnapshot(
 ): SessionState {
   const projection = historyRows(snapshot);
   const jobs: WireJob[] = parseJobs(snapshot.jobs_running);
-  // A snapshot refresh can omit peer wake rows that arrived live (recent
-  // transcript history is capped). Keep their relative order ahead of the new
-  // history rows instead of letting them reappear at the bottom.
   let rows = projection.rows;
+  let turnMeta = projection.turnMeta;
+  let currentTurnKey = projection.currentTurnKey;
+  let nextRowId = projection.nextRowId;
   if (previous && previous.sessionId === snapshot.session_id) {
+    // A snapshot refresh can omit peer wake rows that arrived live (recent
+    // transcript history is capped). Keep their relative order ahead of the new
+    // history rows instead of letting them reappear at the bottom.
+    const adopted = adoptPreviousRowIds(rows, previous);
+    rows = adopted.rows;
+    if (adopted.ids.size > 0) {
+      const remapped: Record<string, TurnMeta> = {};
+      for (const [key, meta] of Object.entries(turnMeta)) {
+        remapped[adopted.ids.get(key) ?? key] = meta;
+      }
+      turnMeta = remapped;
+      if (currentTurnKey) {
+        currentTurnKey = adopted.ids.get(currentTurnKey) ?? currentTurnKey;
+      }
+    }
     const historyPeerKeys = new Set(
       rows
         .filter((row): row is Extract<Row, { kind: "peer" }> => row.kind === "peer")
@@ -622,6 +692,9 @@ export function stateFromSnapshot(
       }
     }
     if (missing.length) rows = [...missing, ...rows];
+    // Never hand out an id that was already used earlier in this session: a
+    // cached message element must not be adopted by a different row.
+    nextRowId = Math.max(previous.nextRowId, projection.nextRowId);
   }
   return {
     sessionId: snapshot.session_id,
@@ -632,7 +705,7 @@ export function stateFromSnapshot(
     rows,
     edits: editsFromHistory(snapshot.history?.edits),
     lastSeq: cursor || 0,
-    nextRowId: projection.nextRowId,
+    nextRowId,
     model: snapshot.model ?? null,
     effort: snapshot.effort ?? null,
     tool: snapshot.tool || "auto",
@@ -646,8 +719,8 @@ export function stateFromSnapshot(
     jobs,
     peerAlerts: Array.isArray(snapshot.peer_alerts) ? snapshot.peer_alerts.map(String) : [],
     shownPeerIds: [],
-    turnMeta: projection.turnMeta,
-    currentTurnKey: projection.currentTurnKey,
+    turnMeta,
+    currentTurnKey,
     pendingTurnStartMs: null,
   };
 }

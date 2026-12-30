@@ -295,73 +295,149 @@ function latestInstruction(turn: WorkedTurn): ToolRow | undefined {
   return undefined;
 }
 
-function instructionPreview(row: ToolRow | undefined): JSX.Element | null {
-  if (!row) return null;
-  const activity: WorkedActivity = {
-    kind: "activity",
-    id: "preview",
-    activityKind: "commands",
-    rows: [row],
-  };
-  const edits = mergedEdits(activity);
-  if (edits.length > 0) {
-    const totals = editTotals(edits);
-    return (
-      <View
-        testID="running-preview-instruction"
-        style={{ flexDirection: "row", flexWrap: "wrap", gap: 6, paddingLeft: 12 }}
-      >
-        <Text style={{ fontSize: 12, color: inkMuted() }}>
-          {"  └ editing " + plural(edits.length, "file", "files")}
-        </Text>
-        <Text style={{ fontSize: 12, color: successInk() }}>+{totals.added}</Text>
-        <Text style={{ fontSize: 12, color: dangerInk() }}>-{totals.removed}</Text>
-      </View>
-    );
-  }
-  const lines: string[] = [];
-  for (const source of (row.code || "").trim().split("\n")) {
-    if (!source.trim()) continue;
-    lines.push(source.trim());
-    if (lines.length >= RUNNING_PREVIEW_LINES) break;
-  }
-  const body = lines.length > 0
-    ? lines
-    : (row.description || "").trim().split("\n").slice(0, RUNNING_PREVIEW_LINES);
-  if (body.length === 0) return null;
-  const prefix = lines.length > 0 ? "$ " : "";
-  return (
-    <View testID="running-preview-instruction" style={{ paddingLeft: 12 }}>
-      <Each of={body} key={(_, index) => index}>
-        {(line, index) => (
-          <Text style={{ fontSize: 12, color: inkMuted() }}>
-            {(index() === 0 ? "  └ " : "    ") + prefix + line()}
-          </Text>
-        )}
-      </Each>
-    </View>
-  );
+interface RunningPreviewInstruction {
+  editFiles: number;
+  added: number;
+  removed: number;
+  lines: string[];
 }
 
-function RunningPreview(props: { turn: WorkedTurn }) {
-  const turn = () => props.turn;
-  const reasoningTail = () => {
-    for (let i = turn().work.length - 1; i >= 0; i -= 1) {
-      const item = turn().work[i]!;
-      if (item.kind === "reasoning" && item.text.trim()) {
-        return tailLines(item.text, 2);
+interface RunningPreviewModel {
+  instruction: RunningPreviewInstruction | null;
+  reasoning: string[];
+}
+
+/** Build the compact live preview mirroring the TUI: latest instruction
+ * (command body or edit totals), its first lines, and the last two lines of
+ * the latest reasoning block. */
+function runningPreviewModel(turn: WorkedTurn): RunningPreviewModel {
+  const row = latestInstruction(turn);
+  let instruction: RunningPreviewInstruction | null = null;
+  if (row) {
+    const activity: WorkedActivity = {
+      kind: "activity",
+      id: "preview",
+      activityKind: "commands",
+      rows: [row],
+    };
+    const edits = mergedEdits(activity);
+    if (edits.length > 0) {
+      const totals = editTotals(edits);
+      instruction = {
+        editFiles: edits.length,
+        added: totals.added,
+        removed: totals.removed,
+        lines: [],
+      };
+    } else {
+      const codeLines: string[] = [];
+      for (const source of (row.code || "").trim().split("\n")) {
+        if (!source.trim()) continue;
+        codeLines.push(source.trim());
+        if (codeLines.length >= RUNNING_PREVIEW_LINES) break;
+      }
+      const body =
+        codeLines.length > 0
+          ? codeLines
+          : (row.description || "")
+              .trim()
+              .split("\n")
+              .map((line) => line.trim())
+              .filter(Boolean)
+              .slice(0, RUNNING_PREVIEW_LINES);
+      if (body.length > 0) {
+        const prefix = codeLines.length > 0 ? "$ " : "";
+        instruction = {
+          editFiles: 0,
+          added: 0,
+          removed: 0,
+          lines: body.map(
+            (line, index) => (index === 0 ? "  └ " : "    ") + prefix + line,
+          ),
+        };
       }
     }
-    return [];
-  };
-  const instruction = () => instructionPreview(latestInstruction(turn()));
+  }
+  let reasoning: string[] = [];
+  for (let i = turn.work.length - 1; i >= 0; i -= 1) {
+    const item = turn.work[i]!;
+    if (item.kind === "reasoning" && item.text.trim()) {
+      reasoning = tailLines(item.text, 2);
+      break;
+    }
+  }
+  return { instruction, reasoning };
+}
+
+/** Compact live preview below the Working header while collapsed. Each part
+ * binds to computed values instead of rebuilding fresh elements, so streaming
+ * deltas update the text in place without remounting the block. */
+function RunningPreview(props: { turn: WorkedTurn }) {
+  const turn = () => props.turn;
+  const model = computed(() => runningPreviewModel(turn()));
+  const instruction = computed(() => model().instruction);
+  const instructionLines = computed(() => instruction()?.lines ?? []);
+  const reasoning = computed(() => model().reasoning);
   return (
     <View testID={"worked-preview-" + turn().id} style={{ width: "100%", gap: 3 }}>
-      <If when={!!instruction()}>{() => instruction()!}</If>
-      <If when={reasoningTail().length > 0}>
+      <If when={!!instruction()}>
+        {() => {
+          const info = (): RunningPreviewInstruction => instruction()!;
+          return (
+            <>
+              <If when={info().editFiles > 0}>
+                {() => (
+                  <View
+                    testID="running-preview-instruction"
+                    style={{
+                      flexDirection: "row",
+                      flexWrap: "wrap",
+                      gap: 6,
+                      paddingLeft: 12,
+                    }}
+                  >
+                    <Text style={{ fontSize: 12, color: inkMuted() }}>
+                      {"  └ editing " + plural(info().editFiles, "file", "files")}
+                    </Text>
+                    <If when={info().added > 0 || info().removed > 0}>
+                      {() => (
+                        <>
+                          <Text style={{ fontSize: 12, color: successInk() }}>
+                            +{info().added}
+                          </Text>
+                          <Text style={{ fontSize: 12, color: dangerInk() }}>
+                            -{info().removed}
+                          </Text>
+                        </>
+                      )}
+                    </If>
+                  </View>
+                )}
+              </If>
+              <If when={instructionLines().length > 0}>
+                {() => (
+                  <View
+                    testID="running-preview-instruction"
+                    style={{ paddingLeft: 12 }}
+                  >
+                    <Each of={instructionLines()} key={(_, index) => index}>
+                      {(line) => (
+                        <Text style={{ fontSize: 12, color: inkMuted() }}>
+                          {line()}
+                        </Text>
+                      )}
+                    </Each>
+                  </View>
+                )}
+              </If>
+            </>
+          );
+        }}
+      </If>
+      <If when={reasoning().length > 0}>
         {() => (
           <View style={{ paddingLeft: 12 }}>
-            <Each of={reasoningTail()} key={(_, index) => index}>
+            <Each of={reasoning()} key={(_, index) => index}>
               {(line, index) => (
                 <Text style={{ fontSize: 12, color: ink(), opacity: 0.75 }}>
                   {(index() === 0 ? "∴ " : "  ") + line()}
@@ -382,12 +458,17 @@ function WorkedItemView(props: { item: WorkedItem }) {
   const item = () => props.item;
   if (kind === "reasoning") {
     const reasoning = () => item() as Extract<WorkedItem, { kind: "reasoning" }>;
+    // Fine-grained primitives keep ToneReasoningPanel's header/effects from
+    // re-running when only the streamed text changed.
+    const streaming = computed(() => !!reasoning().streaming);
+    const status = computed(() => (streaming() ? "thinking" : "done"));
+    const title = computed(() => (streaming() ? "Reasoning" : "Thought"));
     const content = (
       <ToneStreamMarkdown
         locale="en"
         density={markdownDensity()}
         content={reasoning().text}
-        mode={reasoning().streaming ? "streaming" : "static"}
+        mode={streaming() ? "streaming" : "static"}
         size="sm"
         muted
         controls={false}
@@ -398,9 +479,9 @@ function WorkedItemView(props: { item: WorkedItem }) {
         variant="plain"
         locale="en"
         testID={"worked-reasoning-" + props.item.id}
-        status={reasoning().streaming ? "thinking" : "done"}
-        title={reasoning().streaming ? "Reasoning" : "Thought"}
-        defaultOpen={!!reasoning().streaming}
+        status={status()}
+        title={title()}
+        defaultOpen={streaming()}
         content={content}
       />
     );
@@ -426,12 +507,24 @@ function WorkedItemView(props: { item: WorkedItem }) {
 
 function WorkedTurnBlock(props: { turn: WorkedTurn }) {
   const turn = () => props.turn;
-  // Running turns start compact (mirroring the TUI) and show the live preview;
-  // manual expansion is preserved across streaming updates. Completed turns
-  // follow their collapse state.
-  const open = linkedSignal(() => {
+  // Mirror `TurnView` in the TUI: running turns start compact (`live_expanded`
+  // false); a manual toggle persists across streaming deltas; finishing drops
+  // live expansion and falls back to the completed turn's collapse state.
+  // The state key changes only on an actual lifecycle transition, so ordinary
+  // delta frames do not reset the user's expansion.
+  const stateKey = computed(() => {
     const current = turn();
-    return !current.running && !current.collapsed;
+    return (
+      current.id +
+      "|" +
+      (current.running ? "1" : "0") +
+      "|" +
+      (current.collapsed ? "1" : "0")
+    );
+  });
+  const open = linkedSignal(() => {
+    const parts = stateKey().split("|");
+    return parts[1] === "0" && parts[2] === "0";
   });
   const toggleOpen = (next: boolean) => open.set(next);
   const now = signal(Date.now());
@@ -473,8 +566,11 @@ function WorkedTurnBlock(props: { turn: WorkedTurn }) {
           >
             <ToneThinkingShimmer
               testID={"worked-running-" + turn().id}
-              text={"Working for " + formatDuration(elapsed())}
+              text="Working"
             />
+            <Text style={{ fontSize: 13, color: inkMuted() }}>
+              {" for " + formatDuration(elapsed())}
+            </Text>
             <If when={runningTaskDescription(turn())}>
               {(detail) => (
                 <Text style={{ fontSize: 13, color: inkMuted() }}>· {detail()}</Text>
@@ -612,13 +708,26 @@ function WorkedTurnBlock(props: { turn: WorkedTurn }) {
                 testID={"worked-toggle-" + turn().id}
                 open={open()}
                 onOpenChange={toggleOpen}
+                chevronSide="start"
                 trigger={trigger}
                 style={{ width: "100%" }}
               >
                 {body}
               </ToneCollapsible>
               <If when={turn().running && !open()}>
-                {() => <RunningPreview turn={turn()} />}
+                {() => (
+                  <View
+                    testID={"worked-preview-toggle-" + turn().id}
+                    role="button"
+                    focusable
+                    accessibilityLabel="Show working details"
+                    accessibilityState={{ expanded: false }}
+                    onPress={() => open.set(true)}
+                    style={{ width: "100%" }}
+                  >
+                    <RunningPreview turn={turn()} />
+                  </View>
+                )}
               </If>
               {finalView()}
             </View>
@@ -716,27 +825,33 @@ function createRowMessage(
     }
     case "reasoning": {
       const row = () => get() as Extract<Row, { kind: "reasoning" }>;
-      const make = () => (
-        <ToneReasoningPanel
-          variant="plain"
-          locale="en"
-          testID={"worked-reasoning-" + id}
-          status={row().streaming ? "thinking" : "done"}
-          title={row().streaming ? "Reasoning" : "Thought"}
-          defaultOpen={!!initial.streaming}
-          content={
-            <ToneStreamMarkdown
-              locale="en"
-              density={markdownDensity()}
-              content={row().text}
-              mode={row().streaming ? "streaming" : "static"}
-              size="sm"
-              muted
-              controls={false}
-            />
-          }
-        />
-      );
+      const make = () => {
+        const streaming = computed(() => !!row().streaming);
+        const status = computed(() => (streaming() ? "thinking" : "done"));
+        const title = computed(() => (streaming() ? "Reasoning" : "Thought"));
+        const content = (
+          <ToneStreamMarkdown
+            locale="en"
+            density={markdownDensity()}
+            content={row().text}
+            mode={streaming() ? "streaming" : "static"}
+            size="sm"
+            muted
+            controls={false}
+          />
+        );
+        return (
+          <ToneReasoningPanel
+            variant="plain"
+            locale="en"
+            testID={"worked-reasoning-" + id}
+            status={status()}
+            title={title()}
+            defaultOpen={!!initial.streaming}
+            content={content}
+          />
+        );
+      };
       return {
         id,
         role: "assistant",
@@ -905,12 +1020,19 @@ export function Thread(props: {
     const state = limitState();
     return state.session === sid ? state.count : INITIAL_MESSAGE_LIMIT;
   });
-  const allBlocks = computed(() =>
-    groupThreadBlocks(sessionRows(), sessionTurnMeta(), {
+  let previousBlocks: ThreadBlock[] = [];
+  let previousBlocksSession: string | null | undefined = undefined;
+  const allBlocks = computed(() => {
+    const sid = activeSessionId();
+    const next = groupThreadBlocks(sessionRows(), sessionTurnMeta(), {
       running: sessionRunning(),
       now: Date.now(),
-    }),
-  );
+      previous: sid === previousBlocksSession ? previousBlocks : undefined,
+    });
+    previousBlocksSession = sid;
+    previousBlocks = next;
+    return next;
+  });
   const visibleBlocks = computed(() => {
     const blocks = allBlocks();
     const limit = visibleLimit();
